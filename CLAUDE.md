@@ -19,9 +19,9 @@ Sigmax is being rebuilt on Stellar (SCF #46). The live code for that is in `stel
 
 Sections 1 to 7 below describe the Story/Arbitrum-era design and its tooling (viem, `@piplabs/cdr-sdk`),
 which the Stellar build does not use. Hard rules 1 to 3 (spot-only, non-custodial, confidentiality)
-apply to the Stellar build unchanged. Hard rule 4 (Story plus a liquidity chain) predates the move to
-Stellar, where custody, policy, execution and the record all live on one chain. It is left as written
-for the founder to update.
+apply to the Stellar build unchanged. Hard rule 4 was rewritten for Stellar on 2026-11-24: custody,
+policy, execution and the record all live on one chain. The Story-era wording is kept beside it for
+the prototype code.
 
 ---
 
@@ -57,9 +57,13 @@ These are product invariants. If a task would require breaking one of these, STO
    it is decrypted *inside the agent's runtime (TEE)*. Never write the plaintext strategy, the
    take-profit, or the stop-loss to any public on-chain location. If a feature would expose these
    values on-chain, it defeats the entire product — flag it. (See `docs/security/70-leakage-mitigation.md`.)
-4. **TWO CHAINS, TWO ROLES.** Story L1 holds the encrypted strategy + access conditions + IP/royalty
-   (subscription revenue). The liquidity chain (Arbitrum/Base) holds the CopyVaults + executes swaps.
-   Do not try to execute swaps on Story (no real spot liquidity there).
+4. **ONE CHAIN: STELLAR.** Custody (each follower's vault), policy (the vault's `__check_auth`),
+   execution (Aquarius pool swaps) and the record (Signal Registry, swap events) all live on Stellar.
+   Every rule that protects funds is enforced by a Soroban contract: the enclave and the relayer only
+   propose a trade, the vault decides. Never move a fund-protecting check off-chain or onto another
+   chain. (Story/Flare prototypes only: Story L1 held the encrypted strategy, access conditions and
+   IP/royalty, and a liquidity chain, Arbitrum or Base, held the CopyVaults and executed swaps. Do not
+   try to execute swaps on Story.)
 
 ---
 
