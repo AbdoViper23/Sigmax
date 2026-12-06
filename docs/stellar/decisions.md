@@ -90,7 +90,8 @@ enough), back to the oracle price with friendbot XLM. Testnet traders push it ba
 
 **D11. Demo vault oracle band: 5%.**
 The demo pool's 1% fee, plus price impact, plus drift since the last alignment needs room. The band is
-the follower's choice and is hard-capped at 10%.
+the follower's choice and is hard-capped at 5% (`MAX_SLIPPAGE_BPS`, lowered from 10% on 2026-12-06: the
+band is the most a follower can lose on one copied trade if the pool price is pushed against it).
 
 ## Enclave and relayer
 
@@ -103,15 +104,26 @@ Keys are created inside the service and kept in a 0600 file, so a restart keeps 
 lesson). The enclave never returns or logs the decrypted signal; responses carry only the trade plan and
 the proof.
 
-**D13. In Tranche 1 the relayer supplies chain snapshots.**
-The relayer sends the enclave the vault policy and balances, pool reserves and oracle prices. The
-enclave does not run its own RPC client yet. This is acceptable because every limit is re-checked
-on-chain; a dishonest snapshot can at worst produce a trade the vault rejects, or a smaller one. From
-Tranche 2 the attested enclave reads chain state itself.
+**D13. The enclave reads chain state itself (since 2026-12-06).**
+The first Tranche 1 build had the relayer send the enclave the vault policy and balances, pool reserves
+and oracle prices. Every limit was re-checked on-chain, but inside the policy a dishonest relayer could
+make a trade larger, worse priced or later; a review in November 2026 confirmed this against a local
+enclave. The enclave now reads the signal record, the ledger, the vault (state, `config()` and its Wasm
+hash), the pinned pools (with the pool's own `estimate_swap` quote) and the oracle from Stellar RPC, and
+accepts from its caller only a commitment, a ciphertext, a vault address and a nonce. Requests that carry
+any other field are refused. It signs only for vaults running the pinned vault Wasm with the pinned
+registries, and picks the authorization's expiry ledger itself.
+
+Details: `getHealth` gives the latest ledger and its close time (`getLatestLedger` replies are ~235 KB
+on Testnet); RPC batches are capped at 10 calls, so one authorization is 3 HTTP requests (two batches in
+parallel, then the quote). The enclave reads every pinned asset and pool, not only the traded pair, so
+the RPC provider cannot tell which pair a signal trades until the quote. A read whose ledger closed more
+than 120 s ago, or whose replies span more than 2 ledgers, is refused. What remains with the relayer is
+in ADR 0002: it sees each plan first and can order or withhold submissions.
 
 **D14. Relay and relayer are one TypeScript service (`stellar/agent`).**
-It submits sequentially from one relayer account. Channel accounts for parallel fan-out arrive with the
-Tranche 2 50-vault load test.
+It submitted sequentially from one relayer account at first. Since 2026-12-06 it can submit from several
+channel accounts in parallel, and plans each signal's fan-out with the enclave first (D21).
 
 Before submitting, the relayer recomputes the Soroban payload with stellar-sdk and refuses if the enclave
 signed anything else. The Rust and TypeScript encoders are pinned by shared known-answer vectors.
@@ -120,15 +132,19 @@ signed anything else. The Rust and TypeScript encoders are pinned by shared know
 On Testnet, a transaction that simulated fine failed with `resource_limit_exceeded`. Submissions now
 add 25% to simulated instructions and I/O, and to the resource fee.
 
-**D15b. Retries never change an outcome.**
-Testnet RPC and friendbot calls from the build machine dropped in bursts. Only network-level failures
-are retried, never a contract error, a failed simulation or a refused transaction. Reads retry freely.
-Submissions resend the identical signed envelope (same hash and sequence number) and poll by hash.
+**D15b. Retries never trade a vault twice.**
+Testnet RPC and friendbot calls from the build machine dropped in bursts. Reads retry freely. Within one
+submission only network-level failures are retried: the identical signed envelope is resent (same hash
+and sequence number) and polled by hash. A contract error or a failed simulation ends that submission.
 
-The agent retries each vault on a dropped connection and re-reads the vault first. A retry after a swap
-that did land sees the signal marked as used and is skipped, so a vault can never trade twice. The
-enclave may re-authorize the same vault for the same signal; pool-depth accounting replaces the earlier
-amount instead of adding to it. Posting a failed commitment to the relay again re-runs it.
+A vault whose attempt failed, for any reason, is tried again with a fresh read and a fresh
+authorization, up to three attempts per signal run. (Amended 2026-11-24. Before, a rejected swap was
+final, so one moved price could leave a follower in a position the leader had closed.) This is safe: a
+retry after a swap that did land sees the signal marked as used and is skipped, a deterministic
+rejection fails in simulation and costs no fee, and the enclave replaces a vault's earlier amount in
+its pool-depth accounting instead of adding to it. A job in which some vault still failed ends
+`partial`. Posting a `partial` or `failed` commitment to the relay again runs only the vaults that have
+not traded it.
 
 **D16. Enclave sizing defaults.**
 - `min_amount_out` is the pool estimate less 0.5%.
@@ -155,6 +171,49 @@ soroban-sdk 29 contracts must be built with `stellar contract build`, not plain 
 This follows the Tranche 1 scope; Stellar Wallets Kit arrives in Tranche 2. The wallet flows were not
 exercised with a real wallet in the build session. Only the read-only pages were checked, in headless
 Chromium.
+
+## Security hardening, December 2026
+
+**D20. Changes after the Tranche 1 security review (2026-12-06).** Deployed to Testnet as a fresh set of
+contracts; the Tranche 1 contracts of 2026-11-19 are no longer used.
+
+- **Commitments are bound to the leader.** The registry stores each signal under
+  `sha256("SIGMAX/commit/v1" ‖ XDR(leader address) ‖ sha256(plaintext))`, so nobody can register a leader's
+  commitment first. The leader also commits `sha256(ciphertext)`, and the relay and the enclave refuse a
+  ciphertext that does not match it. Shared known-answer vectors pin the layout in Rust and TypeScript.
+- **Governance is timelocked.** Registering an enclave key, changing an admin, upgrading a contract and
+  changing what new vaults are deployed with are each proposed, announced and applied after
+  `timelock_secs` (60 on Testnet, 172800 on Mainnet). Admin handover needs the new admin to accept.
+  Revoking the enclave key stays immediate. This replaces the "immediate" behaviour in D5 and D6.
+- **Exits are never capped.** Each policy names a funding asset. A swap back into it is an exit: it still
+  needs the enclave signature, a fresh commitment from the followed leader, the allowlisted pool and the
+  oracle floor, but not the share, USD and daily caps, and it is not counted in the daily window. Before,
+  a follower could be left in a position the leader had closed.
+- **Tighter oracle band.** `MAX_SLIPPAGE_BPS` is 500 (was 1000); see D11.
+- **Policies are checked against the chain.** Asset decimals must match what each token contract reports,
+  and no two assets may share an oracle symbol.
+- **Owners can hand a vault over** in two steps (propose, accept).
+- **Off-chain:** the enclave needs an API token, pins the deployment file, validates every snapshot and
+  refuses a pool whose price is further from the oracle than `ENCLAVE_MAX_POOL_DEVIATION_BPS`. The relay no
+  longer lets a signal waiting for its commit hold up others, retries a failed vault with a fresh
+  authorization (D15b), and serves only vaults that match the deployment file. ADR 0002 records why the
+  enclave will read chain state itself and, later, submit swaps itself.
+
+**D21. Fair fan-out (2026-12-06).** One signal used to be served vault by vault in factory order, and each
+authorization took whatever pool depth was left, so early vaults filled and later ones fell outside their
+band. Now the relay first asks the enclave to plan (`POST /plan`): the enclave reads every follower, sizes
+what each wants, and sets one budget per pool for the signal, the smaller of the per-signal depth cap and the
+largest total input whose last unit still fills inside the tightest follower band (constant product, less
+`ENCLAVE_FANOUT_MARGIN_BPS`, default 50). Every vault gets the same fraction of what it asked for; an amount
+under the $1 minimum is skipped, not redistributed. Allocations never grow, and allocations plus
+authorizations never exceed the cap however the relayer slices its requests. `/authorize` stays per vault and
+just in time, capped by the allocation, so no signature or quote goes stale during a long fan-out. The relay
+serves allocated vaults in a random order, optionally from several channel accounts in parallel
+(`RELAYER_CHANNEL_SECRETS`, `RELAYER_MAX_IN_FLIGHT`; replaces the single-account rule in D14). An exit is
+scaled the same way and can leave a partial position until the leader sends another close. Pro-rata
+allocation favours large or many vaults until subscriptions gate followers. Measured in
+[load-test](load-test/README.md): 50 of 50 vaults filled instead of 18, and with 5
+channels in 10 ledgers instead of 50.
 
 ## Open items
 
