@@ -1,5 +1,4 @@
 import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
-import { Address, xdr } from "@stellar/stellar-sdk";
 import { useState } from "react";
 
 import { chain, deployment, loadList, relay, saveList, short, symbolFor, type RelayJob } from "../env";
@@ -17,6 +16,29 @@ interface SentSignal {
 const historyKey = (leader: string) => `sigmax.signals.${leader}`;
 
 type Step = "idle" | "sealing" | "relay" | "signing" | "executing";
+
+/** How often the page posts a sealed signal again when the relay did not finish it. */
+const MAX_REPOSTS = 2;
+const FINAL_STATUSES: RelayJob["status"][] = ["done", "partial", "failed"];
+
+/**
+ * Poll the relay until the job reaches a final status, or about six minutes pass. Returns null
+ * when the relay no longer knows the job (for example after a restart).
+ */
+async function waitForJob(commitment: string, onUpdate: (job: RelayJob) => void): Promise<RelayJob | null> {
+  let last: RelayJob | null = null;
+  for (let i = 0; i < 120; i++) {
+    try {
+      last = await relay<RelayJob>(`/signals/${commitment}`);
+    } catch {
+      return null;
+    }
+    onUpdate(last);
+    if (FINAL_STATUSES.includes(last.status)) return last;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  return last;
+}
 
 export function Leader({ wallet }: { wallet: Wallet }) {
   const assets = Object.keys(deployment.assets);
@@ -57,22 +79,24 @@ export function Leader({ wallet }: { wallet: Wallet }) {
       setStep("relay");
       await relay("/signals", { commitment: sealed.commitmentHex, ciphertext: sealed.ciphertextHex });
 
+      // The wallet commits sha256(plaintext) and sha256(ciphertext). The registry stores the record
+      // under the leader-bound commitment, which `commitSignal` checks against `sealed.commitment`.
       setStep("signing");
-      const sent = await chain.invoke(wallet.address, wallet.signer, deployment.contracts.signalRegistry, "commit", [
-        new Address(wallet.address).toScVal(),
-        xdr.ScVal.scvBytes(Buffer.from(sealed.commitment)),
-      ]);
+      const sent = await chain.commitSignal(wallet.address, wallet.signer, sealed);
       const entry: SentSignal = { commitment: sealed.commitmentHex, kind, at: Date.now(), commitTx: sent.hash };
       const next = [entry, ...history].slice(0, 50);
       setHistory(next);
       saveList(historyKey(wallet.address), next);
 
       setStep("executing");
-      for (let i = 0; i < 120; i++) {
-        const j = await relay<RelayJob>(`/signals/${sealed.commitmentHex}`);
-        setJob(j);
-        if (j.status === "done" || j.status === "failed") break;
-        await new Promise((r) => setTimeout(r, 3000));
+      // The sealed signal exists only inside this function. If the relay did not finish the job
+      // (the wallet took longer than its commit deadline, a vault failed, or the relay restarted),
+      // post it again while we still hold it. The commitment is on-chain by now, and a vault that
+      // already traded this signal refuses a second trade.
+      for (let attempt = 0; ; attempt++) {
+        const j = await waitForJob(sealed.commitmentHex, setJob);
+        if (j?.status === "done" || attempt >= MAX_REPOSTS) break;
+        await relay("/signals", { commitment: sealed.commitmentHex, ciphertext: sealed.ciphertextHex });
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -151,13 +175,22 @@ export function Leader({ wallet }: { wallet: Wallet }) {
         {error && <Notice tone="bad">{error}</Notice>}
         <p className="muted small">
           Tranche 1 executes entries and closes. Take-profit and stop-loss travel sealed now; the enclave starts acting on them in
-          Tranche 2.
+          Tranche 2. Publish from a classic G... account: signals from contract accounts (passkey or multisig wallets) are not
+          supported yet.
         </p>
       </Card>
 
       {job && (
-        <Card title="Execution" aside={<Pill tone={job.status === "done" ? "ok" : job.status === "failed" ? "bad" : "info"}>{job.status}</Pill>}>
+        <Card
+          title="Execution"
+          aside={
+            <Pill tone={job.status === "done" ? "ok" : job.status === "failed" ? "bad" : job.status === "partial" ? "warn" : "info"}>{job.status}</Pill>
+          }
+        >
           {job.error && <Notice tone="bad">{job.error}</Notice>}
+          {job.status === "partial" && (
+            <Notice tone="warn">Some vaults did not trade after several attempts. Their rows say why. Publish a new signal to try them again.</Notice>
+          )}
           {job.results.length === 0 && job.status === "done" && <p className="muted">No vault follows this leader yet.</p>}
           <table className="table">
             <tbody>

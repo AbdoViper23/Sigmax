@@ -1,3 +1,4 @@
+import { MAX_SLIPPAGE_BPS } from "@sigmax/stellar-client";
 import { useEffect, useState } from "react";
 
 import { chain, deployment, fmt, relay } from "../env";
@@ -80,8 +81,9 @@ export function Overview() {
           {s ? (s.relayKey ? (keysMatch ? "yes, same key" : "yes, but a different key") : `no (${s.relayError ?? "offline"})`) : "…"}
         </Row>
         <p className="muted small">
-          Tranche 2 moves the enclave into an attested confidential VM. Until then, signals are confidential from the chain and the
-          relay, not from the operator.
+          Tranche 2 moves the enclave into an attested confidential VM. Until then, signals are confidential from the chain, not
+          from the operator. The enclave reads prices and balances from the chain itself; the relayer only submits what it signs, so
+          it sees each trade&apos;s pair, direction and size a few seconds early, never the take-profit or stop-loss.
         </p>
       </Card>
 
@@ -100,7 +102,10 @@ export function Overview() {
             <Row k="Difference">{deviation?.toFixed(2)}%</Row>
           </>
         )}
-        <p className="muted small">Vaults refuse any swap whose minimum output is worse than the Reflector price minus their slippage limit.</p>
+        <p className="muted small">
+          Vaults refuse any swap whose minimum output is worse than the Reflector price minus their oracle band, which a vault
+          caps at {MAX_SLIPPAGE_BPS / 100}%.
+        </p>
       </Card>
 
       <Card title="Contracts (Testnet)">

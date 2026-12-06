@@ -19,6 +19,14 @@ export function fmt(amount: bigint, digits = 4): string {
   return `${neg ? "-" : ""}${whole.toLocaleString("en-US")}${frac ? `.${frac}` : ""}`;
 }
 
+/** Format base units with 7 decimals as plain input text: no separators, nothing cut off. */
+export function plainAmount(amount: bigint): string {
+  const neg = amount < 0n;
+  const a = neg ? -amount : amount;
+  const frac = (a % ONE).toString().padStart(7, "0").replace(/0+$/, "");
+  return `${neg ? "-" : ""}${a / ONE}${frac ? `.${frac}` : ""}`;
+}
+
 /** Parse a decimal string into base units with 7 decimals. */
 export function parseAmount(s: string): bigint {
   const t = s.trim();
@@ -35,7 +43,8 @@ export function symbolFor(token: string): string {
 
 export interface RelayJob {
   commitment: string;
-  status: "waiting-for-commit" | "executing" | "done" | "failed";
+  /** `partial`: the job ran, but at least one vault still failed after the relay's retries. */
+  status: "waiting-for-commit" | "executing" | "done" | "partial" | "failed";
   error?: string;
   results: { vault: string; status: string; reason?: string; tx?: string; tokenIn?: string; amountIn?: string; minOut?: string }[];
 }

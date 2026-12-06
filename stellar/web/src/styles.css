@@ -326,6 +326,35 @@ nav a.nav-on {
   color: var(--muted);
 }
 
+.field-error {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bad);
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.subhead {
+  font-size: 14px;
+  margin: 16px 0 8px;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.inline-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 input,
 select {
   font: inherit;
@@ -363,6 +392,7 @@ select {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  margin-bottom: 12px;
 }
 
 .chip {

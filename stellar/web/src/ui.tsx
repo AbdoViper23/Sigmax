@@ -14,11 +14,12 @@ export function Card({ title, aside, children }: { title: string; aside?: ReactN
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: ReactNode }) {
   return (
     <label className="field">
       <span className="field-label">{label}</span>
       {children}
+      {error && <span className="field-error">{error}</span>}
       {hint && <span className="field-hint">{hint}</span>}
     </label>
   );
