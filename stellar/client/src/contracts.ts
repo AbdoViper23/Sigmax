@@ -22,6 +22,11 @@ export interface Policy {
   leader: string;
   assets: AssetConfig[];
   venues: Venue[];
+  /**
+   * Token (C...) the follower funds the vault with, normally USDC; one of `assets`. A swap into it
+   * is an exit: the vault skips its size, count and volume caps for it.
+   */
+  fundingAsset: string;
   maxTradeBps: number;
   /** USD, 7 decimals. */
   maxTradeUsd: bigint;
@@ -46,6 +51,8 @@ export interface SignalRecord {
   seq: number;
   ledger: number;
   timestamp: bigint;
+  /** sha256 of the sealed signal the leader handed to the relay: lowercase hex, no `0x`. */
+  ciphertextHash: string;
 }
 
 export interface TradeMark {
@@ -59,8 +66,40 @@ export interface SwapProof {
   signature: Uint8Array;
 }
 
+/** A proposed admin of a Signal Registry, Enclave Registry or Vault Factory. */
+export interface PendingAdmin {
+  admin: string;
+  /** Unix seconds from which the proposed admin may accept. */
+  effectiveAt: bigint;
+}
+
+/** A proposed code upgrade of an admin contract. */
+export interface PendingUpgrade {
+  /** Lowercase hex. */
+  wasmHash: string;
+  effectiveAt: bigint;
+}
+
+/** Enclave keys proposed to the Enclave Registry, lowercase hex. */
+export interface PendingKeys {
+  signingKey: string;
+  encryptionKey: string;
+  effectiveAt: bigint;
+}
+
+/** New defaults proposed to the Vault Factory for the vaults it creates from then on. */
+export interface PendingDefaults {
+  /** Lowercase hex. */
+  vaultWasm: string;
+  config: VaultConfig;
+  effectiveAt: bigint;
+}
+
 /** One USD in policy units. */
 export const USD = 10_000_000n;
+
+/** Highest `Policy.maxSlippageBps` a vault accepts (`MAX_SLIPPAGE_BPS` in `sigmax-types`). */
+export const MAX_SLIPPAGE_BPS = 500;
 
 /** Encode a contracttype struct: an ScMap with symbol keys in sorted order. */
 export function structToScVal(fields: Record<string, xdr.ScVal>): xdr.ScVal {
@@ -89,6 +128,7 @@ export function policyToScVal(p: Policy): xdr.ScVal {
     leader: addr(p.leader),
     assets: xdr.ScVal.scvVec(p.assets.map(assetConfigToScVal)),
     venues: xdr.ScVal.scvVec(p.venues.map(venueToScVal)),
+    funding_asset: addr(p.fundingAsset),
     max_trade_bps: u32(p.maxTradeBps),
     max_trade_usd: i128(p.maxTradeUsd),
     max_daily_usd: i128(p.maxDailyUsd),
@@ -132,6 +172,18 @@ type Native = Record<string, unknown>;
 
 const big = (v: unknown) => BigInt(v as bigint | number | string);
 
+/**
+ * Field `key` of a decoded struct. Throws when it is absent, so a value in an older contract's
+ * shape fails loudly here instead of carrying `undefined` on.
+ */
+function field(n: Native, key: string): unknown {
+  if (n[key] === undefined) throw new Error(`contract value has no ${key}: decoded with the wrong contract version?`);
+  return n[key];
+}
+
+const str = (n: Native, key: string) => field(n, key) as string;
+const hexOf = (n: Native, key: string) => Buffer.from(field(n, key) as Uint8Array).toString("hex");
+
 export function policyFromScVal(v: xdr.ScVal): Policy {
   const n = scValToNative(v) as Native;
   return {
@@ -142,6 +194,7 @@ export function policyFromScVal(v: xdr.ScVal): Policy {
       decimals: Number(a.decimals),
     })),
     venues: (n.venues as Native[]).map((w) => ({ pool: w.pool as string, tokens: w.tokens as string[] })),
+    fundingAsset: str(n, "funding_asset"),
     maxTradeBps: Number(n.max_trade_bps),
     maxTradeUsd: big(n.max_trade_usd),
     maxDailyUsd: big(n.max_daily_usd),
@@ -153,13 +206,14 @@ export function policyFromScVal(v: xdr.ScVal): Policy {
   };
 }
 
+const vaultConfigFromNative = (n: Native): VaultConfig => ({
+  enclaveRegistry: n.enclave_registry as string,
+  signalRegistry: n.signal_registry as string,
+  oracle: n.oracle as string,
+});
+
 export function vaultConfigFromScVal(v: xdr.ScVal): VaultConfig {
-  const n = scValToNative(v) as Native;
-  return {
-    enclaveRegistry: n.enclave_registry as string,
-    signalRegistry: n.signal_registry as string,
-    oracle: n.oracle as string,
-  };
+  return vaultConfigFromNative(scValToNative(v) as Native);
 }
 
 export function signalRecordFromScVal(v: xdr.ScVal): SignalRecord | null {
@@ -170,7 +224,36 @@ export function signalRecordFromScVal(v: xdr.ScVal): SignalRecord | null {
     seq: Number(n.seq),
     ledger: Number(n.ledger),
     timestamp: big(n.timestamp),
+    ciphertextHash: hexOf(n, "ciphertext_hash"),
   };
+}
+
+/** Decode an `Option<T>`: `None` is null, `Some` is decoded by `decode`. */
+const option = <T>(v: xdr.ScVal, decode: (n: Native) => T): T | null =>
+  v.type === "scvVoid" ? null : decode(scValToNative(v) as Native);
+
+export function pendingAdminFromScVal(v: xdr.ScVal): PendingAdmin | null {
+  return option(v, (n) => ({ admin: str(n, "admin"), effectiveAt: big(field(n, "effective_at")) }));
+}
+
+export function pendingUpgradeFromScVal(v: xdr.ScVal): PendingUpgrade | null {
+  return option(v, (n) => ({ wasmHash: hexOf(n, "wasm_hash"), effectiveAt: big(field(n, "effective_at")) }));
+}
+
+export function pendingKeysFromScVal(v: xdr.ScVal): PendingKeys | null {
+  return option(v, (n) => ({
+    signingKey: hexOf(n, "signing_key"),
+    encryptionKey: hexOf(n, "encryption_key"),
+    effectiveAt: big(field(n, "effective_at")),
+  }));
+}
+
+export function pendingDefaultsFromScVal(v: xdr.ScVal): PendingDefaults | null {
+  return option(v, (n) => ({
+    vaultWasm: hexOf(n, "vault_wasm"),
+    config: vaultConfigFromNative(field(n, "config") as Native),
+    effectiveAt: big(field(n, "effective_at")),
+  }));
 }
 
 export function tradeMarksFromScVal(v: xdr.ScVal): TradeMark[] {

@@ -38,6 +38,11 @@ export interface Deployment {
     vaultFactory: string;
   };
   wasm?: Record<string, string>;
+  /**
+   * Seconds every change that widens trust in the three admin contracts must wait between its
+   * proposal and its application (`timelock_secs`, fixed at construction).
+   */
+  timelockSecs?: number;
   /** SEP-40 oracle (Reflector) vaults bound `min_amount_out` with. */
   oracle: string;
   /** Oracle ticker → asset. */
@@ -54,6 +59,9 @@ export function parseDeployment(raw: unknown): Deployment {
   }
   if (!d.rpcUrl || !d.networkPassphrase || !d.oracle || !d.assets || !Array.isArray(d.venues)) {
     throw new Error("deployment file is missing network, oracle, asset or venue fields");
+  }
+  if (d.timelockSecs !== undefined && !(Number.isSafeInteger(d.timelockSecs) && d.timelockSecs >= 0)) {
+    throw new Error("deployment file timelockSecs must be a whole number of seconds");
   }
   return d;
 }

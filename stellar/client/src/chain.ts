@@ -20,16 +20,27 @@ import type { Deployment } from "./config.js";
 import { isTransient, sleep, withRetry } from "./retry.js";
 import {
   oracleOtherAsset,
+  pendingAdminFromScVal,
+  pendingDefaultsFromScVal,
+  pendingKeysFromScVal,
+  pendingUpgradeFromScVal,
   policyFromScVal,
+  policyToScVal,
   priceFromScVal,
   signalRecordFromScVal,
   tradeMarksFromScVal,
   vaultConfigFromScVal,
+  type PendingAdmin,
+  type PendingDefaults,
+  type PendingKeys,
+  type PendingUpgrade,
   type Policy,
   type SignalRecord,
   type TradeMark,
   type VaultConfig,
 } from "./contracts.js";
+import type { PreparedSignal } from "./signal.js";
+import { verifyVault, type VaultCheck } from "./verify.js";
 
 /** Signs a transaction envelope (base64 XDR) and returns the signed envelope. */
 export type Signer = (txXdr: string, networkPassphrase: string) => Promise<string>;
@@ -91,6 +102,11 @@ export function withResourceMargin(sim: rpc.Api.SimulateTransactionSuccessRespon
   sim.transactionData.setResourceFee(padded);
   sim.minResourceFee = padded.toString();
 }
+
+const bytes = (b: Uint8Array) => xdr.ScVal.scvBytes(Buffer.from(b));
+
+/** Most addresses the Vault Factory returns from one `vaults(start, limit)` call. */
+export const VAULT_PAGE = 50;
 
 /** Thrown when a simulation or transaction fails; carries the RPC's own error text. */
 export class ChainError extends Error {
@@ -182,6 +198,19 @@ export class Chain {
     return this.submit(source, signer, new Contract(contract).call(method, ...args));
   }
 
+  /**
+   * Hex Wasm hash the contract instance currently runs, or null when it is not a Wasm contract (a
+   * Stellar Asset Contract). Throws when no such contract exists.
+   */
+  async wasmHash(contract: string): Promise<string | null> {
+    const { val } = await withRetry(() => this.server.getContractData(contract, xdr.ScVal.scvLedgerKeyContractInstance()));
+    if (val.type !== "contractData" || val.contractData.val.type !== "scvContractInstance") {
+      throw new ChainError(`${contract} has no contract instance`);
+    }
+    const { executable } = val.contractData.val.instance;
+    return executable.type === "contractExecutableWasm" ? Buffer.from(executable.wasmHash.value).toString("hex") : null;
+  }
+
   async latestLedger(): Promise<{ sequence: number; closeTime: number }> {
     const l = (await this.server.getLatestLedger()) as rpc.Api.GetLatestLedgerResponse & { closeTime?: string };
     return {
@@ -191,6 +220,28 @@ export class Chain {
   }
 
   // -- registries -----------------------------------------------------------------------
+
+  /**
+   * `SignalRegistry.commit(leader, inner, ciphertext_hash)`, signed by the leader. Throws if the
+   * registry stored the signal under another commitment than `signal.commitment`, which would mean
+   * this client and the contract derive commitments differently.
+   */
+  async commitSignal(
+    leader: string,
+    signer: Signer,
+    signal: Pick<PreparedSignal, "inner" | "ciphertextHash" | "commitment">,
+  ): Promise<SubmitResult> {
+    const sent = await this.invoke(leader, signer, this.deployment.contracts.signalRegistry, "commit", [
+      new Address(leader).toScVal(),
+      bytes(signal.inner),
+      bytes(signal.ciphertextHash),
+    ]);
+    const stored = sent.returnValue && Buffer.from(scValToNative(sent.returnValue) as Uint8Array).toString("hex");
+    if (stored !== Buffer.from(signal.commitment).toString("hex")) {
+      throw new ChainError(`commit ${sent.hash} stored the signal under another commitment`, stored);
+    }
+    return sent;
+  }
 
   async signalRecord(commitment: Uint8Array): Promise<SignalRecord | null> {
     const v = await this.read(this.deployment.contracts.signalRegistry, "get", [
@@ -212,20 +263,60 @@ export class Chain {
     return new Uint8Array(scValToNative(v) as Uint8Array);
   }
 
+  /** Enclave keys proposed to the Enclave Registry and not yet applied or cancelled. */
+  async pendingKeys(): Promise<PendingKeys | null> {
+    return pendingKeysFromScVal(await this.read(this.deployment.contracts.enclaveRegistry, "pending_keys"));
+  }
+
+  /** Vault Wasm and config proposed to the Vault Factory and not yet applied or cancelled. */
+  async pendingDefaults(): Promise<PendingDefaults | null> {
+    return pendingDefaultsFromScVal(await this.read(this.deployment.contracts.vaultFactory, "pending_defaults"));
+  }
+
+  // -- governance (Signal Registry, Enclave Registry, Vault Factory) -------------------------
+
+  async admin(contract: string): Promise<string> {
+    return scValToNative(await this.read(contract, "admin")) as string;
+  }
+
+  /** Seconds a proposal on `contract` waits before it can be applied. */
+  async timelockSecs(contract: string): Promise<bigint> {
+    return BigInt(scValToNative(await this.read(contract, "timelock_secs")) as bigint);
+  }
+
+  async pendingAdmin(contract: string): Promise<PendingAdmin | null> {
+    return pendingAdminFromScVal(await this.read(contract, "pending_admin"));
+  }
+
+  async pendingUpgrade(contract: string): Promise<PendingUpgrade | null> {
+    return pendingUpgradeFromScVal(await this.read(contract, "pending_upgrade"));
+  }
+
   // -- vaults -----------------------------------------------------------------------------
+
+  /** Number of vaults the factory has deployed: the length of its on-chain index. */
+  async vaultCount(): Promise<number> {
+    return Number(scValToNative(await this.read(this.deployment.contracts.vaultFactory, "vault_count")));
+  }
+
+  /** Vault addresses at indices `start..start+limit` of the factory's index (it returns at most 50). */
+  async vaultPage(start: number, limit = VAULT_PAGE): Promise<string[]> {
+    return scValToNative(
+      await this.read(this.deployment.contracts.vaultFactory, "vaults", [xdr.ScVal.scvU32(start), xdr.ScVal.scvU32(limit)]),
+    ) as string[];
+  }
 
   /** Every vault the factory deployed, from its on-chain index. */
   async vaults(): Promise<string[]> {
-    const factory = this.deployment.contracts.vaultFactory;
-    const count = Number(scValToNative(await this.read(factory, "vault_count")));
+    const count = await this.vaultCount();
     const out: string[] = [];
-    for (let start = 0; start < count; start += 50) {
-      const page = scValToNative(
-        await this.read(factory, "vaults", [xdr.ScVal.scvU32(start), xdr.ScVal.scvU32(50)]),
-      ) as string[];
-      out.push(...page);
-    }
+    for (let start = 0; start < count; start += VAULT_PAGE) out.push(...(await this.vaultPage(start)));
     return out;
+  }
+
+  /** A vault's current policy, without the rest of its state. */
+  async vaultPolicy(vault: string): Promise<Policy> {
+    return policyFromScVal(await this.read(vault, "policy"));
   }
 
   async tokenBalance(token: string, owner: string): Promise<bigint> {
@@ -257,6 +348,40 @@ export class Chain {
     return scValToNative(
       await this.read(vault, "is_signal_used", [xdr.ScVal.scvBytes(Buffer.from(commitment))]),
     ) as boolean;
+  }
+
+  /**
+   * Check a vault against this chain's deployment file: its registries, its oracle and the code it
+   * runs (see `verifyVault`). Run it before offering a deposit into a vault.
+   */
+  async verifyVault(state: Pick<VaultState, "vault" | "config">): Promise<VaultCheck> {
+    return verifyVault({ config: state.config, wasmHash: await this.wasmHash(state.vault) }, this.deployment);
+  }
+
+  /** Replace a vault's policy. Signed by the vault owner. */
+  setPolicy(owner: string, signer: Signer, vault: string, policy: Policy): Promise<SubmitResult> {
+    return this.invoke(owner, signer, vault, "set_policy", [policyToScVal(policy)]);
+  }
+
+  /** Propose `newOwner` as the vault's owner, replacing any earlier proposal. Signed by the owner. */
+  proposeOwner(owner: string, signer: Signer, vault: string, newOwner: string): Promise<SubmitResult> {
+    return this.invoke(owner, signer, vault, "propose_owner", [new Address(newOwner).toScVal()]);
+  }
+
+  /** Take over a vault. Signed by the proposed owner, who must also be the source. */
+  acceptOwner(newOwner: string, signer: Signer, vault: string): Promise<SubmitResult> {
+    return this.invoke(newOwner, signer, vault, "accept_owner");
+  }
+
+  /** Withdraw a pending owner proposal. Signed by the owner. */
+  cancelOwner(owner: string, signer: Signer, vault: string): Promise<SubmitResult> {
+    return this.invoke(owner, signer, vault, "cancel_owner");
+  }
+
+  /** The proposed owner of a vault, or null when no handover is pending. */
+  async pendingOwner(vault: string): Promise<string | null> {
+    const v = await this.read(vault, "pending_owner");
+    return v.type === "scvVoid" ? null : (scValToNative(v) as string);
   }
 
   // -- venues and oracle --------------------------------------------------------------------

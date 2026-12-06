@@ -1,14 +1,16 @@
 /**
  * Sealed signal format, version 1 (must match `stellar/enclave/src/signal.rs`).
  *
- * The leader serializes the signal to JSON, commits `sha256(bytes)` to the Signal Registry and
- * seals the same bytes to the enclave's registered encryption key. The salt makes the commitment
- * hiding. Only the commitment goes on-chain; the plaintext never leaves the leader's browser except
- * as ciphertext.
+ * The leader serializes the signal to JSON and seals the bytes to the enclave's registered
+ * encryption key. On-chain the leader commits `inner = sha256(bytes)` and `sha256(ciphertext)`; the
+ * Signal Registry stores the record under `signalCommitment(leader, inner)`, which binds the
+ * commitment to the leader. The salt makes it hiding. The plaintext never leaves the leader's
+ * browser except as ciphertext.
  */
 
 import { sha256 } from "@noble/hashes/sha256";
-import { StrKey } from "@stellar/stellar-sdk";
+import { concatBytes } from "@noble/hashes/utils";
+import { Address, StrKey } from "@stellar/stellar-sdk";
 
 import { bytesToHex, eciesEncrypt } from "./ecies.js";
 
@@ -90,26 +92,54 @@ export function encodeSignal(input: SignalInput): string {
   return JSON.stringify(o);
 }
 
+/** Domain tag of a leader-bound signal commitment (`COMMIT_DOMAIN` in `sigmax-types`). */
+export const COMMIT_DOMAIN = "SIGMAX/commit/v1";
+
+/**
+ * `sha256("SIGMAX/commit/v1" ‖ XDR(ScVal::Address(leader)) ‖ inner)`: the id the Signal Registry
+ * stores a leader's commit under, and the id the relay, the enclave and the vault know the signal
+ * by. `inner` is sha256 of the signal plaintext. Two leaders committing the same `inner` get two
+ * different commitments.
+ */
+export function signalCommitment(leader: string, inner: Uint8Array): Uint8Array {
+  if (inner.length !== 32) throw new Error("inner must be 32 bytes");
+  return sha256(concatBytes(new TextEncoder().encode(COMMIT_DOMAIN), new Address(leader).toScVal().toXDR(), inner));
+}
+
 export interface PreparedSignal {
-  /** sha256 of the plaintext: what the leader commits on-chain. */
+  /** sha256 of the plaintext: the `inner` argument of `SignalRegistry.commit`. */
+  inner: Uint8Array;
+  innerHex: string;
+  /** sha256 of the ciphertext bytes: the `ciphertext_hash` argument of `SignalRegistry.commit`. */
+  ciphertextHash: Uint8Array;
+  ciphertextHashHex: string;
+  /** `signalCommitment(leader, inner)`: the signal's id everywhere off-chain, and what `commit` returns. */
   commitment: Uint8Array;
   commitmentHex: string;
   /** ECIES ciphertext for the relay. */
   ciphertextHex: string;
 }
 
+const hex = (b: Uint8Array) => bytesToHex(b).slice(2);
+
 /**
  * Serialize, commit and seal a signal in one step. The plaintext is not returned on purpose:
- * callers only ever handle the commitment and the ciphertext.
+ * callers only ever handle the hashes, the commitment and the ciphertext.
  */
 export function prepareSignal(input: SignalInput, enclaveEncryptionKey: Uint8Array | string): PreparedSignal {
   const plaintext = new TextEncoder().encode(encodeSignal(input));
-  const commitment = sha256(plaintext);
+  const inner = sha256(plaintext);
   const ciphertext = eciesEncrypt(enclaveEncryptionKey, plaintext);
   plaintext.fill(0);
+  const ciphertextHash = sha256(ciphertext);
+  const commitment = signalCommitment(input.leader, inner);
   return {
+    inner,
+    innerHex: hex(inner),
+    ciphertextHash,
+    ciphertextHashHex: hex(ciphertextHash),
     commitment,
-    commitmentHex: bytesToHex(commitment).slice(2),
-    ciphertextHex: bytesToHex(ciphertext).slice(2),
+    commitmentHex: hex(commitment),
+    ciphertextHex: hex(ciphertext),
   };
 }
