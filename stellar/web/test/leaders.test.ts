@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+
+import { deployment } from "@/lib/deployment";
+import { copyRate, filterLeaders, fundsShare, indexProgress, isIndexing, signalOutcome, sortLeaders, tradeView } from "@/lib/leaders";
+import { RelayError, type CopiedTrade, type IndexStatus, type LeaderSignal, type LeaderSummary } from "@/lib/relay";
+
+const leader = (address: string, followers: number, usd: string, last: string | null): LeaderSummary => ({
+  address,
+  signals: 1,
+  lastSignalAt: last,
+  followers,
+  delegatedUsd: usd,
+  copiedTrades: 0,
+});
+const A = leader("GAAA", 1, "500", "2026-12-06T10:00:00Z");
+const B = leader("GBBB", 5, "100", "2026-12-06T09:00:00Z");
+const C = leader("GCCC", 5, "900", null);
+
+const signal = (vaults: LeaderSignal["vaults"]): LeaderSignal => ({ commitment: "ab", seq: 1, committedAt: "2026-12-06T10:00:00Z", ledger: 1, tx: "cd", vaults });
+
+describe("directory", () => {
+  it("sorts by followers, funds and recent activity with stable tie-breaks", () => {
+    expect(sortLeaders([A, B, C], "followers").map((l) => l.address)).toEqual(["GCCC", "GBBB", "GAAA"]);
+    expect(sortLeaders([A, B, C], "funds").map((l) => l.address)).toEqual(["GCCC", "GAAA", "GBBB"]);
+    expect(sortLeaders([A, B, C], "recent").map((l) => l.address)).toEqual(["GAAA", "GBBB", "GCCC"]);
+  });
+
+  it("searches addresses case-insensitively", () => {
+    expect(filterLeaders([A, B, C], " gb ").map((l) => l.address)).toEqual(["GBBB"]);
+    expect(filterLeaders([A, B, C], "")).toHaveLength(3);
+  });
+
+  it("scales funds against the largest", () => {
+    const s = fundsShare([A, B, C]);
+    expect(s.get("GCCC")).toBe(1);
+    expect(s.get("GBBB")).toBeCloseTo(0.1111, 3);
+    expect(fundsShare([leader("GZ", 0, "0", null)]).get("GZ")).toBe(0);
+  });
+});
+
+describe("signals", () => {
+  it("computes copies that went through over relay-run signals only", () => {
+    const rate = copyRate([
+      signal({ submitted: 48, skipped: 1, failed: 1, source: "relay" }),
+      signal({ submitted: 50, skipped: null, failed: null, source: "chain" }),
+      signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" }),
+    ])!;
+    expect(rate).toEqual({ submitted: 50, total: 52, ratio: 50 / 52, signals: 2 });
+    expect(copyRate([signal({ submitted: 50, skipped: null, failed: null, source: "chain" })])).toBeNull();
+    expect(copyRate([signal({ submitted: 0, skipped: 0, failed: 0, source: "relay" })])).toBeNull();
+  });
+
+  it("describes one signal's outcome", () => {
+    expect(signalOutcome(signal({ submitted: 1, skipped: null, failed: null, source: "chain" })).headline).toBe("1 copy seen on-chain");
+    const o = signalOutcome(signal({ submitted: 3, skipped: 1, failed: 0, source: "relay" }));
+    expect(o.headline).toBe("3 of 4 vaults copied");
+    expect(o.parts.map((p) => p.count)).toEqual([3, 1, 0]);
+  });
+});
+
+describe("trades", () => {
+  const usdc = deployment.assets.USDC!.token;
+  const xlm = deployment.assets.XLM!.token;
+  const base = { vault: "C", signal: "s", leader: "G", pool: "P", minOut: "0", usdValue: "0", tx: "t", ledger: 1, at: "2026-12-06T10:00:00Z" };
+
+  it("reads a sell of XLM for USDC with its price", () => {
+    const t: CopiedTrade = { ...base, tokenIn: xlm, tokenOut: usdc, amountIn: "203778502", amountOut: "23065587" };
+    const v = tradeView(t);
+    expect(v.side).toBe("Sell");
+    expect(v.asset).toBe("XLM");
+    expect(v.price).toBeCloseTo(0.11319, 4);
+  });
+
+  it("reads a buy and an unknown output", () => {
+    const t: CopiedTrade = { ...base, tokenIn: usdc, tokenOut: xlm, amountIn: "50000000", amountOut: null };
+    expect(tradeView(t)).toEqual({ side: "Buy", asset: "XLM", quote: "USDC", price: null });
+  });
+});
+
+describe("indexing", () => {
+  const status = (s: Partial<IndexStatus>): IndexStatus => ({
+    ready: false,
+    caughtUp: false,
+    nextLedger: 150,
+    latestLedger: 200,
+    oldestRetainedLedger: 90,
+    historyFromLedger: 100,
+    gaps: [],
+    snapshotAt: null,
+    factoryVaults: 0,
+    signals: 0,
+    swaps: 0,
+    lastError: null,
+    ...s,
+  });
+
+  it("measures progress from the first ledger kept, guarding unknown fields", () => {
+    expect(indexProgress(status({}))).toBe(0.5);
+    expect(indexProgress(status({ ready: true }))).toBe(1);
+    expect(indexProgress(status({ latestLedger: null }))).toBeNull();
+    expect(indexProgress(status({ historyFromLedger: null, oldestRetainedLedger: null }))).toBeNull();
+    expect(indexProgress(undefined)).toBeNull();
+  });
+
+  it("treats a 503 as indexing, not an error", () => {
+    expect(isIndexing(new RelayError("still reading", 503))).toBe(true);
+    expect(isIndexing(new RelayError("gone", 0))).toBe(false);
+    expect(isIndexing(new Error("x"))).toBe(false);
+  });
+});

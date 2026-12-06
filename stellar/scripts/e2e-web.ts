@@ -12,7 +12,8 @@
  *                       to the page. Without it a random, unfunded account is used: enough for
  *                       rendering, not for journeys that sign.
  *   E2E_JOURNEYS        comma-separated journey names (default: every journey not marked opt-in;
- *                       `csp` is opt-in and needs `vite preview` of a production build)
+ *                       `csp` is opt-in and needs `vite preview` of a production build;
+ *                       `leader` is opt-in: it commits signals and needs a funded leader secret)
  *   CHROMIUM_PATH       browser binary (default: Playwright's cached headless shell)
  *
  * To add a journey: write a `Journey` in ./e2e/journeys/<name>.ts and list it in JOURNEYS below.
@@ -25,9 +26,12 @@ import { Keypair } from "@stellar/stellar-sdk";
 
 import { Harness, launch, type Journey } from "./e2e/harness.js";
 import { cspJourney } from "./e2e/journeys/csp.js";
+import { leaderJourney } from "./e2e/journeys/leader.js";
+import { followJourney } from "./e2e/journeys/follow.js";
+import { portfolioJourney } from "./e2e/journeys/portfolio.js";
 import { routesJourney } from "./e2e/journeys/routes.js";
 
-const JOURNEYS: Journey[] = [routesJourney, cspJourney];
+const JOURNEYS: Journey[] = [routesJourney, cspJourney, followJourney, portfolioJourney, leaderJourney];
 
 async function main() {
   const baseUrl = (process.env.WEB_URL ?? "http://localhost:5180").replace(/\/$/, "");
