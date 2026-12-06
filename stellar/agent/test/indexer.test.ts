@@ -1,0 +1,326 @@
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { nativeToScVal } from "@stellar/stellar-sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { Indexer, type IndexerOptions } from "../src/indexer.js";
+import type { SignalJob } from "../src/relay.js";
+import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER } from "./fakes.js";
+import {
+  eventId,
+  fakeRpc,
+  newSnapshot,
+  newStore,
+  signalEvent,
+  snapshotChain,
+  swapEvent,
+  vaultEvent,
+  type FakeRpc,
+  type FakeSnapshotChain,
+} from "./index-fakes.js";
+
+const OWNER = "GBEFRRTN7A5C47S243CK4FHBHOXNNMZECPBGJABMEOSFHSIPWPXDYE3H";
+const [V1, V2, ROGUE] = [contractId(11), contractId(12), contractId(99)];
+const SIG_A = "aa".repeat(32);
+const SIG_B = "bb".repeat(32);
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "sigmax-indexer-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+function setup(rpc: FakeRpc, chain: FakeSnapshotChain, opts: IndexerOptions & { file?: string; relay?: { list: (n?: number) => SignalJob[] } } = {}) {
+  const store = newStore(opts.file ?? join(dir, "index.json"));
+  const snapshot = newSnapshot(chain);
+  const indexer = new Indexer(DEPLOYMENT, rpc, store, snapshot, opts.relay, { log: () => {}, pollIntervalMs: 1, ...opts });
+  return { store, snapshot, indexer };
+}
+
+/** Run ticks until the indexer has read up to the RPC's latest ledger. */
+async function catchUp(indexer: Indexer) {
+  for (let i = 0; i < 100 && (await indexer.tick()); i++);
+}
+
+const history = () => [
+  vaultEvent({ ledger: 200, owner: OWNER, leader: LEADER, vault: V1, index: 0 }),
+  vaultEvent({ ledger: 201, owner: OWNER, leader: LEADER, vault: V2, index: 1 }),
+  signalEvent({ ledger: 300, leader: LEADER, commitment: SIG_A, seq: 1 }),
+  swapEvent({ ledger: 302, vault: V1, signal: SIG_A, leader: LEADER }),
+  swapEvent({ ledger: 302, n: 1, vault: V2, signal: SIG_A, leader: LEADER }),
+  // A look-alike event from a contract that is not a factory vault.
+  swapEvent({ ledger: 303, vault: ROGUE, signal: SIG_A, leader: LEADER }),
+  // A look-alike signal from a contract that is not the registry.
+  signalEvent({ ledger: 304, leader: OTHER_LEADER, commitment: SIG_B, seq: 1, contract: ROGUE }),
+];
+
+describe("indexer", () => {
+  it("stores the three kinds of event and drops look-alikes from other contracts", async () => {
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const { store, indexer } = setup(rpc, chain);
+
+    await catchUp(indexer);
+
+    expect(indexer.caughtUp).toBe(true);
+    expect(store.signals.map((s) => [s.leader, s.commitment, s.seq])).toEqual([[LEADER, SIG_A, 1]]);
+    expect(store.vaults.map((v) => [v.vault, v.owner, v.leader, v.index])).toEqual([
+      [V1, OWNER, LEADER, 0],
+      [V2, OWNER, LEADER, 1],
+    ]);
+    expect(store.swaps.map((s) => [s.vault, s.signal, s.leader, s.amountIn, s.minOut])).toEqual([
+      [V1, SIG_A, LEADER, "500", "3500"],
+      [V2, SIG_A, LEADER, "500", "3500"],
+    ]);
+    expect(store.swapsOf(LEADER)).toBe(2);
+    // The whole retained range was read once, starting just above the oldest ledger.
+    expect(rpc.events.mock.calls[0]![0].startLedger).toBe(112);
+    expect(store.nextLedger).toBe(1_001);
+  });
+
+  it("saves its position and events, and resumes from them after a restart without duplicates", async () => {
+    const file = join(dir, "index.json");
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const first = setup(rpc, chain, { file });
+    await catchUp(first.indexer);
+    await first.indexer.stop();
+
+    const saved = JSON.parse(await readFile(file, "utf-8")) as { nextLedger: number; swaps: unknown[] };
+    expect(saved.nextLedger).toBe(1_001);
+    expect(saved.swaps).toHaveLength(2);
+    // No temporary file is left beside it.
+    expect(await readdir(dir)).toEqual(["index.json"]);
+
+    rpc.state.latest = 1_200;
+    rpc.state.events.push(swapEvent({ ledger: 1_100, vault: V1, signal: SIG_B, leader: LEADER }));
+    rpc.events.mockClear();
+    const second = setup(rpc, chain, { file });
+    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps; next ledger 1001/);
+    await catchUp(second.indexer);
+
+    // One window: registry and factory, then the vaults' swaps.
+    expect(rpc.events.mock.calls.map((c) => c[0].startLedger)).toEqual([1_001, 1_001]);
+    expect(second.store.swaps.map((s) => s.signal)).toEqual([SIG_A, SIG_A, SIG_B]);
+    expect(second.store.swapsOf(LEADER)).toBe(3);
+  });
+
+  it("ignores a data file written for another deployment", async () => {
+    const file = join(dir, "index.json");
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const first = setup(rpc, chain, { file });
+    await catchUp(first.indexer);
+    await first.indexer.stop();
+
+    const { IndexStore } = await import("../src/index-store.js");
+    const other = new IndexStore({ network: "testnet", signalRegistry: contractId(50), vaultFactory: contractId(51) }, file);
+    expect(await other.load()).toMatch(/another deployment/);
+    expect(other.nextLedger).toBeNull();
+  });
+
+  it("stores an event the RPC returns twice only once", async () => {
+    const events = [
+      signalEvent({ ledger: 300, leader: LEADER, commitment: SIG_A, seq: 1 }),
+      swapEvent({ ledger: 301, vault: V1, signal: SIG_A, leader: LEADER }),
+      swapEvent({ ledger: 301, n: 1, vault: V2, signal: SIG_A, leader: LEADER }),
+      swapEvent({ ledger: 301, n: 2, vault: V2, signal: SIG_B, leader: LEADER }),
+    ];
+    const rpc = fakeRpc({ events });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    // Pages of two: the second page starts again at ledger 301 and returns its first event again;
+    // ledger 301 fills that page too, so it is read once more on its own, at the largest page.
+    const { store, indexer } = setup(rpc, chain, { pageLimit: 2 });
+
+    await catchUp(indexer);
+
+    expect(store.swaps.map((s) => s.id)).toEqual([eventId(301, 0), eventId(301, 1), eventId(301, 2)]);
+    expect(store.swapsOf(LEADER)).toBe(3);
+    const swapCalls = rpc.events.mock.calls.filter((c) => c[0].filters.some((f) => f.topics));
+    expect(swapCalls.map((c) => [c[0].startLedger, c[0].endLedger, c[0].limit])).toEqual([
+      [112, 1_001, 2],
+      [301, 1_001, 2],
+      [301, 302, 10_000],
+      [302, 1_001, 2],
+    ]);
+  });
+
+  it("halves its ledger window when the RPC finds a request too expensive", async () => {
+    const rpc = fakeRpc({ events: history(), maxScan: 300 });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const { store, indexer } = setup(rpc, chain, { maxWindow: 1_000 });
+
+    await catchUp(indexer);
+
+    expect(store.swaps).toHaveLength(2);
+    expect(store.nextLedger).toBe(1_001);
+    const widths = rpc.events.mock.calls.map((c) => c[0].endLedger - c[0].startLedger);
+    expect(widths.slice(0, 3)).toEqual([889, 500, 250]);
+    // After a refusal the window stays at the size that worked instead of doubling straight back.
+    expect(Math.max(...widths.slice(3))).toBe(250);
+  });
+
+  it("records a gap when it was down longer than the RPC keeps events", async () => {
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const { store, indexer } = setup(rpc, chain);
+    await catchUp(indexer);
+
+    rpc.state.oldest = 5_000;
+    rpc.state.latest = 6_000;
+    await catchUp(indexer);
+
+    expect(store.gaps).toEqual([{ fromLedger: 1_001, toLedger: 5_012 }]);
+    expect(store.nextLedger).toBe(6_001);
+    expect(store.historyFrom).toBe(112);
+  });
+
+  it("reads the swaps of a vault created in the same window it trades in", async () => {
+    const vaults: Record<string, { owner: string; leader: string }> = { [V1]: { owner: OWNER, leader: LEADER } };
+    const rpc = fakeRpc({ events: [swapEvent({ ledger: 400, vault: V1, signal: SIG_A, leader: LEADER })] });
+    const chain = snapshotChain(vaults);
+    const { store, indexer } = setup(rpc, chain);
+    await catchUp(indexer);
+    expect(store.swaps).toHaveLength(1);
+
+    vaults[V2] = { owner: OWNER, leader: LEADER };
+    rpc.state.latest = 1_100;
+    rpc.state.events.push(vaultEvent({ ledger: 1_040, owner: OWNER, leader: LEADER, vault: V2, index: 1 }));
+    rpc.state.events.push(swapEvent({ ledger: 1_050, vault: V2, signal: SIG_A, leader: LEADER }));
+    await catchUp(indexer);
+
+    expect(store.swaps.map((s) => s.vault)).toEqual([V1, V2]);
+    const last = rpc.events.mock.calls.at(-1)![0];
+    expect(last.filters).toEqual([expect.objectContaining({ contractIds: [V1, V2] })]);
+  });
+
+  it("reads a new vault's swaps even when the factory index read lags its creation event", async () => {
+    const vaults: Record<string, { owner: string; leader: string }> = { [V1]: { owner: OWNER, leader: LEADER } };
+    const rpc = fakeRpc({
+      events: [
+        vaultEvent({ ledger: 200, owner: OWNER, leader: LEADER, vault: V1, index: 0 }),
+        vaultEvent({ ledger: 500, owner: OWNER, leader: LEADER, vault: V2, index: 1 }),
+        swapEvent({ ledger: 510, vault: V2, signal: SIG_A, leader: LEADER }),
+      ],
+    });
+    // The chain's index has V2, but every index read comes from a node that has not seen it.
+    const chain = snapshotChain(vaults);
+    chain.vaultCount.mockResolvedValue(1);
+    chain.vaultPage.mockResolvedValue([V1]);
+    vaults[V2] = { owner: OWNER, leader: LEADER };
+    const { store, snapshot, indexer } = setup(rpc, chain);
+
+    await catchUp(indexer);
+
+    expect(snapshot.vaults).toEqual([V1]);
+    expect(store.swaps.map((s) => s.vault)).toEqual([V2]);
+  });
+
+  it("asks for at most 5 vaults per filter and 5 filters per request", async () => {
+    const vaults: Record<string, { owner: string; leader: string }> = {};
+    for (let i = 0; i < 27; i++) vaults[contractId(100 + i)] = { owner: OWNER, leader: LEADER };
+    const rpc = fakeRpc({ events: [swapEvent({ ledger: 400, vault: contractId(126), signal: SIG_A, leader: LEADER })] });
+    const { store, indexer } = setup(rpc, snapshotChain(vaults));
+    await catchUp(indexer);
+
+    const swapCalls = rpc.events.mock.calls.filter((c) => c[0].filters.some((f) => f.topics));
+    expect(swapCalls.map((c) => c[0].filters.map((f) => f.contractIds!.length))).toEqual([[5, 5, 5, 5, 5], [2]]);
+    expect(store.swaps.map((s) => s.vault)).toEqual([contractId(126)]);
+  });
+
+  it("past maxVaultsByContract, reads swaps by topic and still drops look-alikes", async () => {
+    const vaults: Record<string, { owner: string; leader: string }> = { [V1]: { owner: OWNER, leader: LEADER } };
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain(vaults);
+    const { store, indexer } = setup(rpc, chain, { maxVaultsByContract: 0 });
+    // V2 joins the factory index only after the indexer first read it.
+    chain.vaultCount.mockResolvedValueOnce(1);
+    vaults[V2] = { owner: OWNER, leader: LEADER };
+    await catchUp(indexer);
+
+    const swapCalls = rpc.events.mock.calls.filter((c) => c[0].filters.some((f) => f.topics));
+    expect(swapCalls[0]![0].filters).toEqual([{ type: "contract", topics: [[expect.any(String), "*", "*"]] }]);
+    expect(store.swaps.map((s) => s.vault)).toEqual([V1, V2]);
+  });
+
+  it("looks up each swap's output, keeping it only when it is at least the minimum", async () => {
+    const rpc = fakeRpc({
+      events: [
+        swapEvent({ ledger: 400, vault: V1, signal: SIG_A, leader: LEADER, tx: "ok" }),
+        swapEvent({ ledger: 401, vault: V2, signal: SIG_A, leader: LEADER, tx: "short" }),
+        swapEvent({ ledger: 402, vault: V1, signal: SIG_B, leader: LEADER, tx: "gone" }),
+      ],
+    });
+    rpc.state.txs.set("ok", { status: "success", returnValue: nativeToScVal(4_000n, { type: "u128" }) });
+    rpc.state.txs.set("short", { status: "success", returnValue: nativeToScVal(10n, { type: "u128" }) });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const { store, indexer } = setup(rpc, chain, { fillTries: 2 });
+
+    await catchUp(indexer);
+    expect(store.swaps.map((s) => [s.tx, s.amountOut, s.fillPending ?? false])).toEqual([
+      ["ok", "4000", false],
+      ["short", null, false],
+      ["gone", null, true],
+    ]);
+
+    await indexer.tick();
+    expect(store.swaps[2]).toMatchObject({ amountOut: null });
+    expect(store.swaps[2]!.fillPending).toBeUndefined();
+    expect(rpc.transaction.mock.calls.filter(([h]) => h === "gone")).toHaveLength(2);
+  });
+
+  it("keeps the per-vault counts of runs the relay finished", async () => {
+    const rpc = fakeRpc({ events: [signalEvent({ ledger: 300, leader: LEADER, commitment: SIG_A, seq: 1 })] });
+    const job: SignalJob = {
+      commitment: SIG_A,
+      receivedAt: 1,
+      status: "partial",
+      results: [
+        { vault: V1, status: "submitted", attempts: 1 },
+        { vault: V2, status: "skipped", attempts: 0 },
+        { vault: ROGUE, status: "failed", attempts: 3 },
+      ],
+    };
+    const { store, indexer } = setup(rpc, snapshotChain({}), { relay: { list: () => [job] } });
+
+    await catchUp(indexer);
+
+    expect(store.run(SIG_A)).toEqual({ submitted: 1, skipped: 1, failed: 1 });
+  });
+
+  it("backs off after RPC errors, recovers, and stops cleanly", async () => {
+    const rpc = fakeRpc({ events: history() });
+    rpc.ledgers.mockRejectedValueOnce(new Error("fetch failed")).mockRejectedValueOnce(new Error("fetch failed"));
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const lines: string[] = [];
+    const { store, indexer } = setup(rpc, chain, { log: (l) => lines.push(l), maxBackoffMs: 5, snapshotIntervalMs: 60_000 });
+
+    indexer.start();
+    await vi.waitFor(() => expect(indexer.ready).toBe(true), { timeout: 2_000, interval: 5 });
+    await indexer.stop();
+
+    expect(lines.filter((l) => l.includes("fetch failed"))).toHaveLength(2);
+    expect(store.swaps).toHaveLength(2);
+    const calls = rpc.ledgers.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(rpc.ledgers.mock.calls.length).toBe(calls);
+    expect(JSON.parse(await readFile(join(dir, "index.json"), "utf-8")).nextLedger).toBe(1_001);
+  });
+
+  it("keeps only the newest events when a list is full, without losing the totals", async () => {
+    const events = Array.from({ length: 6 }, (_, i) => swapEvent({ ledger: 400 + i, vault: V1, signal: SIG_A, leader: LEADER }));
+    const rpc = fakeRpc({ events });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER } });
+    const store = newStore(undefined, { maxSwaps: 4 });
+    const indexer = new Indexer(DEPLOYMENT, rpc, store, newSnapshot(chain), undefined, { log: () => {} });
+
+    await catchUp(indexer);
+
+    expect(store.swaps.map((s) => s.ledger)).toEqual([402, 403, 404, 405]);
+    expect(store.swapsOf(LEADER)).toBe(6);
+  });
+});

@@ -38,3 +38,6 @@ fce-sigmax/typescript/dist/
 fce-sigmax/out/
 fce-sigmax/cache/
 fce-sigmax/broadcast/
+
+# Relay read-API data file (event history the indexer keeps past the RPC window)
+stellar/agent/.data/

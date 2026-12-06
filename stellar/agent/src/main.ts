@@ -24,19 +24,33 @@
  *   RELAYER_MAX_IN_FLIGHT     most swaps in flight at once with channels, 1 to N (default N), so
  *                             their combined price impact stays small
  *
+ * Read API (`read-api.ts`, `indexer.ts`):
+ *   SIGMAX_DATA_DIR               directory of the indexer's data file, which keeps event history
+ *                                 past the RPC's ~7-day window (default stellar/agent/.data, git-ignored)
+ *   INDEXER_POLL_MS               pause between event polls once caught up, in ms (default 5000)
+ *   INDEXER_SNAPSHOT_MS           how often every vault's owner, policy and balances and the oracle
+ *                                 prices are read again, in ms (default 120000)
+ *   AGENT_READ_RATE_LIMIT_PER_MIN read requests allowed per remote address per minute, counted apart
+ *                                 from `POST /signals` (default 300)
+ *
  * The API itself is described in `http.ts`.
  */
 
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { Chain, keypairSigner, parseDeployment } from "@sigmax/stellar-client";
 import { Keypair } from "@stellar/stellar-sdk";
 
 import { EnclaveClient } from "./enclave.js";
 import { createApi, nodeListener, parseCorsOrigins, RateLimiter } from "./http.js";
+import { IndexStore } from "./index-store.js";
+import { Indexer, rpcIndexerSource } from "./indexer.js";
+import { ReadApi } from "./read-api.js";
 import { Relay } from "./relay.js";
+import { VaultSnapshot } from "./vault-snapshot.js";
 
 function fail(message: string): never {
   console.error(message);
@@ -66,6 +80,15 @@ function parseChannels(raw: string | undefined, relayer: string): Keypair[] {
     seen.add(kp.publicKey());
   }
   return keys;
+}
+
+/** A whole number of at least `min` from the environment, or `fallback` when unset. */
+function positiveInt(name: string, fallback: number, min = 1): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min) fail(`${name} must be a whole number of at least ${min}`);
+  return n;
 }
 
 /** `RELAYER_MAX_IN_FLIGHT`: 1 to the channel count, defaulting to the channel count; 1 without channels. */
@@ -102,6 +125,18 @@ function main(): void {
   const channels = channelKeys.map((kp) => kp.publicKey());
   const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGIN);
 
+  const dataDir = resolve(process.env.SIGMAX_DATA_DIR || fileURLToPath(new URL("../.data/", import.meta.url)));
+  const store = new IndexStore(
+    { network: deployment.network, signalRegistry: deployment.contracts.signalRegistry, vaultFactory: deployment.contracts.vaultFactory },
+    join(dataDir, `index-${deployment.network}.json`),
+  );
+  const snapshot = new VaultSnapshot(chain);
+  const indexer = new Indexer(deployment, rpcIndexerSource(chain.server), store, snapshot, relay, {
+    pollIntervalMs: positiveInt("INDEXER_POLL_MS", 5_000, 500),
+    snapshotIntervalMs: positiveInt("INDEXER_SNAPSHOT_MS", 120_000, 10_000),
+  });
+  const readRatePerMinute = positiveInt("AGENT_READ_RATE_LIMIT_PER_MIN", 300);
+
   const api = createApi({
     relay,
     health: async () => ({
@@ -114,15 +149,40 @@ function main(): void {
     }),
     corsOrigins,
     rateLimit: new RateLimiter(ratePerMinute),
+    read: new ReadApi({ store, snapshot, indexer, relay }),
+    readRateLimit: new RateLimiter(readRatePerMinute),
   });
 
   const host = process.env.AGENT_HOST ?? "127.0.0.1";
   const port = Number(process.env.AGENT_PORT ?? 8788);
-  createServer(nodeListener(api)).listen(port, host, () => {
+  const server = createServer(nodeListener(api));
+  let stopping = false;
+  const shutdown = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`${signal}: stopping the indexer and writing its data file`);
+    server.close();
+    indexer
+      .stop()
+      .catch((e: unknown) => console.error(`indexer did not stop cleanly: ${String(e)}`))
+      .finally(() => process.exit(0));
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+  store
+    .load()
+    .then((what) => {
+      console.log(`indexer data ${join(dataDir, `index-${deployment.network}.json`)}: ${what}`);
+      indexer.start();
+    })
+    .catch((e: unknown) => fail(`indexer data file cannot be read: ${String(e)}`));
+
+  server.listen(port, host, () => {
     console.log(`sigmax agent on http://${host}:${port}; relayer ${relayerKey.publicKey()}; factory ${deployment.contracts.vaultFactory}`);
     console.log(
       `browser origins: ${corsOrigins.join(", ") || "none"}; enclave token: ${apiToken ? "set" : "not set"}; ` +
-        `signal posts per address per minute: ${ratePerMinute}`,
+        `signal posts per address per minute: ${ratePerMinute}; reads: ${readRatePerMinute}`,
     );
     console.log(
       channels.length > 0

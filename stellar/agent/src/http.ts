@@ -7,15 +7,21 @@
  *   POST /signals              { commitment, ciphertext } -> 202 job
  *   GET  /signals              recent jobs
  *   GET  /signals/:commitment  one job with per-vault results
+ *   GET  /leaders, /leaders/:address, /vaults?owner=, /vaults/:vault/activity, /index/status
+ *                              read-only chain data (see `read-api.ts`), when a read API is given
  *
  * `POST /signals` needs no credentials, so it is limited three ways: a token bucket per remote
  * address (429), the relay's cap on signals waiting for a commit (429), and a required
  * `content-type: application/json` (415). The last one makes every browser send a CORS preflight
  * first, and the preflight succeeds only for origins on the allowlist.
+ *
+ * The read routes have a token bucket per remote address of their own (`readRateLimit`), so page
+ * loads never use up a leader's allowance for `POST /signals`.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import type { ReadApi } from "./read-api.js";
 import { RelayBusyError, type Relay } from "./relay.js";
 
 /** Origins allowed when `CORS_ORIGIN` is not set: the web app's dev server. */
@@ -51,6 +57,10 @@ export interface ApiOptions {
   corsOrigins: readonly string[];
   /** Limits `POST /signals` per remote address. */
   rateLimit: RateLimiter;
+  /** Read-only data routes; absent, those paths answer 404. */
+  read?: Pick<ReadApi, "route">;
+  /** Limits the read routes per remote address (default: unlimited). */
+  readRateLimit?: RateLimiter;
 }
 
 /**
@@ -124,7 +134,8 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
     const reply = (status: number, body?: unknown): ApiResponse =>
       body === undefined ? { status, headers: cors } : { status, headers: { "content-type": "application/json", ...cors }, body };
     try {
-      const path = new URL(req.url, "http://localhost").pathname;
+      const url = new URL(req.url, "http://localhost");
+      const path = url.pathname;
       if (req.method === "OPTIONS") return reply(204);
       if (req.method === "GET" && path === "/health") return reply(200, await opts.health());
       if (req.method === "POST" && path === "/signals") {
@@ -141,6 +152,12 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
       if (req.method === "GET" && m) {
         const job = opts.relay.get(m[1]!);
         return job ? reply(200, job) : reply(404, { error: "unknown signal" });
+      }
+      const read = req.method === "GET" ? opts.read?.route(path, url.searchParams) : undefined;
+      if (read) {
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, { error: "too many requests from this address; try again in a minute" });
+        const out = read();
+        return reply(out.status, out.body);
       }
       return reply(404, { error: "not found" });
     } catch (e) {
