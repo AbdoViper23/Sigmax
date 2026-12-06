@@ -41,3 +41,6 @@ fce-sigmax/broadcast/
 
 # Relay read-API data file (event history the indexer keeps past the RPC window)
 stellar/agent/.data/
+
+# TanStack Router dev cache
+stellar/web/.tanstack/
