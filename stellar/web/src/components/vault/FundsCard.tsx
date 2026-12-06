@@ -1,0 +1,204 @@
+import { Address as ScAddress, nativeToScVal } from "@stellar/stellar-sdk";
+import { useId, useRef, useState } from "react";
+
+import { Amount } from "@/components/sigmax/Amount";
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { chain } from "@/lib/deployment";
+import { formatAmount, parseAmount, plainAmount } from "@/lib/format";
+import { amountError, pk, useTokenBalance, viewAssets, type FundsAction } from "@/lib/portfolio";
+import { qk } from "@/lib/queries";
+import type { VaultView } from "@/lib/vault";
+import { IS_TESTNET } from "@/lib/deployment";
+
+import { OwnerOnlyNote, Section } from "./Section";
+import { TxStepper, type VaultTx } from "./TxStepper";
+
+/**
+ * Deposit and withdraw, owner only. Deposits open only for a vault that passed verification;
+ * withdrawals always work for the owner, paused or expired alike. Amounts are checked against the
+ * wallet's or the vault's balance and reported, never cut down to fit.
+ */
+export function FundsCard({
+  view,
+  me,
+  isOwner,
+  verified,
+  ownerReason,
+  tx,
+}: {
+  view: VaultView;
+  me: string | null;
+  isOwner: boolean;
+  /** `chain.verifyVault` passed. Undefined while the check runs. */
+  verified: boolean | undefined;
+  /** Why this visitor cannot act, when they are not the owner. */
+  ownerReason: string | null;
+  tx: VaultTx;
+}) {
+  const [tab, setTab] = useState<FundsAction>("deposit");
+  const assets = viewAssets(view);
+  const [token, setToken] = useState(view.state?.policy.fundingAsset ?? assets[0]!.token);
+
+  return (
+    <Section id="funds" title="Funds" description="Move money between your wallet and this vault. Only the owner can do either.">
+      <Tabs value={tab} onValueChange={(v) => setTab(v as FundsAction)}>
+        <TabsList className="w-full">
+          <TabsTrigger value="deposit">Deposit</TabsTrigger>
+          <TabsTrigger value="withdraw">Withdraw</TabsTrigger>
+        </TabsList>
+        <TabsContent value="deposit" className="pt-3">
+          <FundsForm action="deposit" view={view} me={me} token={token} setToken={setToken} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
+        </TabsContent>
+        <TabsContent value="withdraw" className="pt-3">
+          <FundsForm action="withdraw" view={view} me={me} token={token} setToken={setToken} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
+        </TabsContent>
+      </Tabs>
+      <TxStepper tx={tx} actions={["deposit", "withdraw"]} />
+    </Section>
+  );
+}
+
+function FundsForm({
+  action,
+  view,
+  me,
+  token,
+  setToken,
+  isOwner,
+  verified,
+  ownerReason,
+  tx,
+}: {
+  action: FundsAction;
+  view: VaultView;
+  me: string | null;
+  token: string;
+  setToken: (t: string) => void;
+  isOwner: boolean;
+  verified: boolean | undefined;
+  ownerReason: string | null;
+  tx: VaultTx;
+}) {
+  const id = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState("");
+  const [tried, setTried] = useState(false);
+  const assets = viewAssets(view);
+  const asset = assets.find((a) => a.token === token) ?? assets[0]!;
+  const wallet = useTokenBalance(asset.token, action === "deposit" && isOwner ? me : null);
+  const available = action === "deposit" ? wallet.data : (view.balances[asset.token] ?? 0n);
+  const error = amountError(text, action, asset.symbol, available);
+  const shownError = tried || text.trim() !== "" ? error : null;
+
+  const blocked = !isOwner ? ownerReason : action === "deposit" && verified !== true ? (verified === undefined ? "Deposits open once the vault's code and registries are checked." : "Deposits are off: this vault failed verification.") : null;
+  const canAct = isOwner && !blocked;
+  const verb = action === "deposit" ? "Deposit" : "Withdraw";
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setTried(true);
+    if (!canAct || tx.busy) return;
+    if (error) {
+      inputRef.current?.focus();
+      return;
+    }
+    const amount = parseAmount(text);
+    const shown = `${formatAmount(amount, { digits: 7 })} ${asset.symbol}`;
+    void tx.start({
+      action,
+      label: `${verb} ${shown}`,
+      doneText: action === "deposit" ? `Deposited ${shown}.` : `Withdrew ${shown} to your wallet.`,
+      send: (signer, source) =>
+        action === "deposit"
+          ? chain.invoke(source, signer, view.vault, "deposit", [new ScAddress(source).toScVal(), new ScAddress(asset.token).toScVal(), nativeToScVal(amount, { type: "i128" })])
+          : chain.invoke(source, signer, view.vault, "withdraw", [new ScAddress(asset.token).toScVal(), nativeToScVal(amount, { type: "i128" }), new ScAddress(source).toScVal()]),
+      invalidate: [qk.vault(view.vault), ...(me ? [pk.balance(asset.token, me)] : [])],
+      onConfirmed: () => {
+        setText("");
+        setTried(false);
+      },
+    });
+  };
+
+  const fid = `${id}-amount`;
+  return (
+    <form onSubmit={submit} noValidate className="flex flex-col gap-4" data-testid={`${action}-form`}>
+      <Field>
+        <FieldLabel id={`${id}-asset`}>Asset</FieldLabel>
+        <div>
+          <ToggleGroup
+            aria-labelledby={`${id}-asset`}
+            variant="outline"
+            spacing={0}
+            value={[asset.token]}
+            onValueChange={(v) => v[0] && setToken(v[0] as string)}
+          >
+            {assets.map((a) => (
+              <ToggleGroupItem key={a.token} value={a.token} className="min-w-16">
+                {a.symbol}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+      </Field>
+      <Field data-invalid={shownError ? true : undefined}>
+        <FieldLabel htmlFor={fid}>Amount</FieldLabel>
+        <InputGroup>
+          <InputGroupInput
+            ref={inputRef}
+            id={fid}
+            name={`${action}-amount`}
+            inputMode="decimal"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="0.00"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            aria-invalid={shownError ? true : undefined}
+            aria-describedby={`${fid}-hint${shownError ? ` ${fid}-error` : ""}`}
+            className="tabular-nums"
+            disabled={!canAct}
+          />
+          <InputGroupAddon align="inline-end">
+            <InputGroupText>{asset.symbol}</InputGroupText>
+            {available !== undefined && available > 0n && canAct && (
+              <InputGroupButton onClick={() => setText(plainAmount(available))} aria-label={`Max: ${formatAmount(available, { digits: 7 })} ${asset.symbol}`}>
+                Max
+              </InputGroupButton>
+            )}
+          </InputGroupAddon>
+        </InputGroup>
+        <FieldDescription id={`${fid}-hint`} className="flex flex-wrap justify-between gap-x-2 text-xs">
+          <span>{action === "deposit" ? "In your wallet" : "In the vault"}</span>
+          <span className="tabular-nums">
+            {action === "deposit" && !isOwner ? (
+              "—"
+            ) : available === undefined ? (
+              wallet.isError ? (
+                "could not be read"
+              ) : (
+                "Reading…"
+              )
+            ) : (
+              <Amount value={available} symbol={asset.symbol} digits={7} />
+            )}
+          </span>
+        </FieldDescription>
+        {shownError && <FieldError id={`${fid}-error`}>{shownError}</FieldError>}
+      </Field>
+      <Button type="submit" disabled={!canAct || tx.busy} className="w-full" data-testid={`${action}-submit`}>
+        {verb}
+      </Button>
+      {blocked && <OwnerOnlyNote>{blocked}</OwnerOnlyNote>}
+      {action === "deposit" && canAct && asset.symbol === "XLM" && <p className="text-xs text-muted-foreground">Keep a little XLM in your wallet for network fees.</p>}
+      {action === "deposit" && canAct && asset.symbol === "USDC" && IS_TESTNET && (
+        <p className="text-xs text-muted-foreground">Test USDC comes from Circle's faucet (faucet.circle.com), on Stellar Testnet.</p>
+      )}
+      {action === "withdraw" && canAct && <p className="text-xs text-muted-foreground">Withdrawals always work, even while the vault is paused or its delegation has ended.</p>}
+    </form>
+  );
+}

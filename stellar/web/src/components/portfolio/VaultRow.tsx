@@ -1,0 +1,160 @@
+import type { VaultCheck } from "@sigmax/stellar-client";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { ArrowRightIcon, ChevronRightIcon } from "lucide-react";
+
+import { Address } from "@/components/sigmax/Address";
+import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
+import { Amount, Usd } from "@/components/sigmax/Amount";
+import { ButtonLink } from "@/components/sigmax/ButtonLink";
+import { ErrorState } from "@/components/sigmax/states";
+import { StatusBadge } from "@/components/sigmax/StatusBadge";
+import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { symbolFor } from "@/lib/deployment";
+import { formatDateTime, formatRelative, shortAddress, toDate } from "@/lib/format";
+import { statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices } from "@/lib/portfolio";
+import type { CopiedTrade } from "@/lib/relay";
+import type { VaultView } from "@/lib/vault";
+
+/**
+ * One vault in the follower's list: the leader it follows, how it stands, what it holds and is
+ * worth, and its recent copying. The whole row reads left to right; the one action opens the vault.
+ */
+export function VaultRow({
+  vault,
+  leaderHint,
+  view,
+  check,
+  activity,
+  prices,
+}: {
+  vault: string;
+  /** The leader the relay reported, shown while the vault itself loads. */
+  leaderHint: string | null;
+  view: UseQueryResult<VaultView>;
+  check: UseQueryResult<VaultCheck>;
+  activity: UseQueryResult<CopiedTrade[]>;
+  prices: Prices | undefined;
+}) {
+  const v = view.data;
+  const leader = v?.state?.policy.leader ?? leaderHint;
+  const status = v ? vaultStatus(v, check.data) : null;
+  const value = v && prices ? valueUsd(v.balances, viewAssets(v), prices) : null;
+  const last = activity.data?.[0];
+
+  return (
+    <li>
+      <Card className="gap-0 py-0" data-testid="vault-row" data-vault={vault}>
+        <div className="flex flex-col gap-4 p-4 sm:p-5 md:flex-row md:items-center">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            {leader ? <AddressAvatar address={leader} size={40} /> : <Skeleton className="size-10 rounded-[22%]" />}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {leader || v ? (
+                  <h3 className="text-base font-semibold">
+                    {leader ? (
+                      <span className="inline-flex flex-wrap items-center gap-x-1.5">
+                        <span>Following</span>
+                        <Address value={leader} leaderLink copy={false} explorer={false} />
+                      </span>
+                    ) : (
+                      "Leader unknown"
+                    )}
+                  </h3>
+                ) : (
+                  <Skeleton className="h-5 w-40" />
+                )}
+                {status && <StatusBadge tone={statusTone[status]}>{statusLabel[status]}</StatusBadge>}
+              </div>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Vault{" "}
+                <span className="font-mono text-[0.9em]" translate="no" title={vault}>
+                  {shortAddress(vault)}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-end justify-between gap-4 md:flex-col md:items-end md:gap-1">
+            <div className="text-xl font-semibold tabular-nums md:text-right">
+              {value ? <Usd value={value.usd} /> : view.isError ? <span className="text-muted-foreground">—</span> : <Skeleton className="h-6 w-24" />}
+            </div>
+            <div className="flex flex-wrap justify-end gap-x-3 text-sm text-muted-foreground">
+              {v ? (
+                viewAssets(v).map((a) => (
+                  <Amount key={a.token} value={v.balances[a.token] ?? 0n} symbol={a.symbol} digits={2} fixed />
+                ))
+              ) : view.isError ? null : (
+                <Skeleton className="h-4 w-32" />
+              )}
+            </div>
+          </div>
+
+          <ButtonLink
+            to="/portfolio/$vault"
+            params={{ vault }}
+            variant="outline"
+            className="md:ml-2"
+            aria-label={`Open vault ${shortAddress(vault)}`}
+            data-testid="open-vault"
+          >
+            Open
+            <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+          </ButtonLink>
+        </div>
+
+        {view.isError ? (
+          <div className="border-t p-4 sm:px-5">
+            <ErrorState title="This vault could not be read" error={view.error} onRetry={() => void view.refetch()} />
+          </div>
+        ) : (
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/30 px-4 py-3 text-sm sm:px-5 md:grid-cols-3">
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-xs text-muted-foreground">Trades, last 24 h</dt>
+              <dd className="font-medium tabular-nums">{activity.data ? tradesLast24h(activity.data) : activity.isError ? "—" : <Skeleton className="h-4 w-6" />}</dd>
+            </div>
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <dt className="text-xs text-muted-foreground">Last copied trade</dt>
+              <dd className="min-w-0 font-medium">
+                {last ? (
+                  <span className="inline-flex flex-wrap items-center gap-x-1.5">
+                    <time dateTime={last.at} title={formatDateTime(last.at)}>
+                      {formatRelative(last.at)}
+                    </time>
+                    <span className="inline-flex items-center gap-1 font-normal text-muted-foreground">
+                      {symbolFor(last.tokenIn)}
+                      <ArrowRightIcon aria-hidden="true" className="size-3" />
+                      <span className="sr-only">to</span>
+                      {symbolFor(last.tokenOut)}
+                    </span>
+                  </span>
+                ) : activity.data ? (
+                  <span className="font-normal text-muted-foreground">None yet</span>
+                ) : activity.isError ? (
+                  <span className="font-normal text-muted-foreground">Not available</span>
+                ) : (
+                  <Skeleton className="h-4 w-20" />
+                )}
+              </dd>
+            </div>
+            <div className="col-span-2 flex flex-col gap-0.5 md:col-span-1">
+              <dt className="text-xs text-muted-foreground">Delegation</dt>
+              <dd className="font-medium">
+                {v?.state ? (
+                  <time dateTime={toDate(v.state.policy.expiresAt).toISOString()} title={formatDateTime(toDate(v.state.policy.expiresAt))}>
+                    {Number(v.state.policy.expiresAt) * 1000 > Date.now() ? "Ends " : "Ended "}
+                    {formatRelative(toDate(v.state.policy.expiresAt))}
+                  </time>
+                ) : v ? (
+                  <span className="font-normal text-muted-foreground">Could not be read</span>
+                ) : (
+                  <Skeleton className="h-4 w-24" />
+                )}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </Card>
+    </li>
+  );
+}
