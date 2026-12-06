@@ -52,6 +52,7 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -86,6 +87,8 @@
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.18 0.015 250);
   --primary: oklch(0.531 0.13 165);
+  /* Hover darkens the primary so white text keeps at least AA contrast. */
+  --primary-hover: oklch(0.47 0.12 165);
   --primary-foreground: oklch(0.99 0 0);
   --secondary: oklch(0.96 0.005 250);
   --secondary-foreground: oklch(0.22 0.015 250);
@@ -105,10 +108,10 @@
    * clears 4.8:1 against its real composited background (the card, and a 10% tint of itself), so a
    * later tint tweak cannot quietly push a token under 4.5.
    */
-  --success: oklch(0.532 0.16 150);
-  --warning: oklch(0.557 0.15 75);
-  --danger: oklch(0.578 0.21 27);
-  --info: oklch(0.505 0.14 235);
+  --success: oklch(0.482 0.16 150);
+  --warning: oklch(0.517 0.15 75);
+  --danger: oklch(0.528 0.21 27);
+  --info: oklch(0.495 0.14 235);
 
   --chart-1: oklch(0.55 0.13 165);
   --chart-2: oklch(0.62 0.14 235);
