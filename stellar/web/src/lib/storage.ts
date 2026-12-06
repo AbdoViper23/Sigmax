@@ -1,0 +1,50 @@
+/**
+ * Small per-browser lists: vault addresses a follower opened, signal commitments a leader sent.
+ * A convenience only; the chain and the relay stay the source of truth. Never stores signal
+ * contents.
+ *
+ * Keys keep the Tranche 1 names so lists saved by the earlier app still load.
+ */
+
+export const storageKeys = {
+  /** Vault addresses (C...) this browser knows for an owner. */
+  vaults: (owner: string) => `sigmax.vaults.${owner}`,
+  /** `SentSignal` records (commitments only) of a leader. */
+  signals: (leader: string) => `sigmax.signals.${leader}`,
+  /** Set when the user chose "Disconnect": the app then does not reconnect the wallet on load. */
+  walletDisconnected: "sigmax.wallet.disconnected",
+} as const;
+
+export function loadList<T>(key: string): T[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
+    return Array.isArray(v) ? (v as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveList<T>(key: string, list: T[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // Storage unavailable (private mode, quota): lists are a convenience only.
+  }
+}
+
+export function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeFlag(key: string, on: boolean): void {
+  try {
+    if (on) localStorage.setItem(key, "1");
+    else localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}

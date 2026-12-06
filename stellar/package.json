@@ -15,9 +15,11 @@
     "load-test": "tsx scripts/load-test.ts",
     "agent": "pnpm --filter @sigmax/stellar-agent start",
     "smoke:web": "tsx scripts/smoke-web.ts",
+    "e2e:web": "tsx scripts/e2e-web.ts",
     "verify-deployment": "tsx scripts/verify-deployment.ts"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@types/node": "^22.10.0",
     "playwright-core": "1.62.1",
     "tsx": "^4.19.2",

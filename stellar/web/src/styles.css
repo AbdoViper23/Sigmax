@@ -1,446 +1,368 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/*
+ * Sigmax design system (light theme only).
+ *
+ * Ported from the Story/Flare-era app (apps/web/src/styles.css): near-black ink on ivory, one emerald
+ * accent, AA-tuned status hues and the aurora hero. The chain-* venue tokens of that app (Story,
+ * Arbitrum, Flare, Hyperliquid) are gone; the arbitrum blue survives as `--info`, with its measured
+ * contrast. All colours are oklch.
+ *
+ * To add a semantic colour: add the variable to :root, then register it in @theme inline as
+ * --color-<name>: var(--<name>) so Tailwind generates bg-<name>, text-<name>, border-<name>.
+ */
+
+/* One typeface: IBM Plex Sans (SIL OFL 1.1, public/fonts/ibm-plex-sans-OFL.txt), variable weight
+   100-700, Latin subset, self-hosted so the CSP needs no font host. Chosen for a sober, engineered
+   "finance" voice and for its numerals: its tabular figures keep the decimal point, comma and minus
+   at their natural width (Schibsted Grotesk, tried first, makes them figure-wide, which breaks up
+   amounts such as 1,234.5678). Amounts still opt into `tabular-nums` (the `Amount` component does). */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("/fonts/ibm-plex-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@theme inline {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  /* Hashes and addresses only. System monospace: a second downloaded face is not worth its bytes. */
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+}
+
 :root {
-  --bg: #f6f7f9;
-  --surface: #ffffff;
-  --text: #111418;
-  --muted: #5d6673;
-  --border: #e3e6eb;
-  --accent: #5b4ff5;
-  --accent-text: #ffffff;
-  --ok: #157f3b;
-  --ok-bg: #e5f5ea;
-  --warn: #8a5a00;
-  --warn-bg: #fff3d6;
-  --bad: #b42318;
-  --bad-bg: #fde8e6;
-  --info: #1d4ed8;
-  --info-bg: #e6eeff;
-  --radius: 12px;
   color-scheme: light;
+  --radius: 0.5rem;
+
+  /* Finance-grade calm: near-black on ivory, single emerald accent. */
+  --background: oklch(0.985 0.003 90);
+  --foreground: oklch(0.18 0.015 250);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.015 250);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0.015 250);
+  --primary: oklch(0.531 0.13 165);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0.005 250);
+  --secondary-foreground: oklch(0.22 0.015 250);
+  --muted: oklch(0.96 0.005 250);
+  --muted-foreground: oklch(0.48 0.015 250);
+  --accent: oklch(0.94 0.02 165);
+  --accent-foreground: oklch(0.25 0.05 165);
+  --destructive: oklch(0.578 0.21 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.9 0.008 250);
+  --input: oklch(0.9 0.008 250);
+  --ring: oklch(0.531 0.13 165);
+
+  /*
+   * Status hues, tuned for this light background by measurement, not by eye. They are used as small
+   * text (badges, inline status), so WCAG AA needs 4.5:1. Each lightness is the largest that still
+   * clears 4.8:1 against its real composited background (the card, and a 10% tint of itself), so a
+   * later tint tweak cannot quietly push a token under 4.5.
+   */
+  --success: oklch(0.532 0.16 150);
+  --warning: oklch(0.557 0.15 75);
+  --danger: oklch(0.578 0.21 27);
+  --info: oklch(0.505 0.14 235);
+
+  --chart-1: oklch(0.55 0.13 165);
+  --chart-2: oklch(0.62 0.14 235);
+  --chart-3: oklch(0.6 0.18 290);
+  --chart-4: oklch(0.74 0.15 75);
+  --chart-5: oklch(0.6 0.21 27);
+
+  /*
+   * Aurora hues are their own tokens, not the semantic ones: each is a chromatic lightness darker
+   * than the ivory page, so a blob under body copy moves the background away from the text colour.
+   * Measured worst case, blob at full opacity under muted copy: 4.6:1 or better.
+   */
+  --aurora-1: oklch(0.6 0.14 165); /* emerald, the brand accent */
+  --aurora-2: oklch(0.64 0.11 235); /* Stellar-night blue */
+  --aurora-3: oklch(0.58 0.12 185); /* teal */
+  --aurora-opacity: 0.22;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d0f13;
-    --surface: #161a20;
-    --text: #e8eaee;
-    --muted: #9aa3af;
-    --border: #262c35;
-    --accent: #8b82ff;
-    --accent-text: #0d0f13;
-    --ok: #4ade80;
-    --ok-bg: #12301d;
-    --warn: #fbbf24;
-    --warn-bg: #33270b;
-    --bad: #f87171;
-    --bad-bg: #3a1513;
-    --info: #93b4ff;
-    --info-bg: #15213d;
-    color-scheme: dark;
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    touch-action: manipulation;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  /* Anchors under the sticky header land below it. */
+  [id] {
+    scroll-margin-top: 5rem;
   }
 }
 
-* {
-  box-sizing: border-box;
+/* ---------- Motion: light, disciplined micro-interactions ---------- */
+
+/* Entrance for first-impression surfaces. `both` keeps the start state during a delay. Delays come
+   from the `.delay-*` utilities below, not inline styles. */
+@keyframes sigmax-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+@utility animate-enter {
+  animation: sigmax-enter 500ms cubic-bezier(0, 0, 0.2, 1) both;
 }
 
-a {
-  color: var(--accent);
-  text-decoration: none;
+@utility enter-delay-1 {
+  animation-delay: 140ms;
+}
+@utility enter-delay-2 {
+  animation-delay: 220ms;
+}
+@utility enter-delay-3 {
+  animation-delay: 300ms;
 }
 
-a:hover {
-  text-decoration: underline;
+/* Tactile lift for clickable tiles; pointer devices only; transform and shadow avoid reflow. */
+@media (hover: hover) {
+  .hover-lift {
+    transition:
+      transform 150ms cubic-bezier(0, 0, 0.2, 1),
+      box-shadow 150ms cubic-bezier(0, 0, 0.2, 1),
+      border-color 150ms cubic-bezier(0, 0, 0.2, 1);
+  }
+  .hover-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 24px -12px oklch(0.18 0.015 250 / 0.18);
+  }
 }
 
-.app {
-  max-width: 1040px;
-  margin: 0 auto;
-  padding: 0 16px 48px;
-}
+/* ---------- Landing-page energy ----------
+ * The landing page may be louder than the app. Every rule animates only transform and opacity and
+ * sits behind prefers-reduced-motion or degrades to a static end state. */
 
-.top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px 0;
-  flex-wrap: wrap;
-}
-
-.brand {
-  font-weight: 700;
-  font-size: 18px;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.brand-mark {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-text);
-}
-
-.brand-net {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 1px 8px;
-}
-
-nav {
-  display: flex;
-  gap: 4px;
-}
-
-nav a {
-  color: var(--muted);
-  padding: 6px 12px;
-  border-radius: 8px;
-}
-
-nav a.nav-on {
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-
-.grid {
-  display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  align-items: start;
-}
-
-.hero,
-.walletbar {
-  grid-column: 1 / -1;
-}
-
-.hero h1 {
-  font-size: 28px;
-  line-height: 1.2;
-  margin: 8px 0;
-}
-
-.hero p {
-  color: var(--muted);
-  max-width: 720px;
-}
-
-.steps {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-  padding: 0;
-  list-style: none;
-  counter-reset: step;
-}
-
-.steps li {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 14px;
-  color: var(--muted);
-}
-
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
-  min-width: 0;
-}
-
-.card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.card h2 {
-  font-size: 16px;
-  margin: 0;
-}
-
-.row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--border);
-}
-
-.row:last-of-type {
-  border-bottom: 0;
-}
-
-.row-k {
-  color: var(--muted);
-}
-
-.row-v {
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-}
-
-.muted {
-  color: var(--muted);
-}
-
-.small {
-  font-size: 13px;
-}
-
-.pill {
-  display: inline-block;
-  border-radius: 999px;
-  padding: 1px 10px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.pill-ok {
-  color: var(--ok);
-  background: var(--ok-bg);
-}
-
-.pill-warn {
-  color: var(--warn);
-  background: var(--warn-bg);
-}
-
-.pill-bad {
-  color: var(--bad);
-  background: var(--bad-bg);
-}
-
-.pill-info {
-  color: var(--info);
-  background: var(--info-bg);
-}
-
-.notice {
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin-top: 10px;
-  grid-column: 1 / -1;
-}
-
-.notice-ok {
-  color: var(--ok);
-  background: var(--ok-bg);
-}
-
-.notice-warn {
-  color: var(--warn);
-  background: var(--warn-bg);
-}
-
-.notice-bad {
-  color: var(--bad);
-  background: var(--bad-bg);
-}
-
-.notice-info {
-  color: var(--info);
-  background: var(--info-bg);
-}
-
-.walletbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.btn {
-  font: inherit;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 8px 14px;
-  cursor: pointer;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-primary {
-  background: var(--accent);
-  color: var(--accent-text);
-  border-color: var(--accent);
-  margin-top: 12px;
-}
-
-.btn-small {
-  padding: 4px 10px;
-  font-size: 13px;
-}
-
-.form {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.field-label {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.field-hint {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.field-error {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--bad);
-}
-
-.field input[aria-invalid="true"] {
-  border-color: var(--bad);
-}
-
-.subhead {
-  font-size: 14px;
-  margin: 16px 0 8px;
-}
-
-.btn-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.inline-form {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-input,
-select {
-  font: inherit;
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-}
-
-.seg {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.aurora {
+  position: absolute;
+  inset: 0;
   overflow: hidden;
-  margin-bottom: 12px;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, black 55%, transparent 100%);
 }
 
-.seg button {
-  font: inherit;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 6px 14px;
-  cursor: pointer;
+.aurora-blob {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(72px);
+  opacity: var(--aurora-opacity);
+  will-change: transform;
 }
 
-.seg .seg-on {
-  background: var(--accent);
-  color: var(--accent-text);
+.aurora-blob-1 {
+  top: -18%;
+  left: -8%;
+  width: 34rem;
+  height: 34rem;
+  background: var(--aurora-1);
 }
 
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
+.aurora-blob-2 {
+  top: 6%;
+  right: -12%;
+  width: 30rem;
+  height: 30rem;
+  background: var(--aurora-2);
 }
 
-.chip {
-  font: inherit;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 4px 12px;
-  cursor: pointer;
+.aurora-blob-3 {
+  bottom: -24%;
+  left: 34%;
+  width: 26rem;
+  height: 26rem;
+  background: var(--aurora-3);
 }
 
-.chip-on {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.actions {
-  display: grid;
-  grid-template-columns: 90px 1fr auto auto auto;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-
-.table td {
-  padding: 6px 4px;
-  border-bottom: 1px dashed var(--border);
-  overflow-wrap: anywhere;
-}
-
-.foot {
-  margin-top: 32px;
-  text-align: center;
-}
-
-@media (max-width: 560px) {
-  .actions {
-    grid-template-columns: 1fr 1fr;
+@media (prefers-reduced-motion: no-preference) {
+  /* Long, offset periods so the three never visibly loop in sync. */
+  .aurora-blob-1 {
+    animation: aurora-drift-a 26s ease-in-out infinite alternate;
   }
-  .hero h1 {
-    font-size: 22px;
+  .aurora-blob-2 {
+    animation: aurora-drift-b 32s ease-in-out infinite alternate;
+  }
+  .aurora-blob-3 {
+    animation: aurora-drift-c 38s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes aurora-drift-a {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(6%, 8%, 0) scale(1.12);
+  }
+}
+
+@keyframes aurora-drift-b {
+  from {
+    transform: translate3d(0, 0, 0) scale(1.08);
+  }
+  to {
+    transform: translate3d(-8%, 6%, 0) scale(1);
+  }
+}
+
+@keyframes aurora-drift-c {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(10%, -6%, 0) scale(1.15);
+  }
+}
+
+/* Headline accent: the one line that has to land. The fallback colour keeps it readable if the
+   browser drops background-clip. */
+.text-gradient {
+  color: var(--color-primary);
+  background-image: linear-gradient(100deg, var(--color-primary) 0%, oklch(0.5 0.1 185) 50%, var(--color-info) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-size: 220% 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .text-gradient {
+    animation: gradient-sweep 9s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes gradient-sweep {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+
+/* The scramble in the hero's sealing demo: opacity only; rows have a fixed height. */
+@media (prefers-reduced-motion: no-preference) {
+  .cipher-flicker {
+    animation: cipher-flicker 620ms steps(4, end) infinite;
+  }
+}
+
+@keyframes cipher-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* A soft glow ring for the "sealed" moment; an icon and a label carry the meaning too. */
+.seal-glow {
+  box-shadow:
+    0 0 0 1px var(--color-primary),
+    0 0 28px -6px var(--color-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .seal-glow {
+    animation: seal-pulse 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes seal-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px var(--color-primary),
+      0 0 22px -10px var(--color-primary);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px var(--color-primary),
+      0 0 34px -4px var(--color-primary);
+  }
+}
+
+/* Honour prefers-reduced-motion everywhere (covers tw-animate-css and the rules above). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

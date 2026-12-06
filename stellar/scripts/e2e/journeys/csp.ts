@@ -1,0 +1,77 @@
+/**
+ * The production build under its own Content-Security-Policy: deep links load (SPA fallback), no
+ * `securitypolicyviolation` event fires, nothing logs an error, and a modal (the mobile menu Sheet)
+ * opens and locks scrolling without injecting a <style> element. Run it against `vite preview`:
+ *
+ *   VITE_RELAY_URL=http://localhost:8790 pnpm --filter @sigmax/stellar-web build
+ *   pnpm --filter @sigmax/stellar-web preview --port 5190
+ *   WEB_URL=http://localhost:5190 E2E_JOURNEYS=csp pnpm e2e:web
+ *
+ * Not in the default run: a development server sends no CSP, so it would prove nothing there.
+ */
+
+import type { Journey } from "../harness.js";
+
+const PATHS = [
+  "/",
+  "/leaders",
+  "/leaders/GBHR6NSBSR36O5ZT3QEE42YY5I26KIV24KEQJAIU75OYAO6BAKRSN5QO/follow",
+  "/portfolio/CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72",
+  "/studio",
+  "/network",
+  "/no-such-page",
+];
+
+const RECORD_VIOLATIONS = `window.__cspViolations = [];
+document.addEventListener("securitypolicyviolation", (e) => {
+  window.__cspViolations.push(e.violatedDirective + " blocked " + (e.blockedURI || "inline") + (e.sample ? " (" + e.sample + ")" : ""));
+});`;
+
+export const cspJourney: Journey = {
+  name: "csp",
+  description: "production preview under its CSP: deep links, no violations, modal opens",
+  optIn: true,
+  async run(h) {
+    for (const width of [1280, 390] as const) {
+      const ctx = await h.context(width, { wallet: false });
+      await ctx.addInitScript({ content: RECORD_VIOLATIONS });
+      let where = "";
+      const page = await h.page(ctx, () => where);
+      const violations = async () => (await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations)) ?? [];
+
+      const meta = await (await page.request.get(`${h.baseUrl}/`)).text();
+      if (!/http-equiv="Content-Security-Policy"/.test(meta)) h.fail(`csp ${width}px`, "the page sends no CSP meta tag: is WEB_URL a production build?");
+
+      for (const path of PATHS) {
+        where = `csp ${width}px ${path}`;
+        const res = await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
+        if (res?.status() !== 200) h.fail(where, `hard load answered HTTP ${res?.status()}`);
+        await page.locator("main h1").first().waitFor({ timeout: 30_000 });
+        if (path === "/") {
+          await page.waitForFunction(() => document.querySelectorAll('[data-testid^="proof-"][data-state="loading"]').length === 0, undefined, { timeout: 90_000 });
+        }
+        for (const v of await violations()) h.fail(where, `CSP violation: ${v}`);
+      }
+
+      if (width === 390) {
+        where = `csp ${width}px mobile menu`;
+        await page.goto(`${h.baseUrl}/`, { waitUntil: "domcontentloaded" });
+        await page.locator("main h1").first().waitFor();
+        await page.locator('[data-testid="mobile-menu"]').click();
+        await page.getByRole("dialog").waitFor();
+        await page.waitForTimeout(400); // the open transition
+        const state = await page.evaluate(() => ({
+          styles: document.querySelectorAll("style").length,
+          lock: `html ${getComputedStyle(document.documentElement).overflow}, body ${getComputedStyle(document.body).overflow}`,
+        }));
+        console.log(`  menu open: <style> elements ${state.styles}; scroll lock (CSSOM): ${state.lock}`);
+        if (state.styles > 0) h.fail(where, `${state.styles} <style> element(s) in the document`);
+        await h.shot(page, `csp-${width}-menu-open`);
+        await page.keyboard.press("Escape");
+        await page.getByRole("dialog").waitFor({ state: "detached" });
+        for (const v of await violations()) h.fail(where, `CSP violation: ${v}`);
+      }
+      await ctx.close();
+    }
+  },
+};

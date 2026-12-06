@@ -1,7 +1,8 @@
 /**
- * Headless smoke check of the web app against live Testnet: every page renders, the Overview reads
- * the registries, the pool and the oracle, nothing logs an error, and the phone layout does not
- * scroll sideways. Wallet flows need a real wallet and are not covered here.
+ * Headless smoke check of the web app against live Testnet: the landing page's live proof strip
+ * reads the Enclave Registry, the relay, the pool and the oracle, the main pages render, nothing
+ * logs an error, and the phone layout does not scroll sideways. Wallet flows are covered by
+ * `pnpm e2e:web` (test wallet bridge, development builds only).
  *
  *   pnpm --filter @sigmax/stellar-web dev   (in another terminal)
  *   pnpm smoke:web
@@ -41,25 +42,33 @@ async function main() {
   const shot = async (name: string) => {
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${name}.png`), fullPage: true });
   };
+  // The landing page's live proof strip reads the registries, the relay, the pool and the oracle.
+  const proofSettled = () =>
+    page.waitForFunction(() => document.querySelectorAll('[data-testid^="proof-"][data-state="loading"]').length === 0, undefined, {
+      timeout: 90_000,
+    });
 
-  await page.goto(`${URL}/#overview`);
-  await page.locator(".row-k", { hasText: /^Reflector price$/ }).waitFor({ timeout: 90_000 });
-  await page.waitForTimeout(1_000);
-  await shot("overview");
-  const rows = await page.locator(".row").allInnerTexts();
-  console.log(`overview:\n${rows.map((r) => `  ${r.replace(/\n/g, ": ")}`).join("\n")}`);
+  await page.goto(`${URL}/`);
+  await page.locator('[data-testid="proof-market"]').waitFor({ timeout: 30_000 });
+  await proofSettled();
+  await shot("landing");
+  const proofs = await page.locator('[data-testid^="proof-"]').evaluateAll((els) =>
+    els.map((e) => `${e.getAttribute("data-testid")} [${e.getAttribute("data-state")}]: ${(e as HTMLElement).innerText.replace(/\n+/g, " / ")}`),
+  );
+  console.log(`landing:\n${proofs.map((p) => `  ${p}`).join("\n")}`);
 
-  for (const tab of ["leader", "follower"]) {
-    await page.goto(`${URL}/#${tab}`);
-    await page.locator("h2").first().waitFor({ timeout: 30_000 });
-    await shot(tab);
-    console.log(`${tab}: ${(await page.locator("h2").allInnerTexts()).join(" / ")}`);
+  for (const path of ["/leaders", "/portfolio", "/studio", "/network"]) {
+    await page.goto(`${URL}${path}`);
+    await page.locator("main h1").first().waitFor({ timeout: 30_000 });
+    await shot(path.slice(1));
+    console.log(`${path}: ${await page.locator("main h1").first().innerText()} (${await page.title()})`);
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${URL}/#overview`);
-  await page.locator(".row-k", { hasText: /^Reflector price$/ }).waitFor({ timeout: 90_000 });
-  await shot("overview-phone");
+  await page.goto(`${URL}/`);
+  await page.locator('[data-testid="proof-market"]').waitFor({ timeout: 30_000 });
+  await proofSettled();
+  await shot("landing-phone");
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   await browser.close();
 

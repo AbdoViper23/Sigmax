@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
@@ -14,12 +16,19 @@ const origin = (url: string) => new URL(url).origin;
  *
  * Build only: in dev, Vite and the React plugin inject inline scripts (the Fast Refresh preamble)
  * and inline styles, and HMR talks over `ws:`, none of which a strict policy allows. The build
- * emits only external scripts and stylesheets, so it needs no `unsafe-*` source.
+ * emits only external scripts and stylesheets, so scripts need no `unsafe-*` source.
  *
  * `connect-src` lists the Soroban RPC of the deployment file and the relay (`VITE_RELAY_URL`).
  * The wallet extension talks to the page by `postMessage`, and Stellar Expert is only linked, so
- * neither needs a source. `frame-ancestors` cannot be set from a meta tag; send it as a header
- * from whatever hosts the build.
+ * neither needs a source. Fonts are self-hosted (`public/fonts`). `frame-ancestors` cannot be set
+ * from a meta tag; send it as a header from whatever hosts the build.
+ *
+ * Styles: `style-src 'self'` with no exception. The UI library is Base UI (shadcn's Base UI base),
+ * rendered under `<CSPProvider disableStyleElements>` (src/main.tsx), so it never injects a
+ * `<style>` element; its scroll lock and positioning write through the CSSOM (`element.style`),
+ * which CSP does not govern, and so do React's `style` props. Libraries that inject `<style>`
+ * (Radix modal layers through react-remove-scroll, sonner, vaul, shadcn's chart `ChartStyle`) are
+ * not used for that reason; `pnpm e2e:web` and a preview check catch a regression.
  */
 function contentSecurityPolicy(relayUrl: string | undefined): Plugin {
   const deployment = JSON.parse(
@@ -53,9 +62,20 @@ function contentSecurityPolicy(relayUrl: string | undefined): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   return {
-    plugins: [react(), contentSecurityPolicy(env.VITE_RELAY_URL || undefined)],
-    // stellar-sdk expects Node's `global`; the Buffer polyfill is installed in src/main.tsx.
+    plugins: [
+      // File-based routes in src/routes; writes src/routeTree.gen.ts (committed, so tsc works on a clean checkout).
+      tanstackRouter({ target: "react", autoCodeSplitting: true, quoteStyle: "double", semicolons: true }),
+      react(),
+      tailwindcss(),
+      contentSecurityPolicy(env.VITE_RELAY_URL || undefined),
+    ],
+    resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+    // stellar-sdk expects Node's `global`; the Buffer polyfill is installed in src/polyfills.ts.
     define: { global: "globalThis" },
     server: { port: 5174 },
+    build: {
+      // stellar-sdk alone is ~1 MB minified; it is needed on first paint (live network reads).
+      chunkSizeWarningLimit: 1600,
+    },
   };
 });

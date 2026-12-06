@@ -1,0 +1,156 @@
+/**
+ * Shared machinery for the web e2e harness (`pnpm e2e:web`): browser launch, the test wallet
+ * bridge, per-page checks (console errors, axe, sideways scroll, title) and screenshots.
+ *
+ * The bridge: in development builds the app uses `window.__sigmaxTestWallet` when it exists
+ * (stellar/web/src/lib/wallet/test-bridge.ts). The harness exposes two Node functions with
+ * `exposeFunction` and assembles the bridge from them in an init script, so the secret key never
+ * enters the page: the page hands Node an unsigned envelope and gets a signed one back.
+ */
+
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import AxeBuilder from "@axe-core/playwright";
+import { keypairSigner } from "@sigmax/stellar-client";
+import type { Keypair } from "@stellar/stellar-sdk";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+
+export const WIDTHS = [1280, 390] as const;
+export type Width = (typeof WIDTHS)[number];
+const HEIGHT: Record<Width, number> = { 1280: 900, 390: 844 };
+
+export function cachedHeadlessShell(): string | undefined {
+  const root = join(homedir(), ".cache", "ms-playwright");
+  if (!existsSync(root)) return undefined;
+  const dir = readdirSync(root)
+    .filter((d) => d.startsWith("chromium_headless_shell-"))
+    .sort()
+    .pop();
+  const bin = dir && join(root, dir, "chrome-headless-shell-linux64", "chrome-headless-shell");
+  return bin && existsSync(bin) ? bin : undefined;
+}
+
+export interface Issue {
+  where: string;
+  kind: "console" | "pageerror" | "axe" | "overflow" | "title" | "assert";
+  detail: string;
+}
+
+/** What a journey gets: one place to open pages, record problems and save screenshots. */
+export class Harness {
+  readonly issues: Issue[] = [];
+  private shots = 0;
+
+  constructor(
+    readonly browser: Browser,
+    readonly baseUrl: string,
+    readonly outDir: string,
+    /** The wallet the "connected" contexts sign with. Its secret stays in this process. */
+    readonly wallet: Keypair,
+  ) {
+    mkdirSync(outDir, { recursive: true });
+  }
+
+  /** A fresh context at `width`, with reduced motion so screenshots show end states. */
+  async context(width: Width, opts: { wallet: boolean; walletNetwork?: string }): Promise<BrowserContext> {
+    const ctx = await this.browser.newContext({ viewport: { width, height: HEIGHT[width] }, reducedMotion: "reduce", deviceScaleFactor: 1 });
+    if (opts.wallet) await installWalletBridge(ctx, this.wallet, opts.walletNetwork);
+    return ctx;
+  }
+
+  /** A page whose console errors and uncaught exceptions are recorded against `label()`. */
+  async page(ctx: BrowserContext, label: () => string): Promise<Page> {
+    const page = await ctx.newPage();
+    page.on("console", (m) => {
+      if (m.type() === "error") this.issues.push({ where: label(), kind: "console", detail: m.text() });
+    });
+    page.on("pageerror", (e) => this.issues.push({ where: label(), kind: "pageerror", detail: e.message }));
+    return page;
+  }
+
+  fail(where: string, detail: string) {
+    this.issues.push({ where, kind: "assert", detail });
+  }
+
+  /** Full-page screenshot, numbered in the order taken. Returns the file path. */
+  async shot(page: Page, name: string): Promise<string> {
+    const file = join(this.outDir, `${String(++this.shots).padStart(3, "0")}-${name}.png`);
+    await page.screenshot({ path: file, fullPage: true });
+    return file;
+  }
+
+  /**
+   * The 390 px check: the page must not scroll sideways, and no visible content may stick out of
+   * the viewport (content clipped by an `overflow: hidden` ancestor does not scroll, so the first
+   * test alone misses it). Decorative layers (`aria-hidden`) are ignored.
+   */
+  async checkNoSideScroll(page: Page, where: string) {
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (over > 0) this.issues.push({ where, kind: "overflow", detail: `page is ${over}px wider than the viewport` });
+    const clipped = await page.evaluate(`(() => {
+      const out = [];
+      for (const el of document.querySelectorAll("main h1, main h2, main h3, main p, main a, main button, main li, main dd, main figure, main [data-slot]")) {
+        if (el.closest("[aria-hidden=true]")) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (r.right > window.innerWidth + 1 || r.left < -1) out.push(el.tagName.toLowerCase() + (el.className && typeof el.className === "string" ? "." + el.className.split(" ")[0] : "") + " right=" + Math.round(r.right));
+      }
+      return out.slice(0, 5);
+    })()`);
+    if ((clipped as string[]).length) this.issues.push({ where, kind: "overflow", detail: `content outside the viewport: ${(clipped as string[]).join(", ")}` });
+  }
+
+  async checkTitle(page: Page, where: string, expected: string) {
+    // The router sets the title after the route renders; give it a moment.
+    await page.waitForFunction((t) => document.title === t, expected, { timeout: 5_000 }).catch(() => undefined);
+    const title = await page.title();
+    if (title !== expected) this.issues.push({ where, kind: "title", detail: `title is "${title}", expected "${expected}"` });
+  }
+
+  /** axe-core, WCAG 2.1 A and AA rules; serious and critical violations are issues. */
+  async checkA11y(page: Page, where: string) {
+    const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+    for (const v of result.violations) {
+      if (v.impact !== "serious" && v.impact !== "critical") continue;
+      const targets = v.nodes
+        .slice(0, 3)
+        .map((n) => n.target.join(" "))
+        .join(" | ");
+      this.issues.push({ where, kind: "axe", detail: `${v.impact} ${v.id}: ${v.help} (${v.nodes.length} nodes: ${targets})` });
+    }
+  }
+}
+
+/**
+ * Install `window.__sigmaxTestWallet` in every page of `ctx`. Signing happens here, in Node, with
+ * the client's own `keypairSigner`; the page only ever sees the public key and signed envelopes.
+ */
+export async function installWalletBridge(ctx: BrowserContext, wallet: Keypair, network?: string): Promise<void> {
+  const sign = keypairSigner(wallet);
+  await ctx.exposeFunction("__sigmaxE2eAddress", () => wallet.publicKey());
+  await ctx.exposeFunction("__sigmaxE2eSign", (xdr: string, passphrase: string) => sign(xdr, passphrase));
+  if (network) await ctx.exposeFunction("__sigmaxE2eNetwork", () => network);
+  // A string, not a function: tsx compiles functions with `__name` helpers that do not exist in the page.
+  await ctx.addInitScript({
+    content: `window.__sigmaxTestWallet = {
+      address: () => window.__sigmaxE2eAddress(),
+      signTransaction: (xdr, passphrase) => window.__sigmaxE2eSign(xdr, passphrase),
+      ${network ? "networkPassphrase: () => window.__sigmaxE2eNetwork()," : ""}
+    };`,
+  });
+}
+
+export async function launch(): Promise<Browser> {
+  return chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? cachedHeadlessShell() });
+}
+
+/** A journey: a named sequence of steps run against the app. Add new ones in ./journeys. */
+export interface Journey {
+  name: string;
+  description: string;
+  /** Runs only when named in E2E_JOURNEYS (for example a check that needs a production build). */
+  optIn?: boolean;
+  run(h: Harness): Promise<void>;
+}
