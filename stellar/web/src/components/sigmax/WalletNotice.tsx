@@ -3,7 +3,7 @@ import { TriangleAlertIcon, WalletIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { IS_TESTNET } from "@/lib/deployment";
 import { INSTALL_URL } from "@/lib/wallet/freighter";
-import { useWallet } from "@/lib/wallet/context";
+import { useWallet, walletName } from "@/lib/wallet/context";
 
 import { ExternalLink } from "./ExternalLink";
 
@@ -22,7 +22,7 @@ export function WalletNotice() {
           <TriangleAlertIcon aria-hidden="true" />
           <AlertTitle>Your wallet is on another network</AlertTitle>
           <AlertDescription>
-            Sigmax runs on Stellar {network}. Open Varial, switch the network to {network}, then come back to this tab.
+            Sigmax runs on Stellar {network}. Open {walletName(wallet.kind)}, switch the network to {network}, then come back to this tab.
           </AlertDescription>
         </Alert>
       </Notice>

@@ -2,6 +2,7 @@ import { PauseIcon, PlayIcon, RefreshCwIcon } from "lucide-react";
 
 import { StatusBadge } from "@/components/sigmax/StatusBadge";
 import { Button } from "@/components/ui/button";
+import { COPY_TERMS } from "@/lib/copy";
 import { chain } from "@/lib/deployment";
 import { formatDateTime, formatRelative, toDate } from "@/lib/format";
 import { DAY_SECS, delegationState, nowSecs, RENEW_DAYS } from "@/lib/policy";
@@ -9,12 +10,14 @@ import { statusHint, statusLabel, statusTone, type VaultStatusKind } from "@/lib
 import { qk } from "@/lib/queries";
 import type { VaultView } from "@/lib/vault";
 
-import { Figure, OwnerOnlyNote, Section } from "./Section";
-import { TxStepper, type VaultTx } from "./TxStepper";
+import { Figure, Section } from "@/components/sigmax/Section";
+import { OwnerOnlyNote } from "./OwnerOnlyNote";
+import { TxStatus } from "@/components/sigmax/TxSteps";
+import type { TxController } from "@/lib/tx";
 
 /**
  * Whether the vault copies its leader, and the two switches the owner has: pause or resume, and
- * renew the delegation to 30 days from now. The action the status calls for is the primary one.
+ * renew the copying period to 30 days from now. The action the status calls for is the primary one.
  */
 export function CopyingCard({
   view,
@@ -27,7 +30,7 @@ export function CopyingCard({
   status: VaultStatusKind;
   isOwner: boolean;
   ownerReason: string | null;
-  tx: VaultTx;
+  tx: TxController;
 }) {
   const policy = view.state?.policy;
   const d = policy ? delegationState(policy.expiresAt) : null;
@@ -49,7 +52,7 @@ export function CopyingCard({
     void tx.start({
       action: "renew",
       label: `Renew for ${RENEW_DAYS} days`,
-      doneText: `Delegation renewed: it now ends ${RENEW_DAYS} days from now.`,
+      doneText: `Copying period renewed: it now ends ${RENEW_DAYS} days from now.`,
       send: (signer, source) => chain.setPolicy(source, signer, view.vault, { ...policy, expiresAt: BigInt(nowSecs() + RENEW_DAYS * DAY_SECS) }),
       invalidate: [qk.vault(view.vault)],
     });
@@ -60,13 +63,13 @@ export function CopyingCard({
       <dl className="grid grid-cols-2 gap-4">
         <Figure label="Trading">{view.paused ? "Paused by the owner" : "On"}</Figure>
         {policy && d ? (
-          <Figure label={d.expired ? "Delegation ended" : "Delegation ends"}>
+          <Figure label={d.expired ? COPY_TERMS.ended : COPY_TERMS.ends}>
             <time dateTime={toDate(policy.expiresAt).toISOString()} title={formatDateTime(toDate(policy.expiresAt))}>
               {formatRelative(toDate(policy.expiresAt))}
             </time>
           </Figure>
         ) : (
-          <Figure label="Delegation">Could not be read</Figure>
+          <Figure label={COPY_TERMS.period}>Could not be read</Figure>
         )}
       </dl>
       <div className="flex flex-col gap-2">
@@ -85,12 +88,12 @@ export function CopyingCard({
         <OwnerOnlyNote>{ownerReason}</OwnerOnlyNote>
       ) : runsLong && policy ? (
         <p className="text-xs text-muted-foreground">
-          Renew moves the end to {RENEW_DAYS} days from now; the delegation already runs at least that long. Set a longer length under Limits.
+          Renew moves the end to {RENEW_DAYS} days from now; the copying period already runs at least that long. Set a longer length under Limits.
         </p>
       ) : (
         <p className="text-xs text-muted-foreground">Pausing stops new copies at once. It never locks your funds: withdraw at any time.</p>
       )}
-      <TxStepper tx={tx} actions={["pause", "resume", "renew"]} />
+      <TxStatus tx={tx} actions={["pause", "resume", "renew"]} />
     </Section>
   );
 }

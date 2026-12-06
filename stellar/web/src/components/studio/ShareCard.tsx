@@ -8,6 +8,8 @@ import { shortAddress } from "@/lib/format";
 import { SITE_TITLE } from "@/lib/meta";
 import { useLeader } from "@/lib/queries";
 import { profileUrl, shareText, xIntentUrl } from "@/lib/studio";
+import { cardClass } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 
 /**
  * The leader's link: their public profile, `/leaders/<address>`. Copy it, hand it to the system
@@ -63,7 +65,7 @@ export function ShareCard({ address }: { address: string }) {
       </div>
 
       {/* The card itself: identity, real counts, the link. */}
-      <div className="relative isolate overflow-hidden rounded-2xl border bg-card p-5 shadow-sm">
+      <div className={cn(cardClass, "relative isolate overflow-hidden")}>
         <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(120%_80%_at_100%_0%,var(--accent)_0%,transparent_60%)]" />
         <div className="flex items-center gap-4">
           <AddressAvatar address={address} size={56} className="rounded-xl" />

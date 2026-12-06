@@ -63,9 +63,9 @@ export function TradeList({ trades }: { trades: CopiedTrade[] }) {
                     {v.side} {v.asset}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Amount value={t.amountIn} token={t.tokenIn} digits={2} />
+                    <Amount value={t.amountIn} token={t.tokenIn} />
                   </TableCell>
-                  <TableCell className="text-right">{t.amountOut === null ? <Unknown /> : <Amount value={t.amountOut} token={t.tokenOut} digits={2} />}</TableCell>
+                  <TableCell className="text-right">{t.amountOut === null ? <Unknown /> : <Amount value={t.amountOut} token={t.tokenOut} />}</TableCell>
                   <TableCell className="text-right tabular-nums">
                     <Price v={v} />
                   </TableCell>
@@ -93,12 +93,12 @@ export function TradeList({ trades }: { trades: CopiedTrade[] }) {
                 </time>
               </div>
               <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5">
-                <Amount value={t.amountIn} token={t.tokenIn} digits={2} />
+                <Amount value={t.amountIn} token={t.tokenIn} />
                 <span aria-hidden="true" className="text-muted-foreground">
                   →
                 </span>
                 <span className="sr-only">for</span>
-                {t.amountOut === null ? <Unknown /> : <Amount value={t.amountOut} token={t.tokenOut} digits={2} />}
+                {t.amountOut === null ? <Unknown /> : <Amount value={t.amountOut} token={t.tokenOut} />}
               </div>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
                 <span>

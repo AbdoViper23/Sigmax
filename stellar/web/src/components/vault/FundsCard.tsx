@@ -8,14 +8,16 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGr
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { chain } from "@/lib/deployment";
-import { formatAmount, parseAmount, plainAmount } from "@/lib/format";
-import { amountError, pk, useTokenBalance, viewAssets, type FundsAction } from "@/lib/portfolio";
-import { qk } from "@/lib/queries";
+import { amountError, formatToken, parseAmount, plainAmount } from "@/lib/format";
+import { viewAssets, type FundsAction } from "@/lib/portfolio";
+import { qk, useTokenBalance } from "@/lib/queries";
+import type { TxController } from "@/lib/tx";
 import type { VaultView } from "@/lib/vault";
 import { IS_TESTNET } from "@/lib/deployment";
 
-import { OwnerOnlyNote, Section } from "./Section";
-import { TxStepper, type VaultTx } from "./TxStepper";
+import { Section } from "@/components/sigmax/Section";
+import { OwnerOnlyNote } from "./OwnerOnlyNote";
+import { TxStatus } from "@/components/sigmax/TxSteps";
 
 /**
  * Deposit and withdraw, owner only. Deposits open only for a vault that passed verification;
@@ -37,7 +39,7 @@ export function FundsCard({
   verified: boolean | undefined;
   /** Why this visitor cannot act, when they are not the owner. */
   ownerReason: string | null;
-  tx: VaultTx;
+  tx: TxController;
 }) {
   const [tab, setTab] = useState<FundsAction>("deposit");
   const assets = viewAssets(view);
@@ -57,7 +59,7 @@ export function FundsCard({
           <FundsForm action="withdraw" view={view} me={me} token={token} setToken={setToken} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
         </TabsContent>
       </Tabs>
-      <TxStepper tx={tx} actions={["deposit", "withdraw"]} />
+      <TxStatus tx={tx} actions={["deposit", "withdraw"]} />
     </Section>
   );
 }
@@ -81,7 +83,7 @@ function FundsForm({
   isOwner: boolean;
   verified: boolean | undefined;
   ownerReason: string | null;
-  tx: VaultTx;
+  tx: TxController;
 }) {
   const id = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -91,7 +93,7 @@ function FundsForm({
   const asset = assets.find((a) => a.token === token) ?? assets[0]!;
   const wallet = useTokenBalance(asset.token, action === "deposit" && isOwner ? me : null);
   const available = action === "deposit" ? wallet.data : (view.balances[asset.token] ?? 0n);
-  const error = amountError(text, action, asset.symbol, available);
+  const error = amountError(text, { available, symbol: asset.symbol, action });
   const shownError = tried || text.trim() !== "" ? error : null;
 
   const blocked = !isOwner ? ownerReason : action === "deposit" && verified !== true ? (verified === undefined ? "Deposits open once the vault's code and registries are checked." : "Deposits are off: this vault failed verification.") : null;
@@ -107,7 +109,7 @@ function FundsForm({
       return;
     }
     const amount = parseAmount(text);
-    const shown = `${formatAmount(amount, { digits: 7 })} ${asset.symbol}`;
+    const shown = `${formatToken(amount, "detail")} ${asset.symbol}`;
     void tx.start({
       action,
       label: `${verb} ${shown}`,
@@ -116,7 +118,7 @@ function FundsForm({
         action === "deposit"
           ? chain.invoke(source, signer, view.vault, "deposit", [new ScAddress(source).toScVal(), new ScAddress(asset.token).toScVal(), nativeToScVal(amount, { type: "i128" })])
           : chain.invoke(source, signer, view.vault, "withdraw", [new ScAddress(asset.token).toScVal(), nativeToScVal(amount, { type: "i128" }), new ScAddress(source).toScVal()]),
-      invalidate: [qk.vault(view.vault), ...(me ? [pk.balance(asset.token, me)] : [])],
+      invalidate: [qk.vault(view.vault), ...(me ? [qk.balance(asset.token, me)] : [])],
       onConfirmed: () => {
         setText("");
         setTried(false);
@@ -166,7 +168,7 @@ function FundsForm({
           <InputGroupAddon align="inline-end">
             <InputGroupText>{asset.symbol}</InputGroupText>
             {available !== undefined && available > 0n && canAct && (
-              <InputGroupButton onClick={() => setText(plainAmount(available))} aria-label={`Max: ${formatAmount(available, { digits: 7 })} ${asset.symbol}`}>
+              <InputGroupButton onClick={() => setText(plainAmount(available))} aria-label={`Max: ${formatToken(available, "detail")} ${asset.symbol}`}>
                 Max
               </InputGroupButton>
             )}
@@ -184,7 +186,7 @@ function FundsForm({
                 "Reading…"
               )
             ) : (
-              <Amount value={available} symbol={asset.symbol} digits={7} />
+              <Amount value={available} symbol={asset.symbol} />
             )}
           </span>
         </FieldDescription>
@@ -198,7 +200,7 @@ function FundsForm({
       {action === "deposit" && canAct && asset.symbol === "USDC" && IS_TESTNET && (
         <p className="text-xs text-muted-foreground">Test USDC comes from Circle's faucet (faucet.circle.com), on Stellar Testnet.</p>
       )}
-      {action === "withdraw" && canAct && <p className="text-xs text-muted-foreground">Withdrawals always work, even while the vault is paused or its delegation has ended.</p>}
+      {action === "withdraw" && canAct && <p className="text-xs text-muted-foreground">Withdrawals always work, even while the vault is paused or its copying period has ended.</p>}
     </form>
   );
 }

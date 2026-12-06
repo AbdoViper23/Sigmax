@@ -1,12 +1,16 @@
 import { TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { COPY_TERMS } from "@/lib/copy";
 import { EXAMPLE_SIGNAL_PCT, MIN_TRADE_USD, type WorkedExample as Example } from "@/lib/follow";
+import { formatTokenValue, formatUsdCap, formatUsdValue } from "@/lib/format";
 import type { PolicyForm } from "@/lib/policy";
 import { cn } from "@/lib/utils";
+import { cardClass } from "@/components/ui/card";
 
-const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const units = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: n < 10 ? 4 : 2 });
+const usd = formatUsdValue;
+const units = formatTokenValue;
+const cap = (text: string) => formatUsdCap(Number(text));
 
 /**
  * The page's one memorable element: the follower's own deposit as a bar, with the slice a single
@@ -29,13 +33,13 @@ export function WorkedExample({
   const share = example.depositUsd > 0 ? Math.min(1, example.entryUsd / example.depositUsd) : 0;
   const pct = Math.max(share * 100, 0.6);
   const why: Record<Example["binding"], string> = {
-    signal: `the leader's own size sets it: ${EXAMPLE_SIGNAL_PCT}% of your ${amount} ${symbol}. Your limits (${form.maxTradePct}% and $${form.maxTradeUsd} a trade) do not cut it lower.`,
+    signal: `the leader's own size sets it: ${EXAMPLE_SIGNAL_PCT}% of your ${amount} ${symbol}. Your limits (${form.maxTradePct}% and ${cap(form.maxTradeUsd)} a buy) do not cut it lower.`,
     share: `your share limit sets it: ${form.maxTradePct}% of your ${amount} ${symbol}, though the leader used ${EXAMPLE_SIGNAL_PCT}%.`,
-    perTrade: `your cap of $${form.maxTradeUsd} a trade sets it, though ${EXAMPLE_SIGNAL_PCT}% of your deposit would be ${usd(example.bySignalUsd)}.`,
-    daily: `your cap of $${form.maxDailyUsd} a day sets it.`,
+    perTrade: `your cap of ${cap(form.maxTradeUsd)} a buy sets it, though ${EXAMPLE_SIGNAL_PCT}% of your deposit would be ${usd(example.bySignalUsd)}.`,
+    daily: `your cap of ${cap(form.maxDailyUsd)} a day sets it.`,
   };
   return (
-    <figure className={cn("rounded-xl border bg-card", compact ? "p-4" : "p-5 md:p-6")} data-testid="worked-example">
+    <figure className={cn(cardClass, compact && "p-4")} data-testid="worked-example">
       <figcaption className="flex items-center justify-between gap-3">
         <span className="font-medium">If the leader buys with {EXAMPLE_SIGNAL_PCT}% of their balance</span>
         <Badge variant="outline">Example</Badge>
@@ -60,8 +64,7 @@ export function WorkedExample({
       </div>
       <p className="mt-4 text-sm text-muted-foreground">Because {why[example.binding]}</p>
       <p className="mt-1 text-sm text-muted-foreground tabular-nums">
-        In any 24 hours: at most {example.dailyTrades} {example.dailyTrades === 1 ? "buy" : "buys"}, adding up to at most {usd(example.dailyUsd)}. Sells back
-        into {symbol} are never capped.
+        In any 24 hours: at most {example.dailyTrades} {example.dailyTrades === 1 ? "buy" : "buys"}, adding up to at most {usd(example.dailyUsd)}. {COPY_TERMS.sellBack}.
       </p>
       {example.tooSmall && (
         <p className="mt-3 flex gap-2 text-sm text-warning" role="note">

@@ -104,7 +104,7 @@ export function policyErrors(f: PolicyForm, assets: AssetConfig[], base?: Policy
   const days = f.days.trim();
   if (days === "") {
     if (!base) e.days = "Enter how many days the enclave may trade this vault.";
-    else if (base.expiresAt <= BigInt(nowSecs())) e.days = "The delegation has ended: enter a new length in days.";
+    else if (base.expiresAt <= BigInt(nowSecs())) e.days = "The copying period has ended: enter a new length in days.";
   } else if (!/^\d+$/.test(days) || Number(days) < 1) {
     e.days = "Enter a whole number of days, at least 1.";
   }

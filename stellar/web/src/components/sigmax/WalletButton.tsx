@@ -15,29 +15,43 @@ import { toast } from "@/components/ui/toast";
 import { explorerUrl } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { useWallet } from "@/lib/wallet/context";
+import { useWallet, walletName } from "@/lib/wallet/context";
 
 import { AddressAvatar } from "./AddressAvatar";
 
-/** Connect, or the connected account with a small menu (copy, explorer, disconnect). */
-export function WalletButton({ className, block = false }: { className?: string; block?: boolean }) {
+/**
+ * Connect, or the connected account with a small menu (copy, explorer, disconnect).
+ *
+ * Never a resting spinner: while the app checks whether the wallet already shares an address
+ * (`restoring`), Connect is already offered and works. `compact` (the header) shortens it below
+ * `sm`: "Connect", or the account's avatar alone. `inMenu` (the mobile menu's copy) gives it its own
+ * test ids, so the header's stay unique.
+ */
+export function WalletButton({ className, block = false, compact = false, inMenu = false }: { className?: string; block?: boolean; compact?: boolean; inMenu?: boolean }) {
   const wallet = useWallet();
-
-  if (wallet.status === "restoring") {
-    return (
-      <Button variant="outline" disabled className={cn(block && "w-full", className)}>
-        <Spinner data-icon="inline-start" aria-hidden="true" />
-        Checking wallet…
-      </Button>
-    );
-  }
+  const id = (name: string) => (inMenu ? `menu-${name}` : name);
 
   if (!wallet.address) {
     const connecting = wallet.status === "connecting";
     return (
-      <Button onClick={() => void wallet.connect()} disabled={connecting} className={cn(block && "w-full", className)} data-testid="wallet-connect">
+      <Button
+        onClick={() => void wallet.connect()}
+        disabled={connecting}
+        className={cn(block && "w-full", className)}
+        data-testid={id(wallet.status === "restoring" ? "wallet-restoring" : "wallet-connect")}
+      >
         {connecting ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <WalletIcon data-icon="inline-start" aria-hidden="true" />}
-        {connecting ? "Approve in your wallet…" : "Connect wallet"}
+        {connecting ? (
+          <>
+            <span className={cn(compact && "max-sm:hidden")}>Approve in your wallet…</span>
+            {compact && <span className="sm:hidden">Approve…</span>}
+          </>
+        ) : (
+          <>
+            <span className={cn(compact && "max-sm:hidden")}>Connect wallet</span>
+            {compact && <span className="sm:hidden">Connect</span>}
+          </>
+        )}
       </Button>
     );
   }
@@ -49,20 +63,22 @@ export function WalletButton({ className, block = false }: { className?: string;
         render={
           <Button
             variant="outline"
-            className={cn("font-mono", block && "w-full justify-start", className)}
-            data-testid="wallet-account"
-            aria-label={`Wallet ${shortAddress(address)}: account menu`}
+            className={cn("font-mono", block && "w-full justify-start", compact && "max-sm:px-3", className)}
+            data-testid={id("wallet-account")}
+            aria-label={`Wallet ${shortAddress(address)}${wallet.networkOk ? "" : ", on the wrong network"}: account menu`}
           />
         }
       >
         <AddressAvatar address={address} size={18} />
-        <span translate="no">{shortAddress(address)}</span>
+        <span translate="no" className={cn(compact && "max-sm:hidden")}>
+          {shortAddress(address)}
+        </span>
         {!wallet.networkOk && <span className="size-2 rounded-full bg-warning" aria-hidden="true" />}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex flex-col gap-0.5">
-            <span className="text-xs font-normal text-muted-foreground">{wallet.kind === "test" ? "Test wallet (development)" : "Varial (Freighter)"}</span>
+            <span className="text-xs font-normal text-muted-foreground">{walletName(wallet.kind, "Varial (Freighter)")}</span>
             <span className="truncate font-mono text-xs" translate="no" title={address}>
               {shortAddress(address, 8)}
             </span>

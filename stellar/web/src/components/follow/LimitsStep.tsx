@@ -1,6 +1,7 @@
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { COPY_TERMS, perBuyLine } from "@/lib/copy";
 import { PRESETS, type PresetId } from "@/lib/follow";
 import type { FormErrors, PolicyForm } from "@/lib/policy";
 import { MAX_BAND_PCT, MAX_DAILY_TRADES } from "@/lib/policy";
@@ -47,7 +48,7 @@ export function LimitsStep({
                   <FieldTitle>{p.name}</FieldTitle>
                   <FieldDescription>{p.summary}</FieldDescription>
                   <p className="mt-1 text-sm text-foreground tabular-nums">
-                    Up to {limitText("maxTradePct", p.limits)} or {limitText("maxTradeUsd", p.limits)} a trade, {limitText("maxDailyUsd", p.limits)} a day
+                    {perBuyLine(limitText("maxTradePct", p.limits), limitText("maxTradeUsd", p.limits))}; {limitText("maxDailyUsd", p.limits)} a day
                   </p>
                 </FieldContent>
                 <RadioGroupItem value={p.id} id={`preset-${p.id}`} data-testid={`preset-${p.id}`} />
@@ -71,7 +72,7 @@ export function LimitsStep({
           {choice === "custom" ? "Your limits" : "What these limits mean"}
         </h2>
         <p className="mt-1 max-w-[65ch] text-muted-foreground">
-          They hold every buy the enclave makes for you. Selling back into your funding asset is never capped, so you can always get out.
+          They hold every buy the enclave makes for you. {COPY_TERMS.sellBackSentence}
         </p>
         {choice === "custom" ? (
           <FieldGroup className="mt-5 grid gap-5 sm:grid-cols-2">

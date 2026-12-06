@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { shortAddress } from "@/lib/format";
 import { sizeBpsOf, type PublishInput } from "@/lib/studio";
 import { cn } from "@/lib/utils";
+import { cardClass } from "@/components/ui/card";
 
 /**
  * Who sees what, mirrored live from the form: what becomes public once vaults trade, what stays
@@ -14,7 +15,7 @@ export function SealedPreview({ value, className }: { value: PublishInput; class
   const isClose = value.kind === "close";
   const size = sizeBpsOf(value.sizePct) !== null ? `${value.sizePct.trim()}%` : "Not set";
   return (
-    <figure className={cn("flex flex-col gap-4 rounded-xl border bg-card p-5", className)} aria-labelledby="sealed-preview-title" data-testid="sealed-preview">
+    <figure className={cn(cardClass, "flex flex-col gap-4", className)} aria-labelledby="sealed-preview-title" data-testid="sealed-preview">
       <figcaption id="sealed-preview-title" className="font-semibold">
         Who sees what
       </figcaption>

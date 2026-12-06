@@ -10,6 +10,7 @@ import { RelayError, type LeaderDetail, type LeaderSignal } from "@/lib/relay";
 import type { SentSignal } from "@/lib/studio";
 
 import { FirstSignalSteps } from "./FirstSignalSteps";
+import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 
 /**
  * The leader's record as the chain shows it, through the relay's index: four counts, then recent
@@ -51,13 +52,12 @@ export function LeaderRecord({ address, history }: { address: string; history: S
         <Stat label="Signals">{data.signals.toLocaleString("en-US")}</Stat>
         <Stat label="Vaults following">{data.followers.toLocaleString("en-US")}</Stat>
         <Stat label="Funds following">
-          <Usd value={data.delegatedUsd} digits={0} />
+          <Usd value={data.delegatedUsd} />
         </Stat>
         <Stat label="Copied trades">{data.copiedTrades.toLocaleString("en-US")}</Stat>
       </dl>
       <p className="text-sm text-muted-foreground">
-        Funds following is what those vaults hold now, at the Reflector price. Performance is not shown yet: Sigmax shows only what the chain
-        proves.
+        Funds following is what those vaults hold now, at the Reflector price. {RESULTS_NOT_SHOWN}
       </p>
 
       <div className="flex flex-col gap-2">

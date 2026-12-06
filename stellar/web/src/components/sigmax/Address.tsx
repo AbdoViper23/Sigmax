@@ -47,13 +47,13 @@ export function Address({
         text
       )}
       {(copy || explorer) && (
-        <span className="inline-flex items-center">
+        <span className="inline-flex items-center max-sm:gap-1">
           {copy && <CopyButton value={value} label={`Copy ${kind === "contract" ? "contract" : "account"} address`} />}
           {explorer && (
             <ExternalLink
               href={explorerUrl(kind, value)}
               icon
-              className="size-6 justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="relative size-6 justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground max-sm:after:absolute max-sm:after:-inset-2.5"
               aria-label={`View ${shortAddress(value, chars)} on Stellar Expert`}
             />
           )}

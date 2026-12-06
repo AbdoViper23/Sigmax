@@ -1,7 +1,7 @@
 /**
  * The follower's home and vault page, without UI: which vaults an account owns (relay first, the
  * chain as a fallback), how a vault stands, what it is worth at the Reflector price, amount and
- * owner validation that never clamps, and plain-language messages for failed vault writes.
+ * owner validation that never clamps. Failed writes are described by `lib/tx.ts`.
  */
 
 import type { AssetConfig, TradeMark, VaultCheck } from "@sigmax/stellar-client";
@@ -11,13 +11,12 @@ import { useState } from "react";
 import type { Tone } from "@/components/sigmax/StatusBadge";
 
 import { isAccountAddress } from "./address";
-import { chain, deploymentAssets, IS_TESTNET, symbolFor } from "./deployment";
+import { COPY_TERMS } from "./copy";
+import { chain, deploymentAssets, symbolFor } from "./deployment";
 import { DAY_SECS, delegationState, nowSecs } from "./policy";
-import { errorMessage, formatAmount, tryParseAmount } from "./format";
 import { qk, useOwnedVaults } from "./queries";
 import { RelayError, relay } from "./relay";
 import { checkVault, loadVault, scanOwnedVaults, type VaultView } from "./vault";
-import { WalletError } from "./wallet/adapter";
 
 const SECOND = 1000;
 
@@ -25,24 +24,23 @@ const SECOND = 1000;
 export const pk = {
   scan: (owner: string) => ["chain", "vaults", "owner", owner, "scan"] as const,
   prices: () => ["chain", "oracle", "prices"] as const,
-  balance: (token: string, account: string) => ["chain", "balance", token, account] as const,
 };
 
 // -- status -------------------------------------------------------------------------------------
 
 /**
  * How a vault stands, most urgent first: its policy did not decode (`limited`), it failed the code
- * and registry check (`unverified`), the delegation ended (`expired`), the owner paused it
- * (`paused`), the delegation ends within 7 days (`ending`), or it copies its leader (`copying`).
+ * and registry check (`unverified`), the copying period ended (`expired`), the owner paused it
+ * (`paused`), the copying period ends within 7 days (`ending`), or it copies its leader (`copying`).
  */
 export type VaultStatusKind = "limited" | "unverified" | "expired" | "paused" | "ending" | "copying";
 
 export const statusLabel: Record<VaultStatusKind, string> = {
   limited: "Limited view",
   unverified: "Not verified",
-  expired: "Delegation ended",
+  expired: COPY_TERMS.ended,
   paused: "Paused",
-  ending: "Delegation ending",
+  ending: COPY_TERMS.endingSoon,
   copying: "Copying",
 };
 
@@ -59,9 +57,9 @@ export const statusTone: Record<VaultStatusKind, Tone> = {
 export const statusHint: Record<VaultStatusKind, string> = {
   limited: "This app could not read the vault's limits. The owner can still withdraw and pause.",
   unverified: "The vault failed the code and registry check. Do not deposit; the owner can still withdraw.",
-  expired: "The enclave can no longer trade this vault. Renew to start copying again.",
+  expired: "The copying period has ended, so the enclave can no longer trade this vault. Renew to start copying again.",
   paused: "No trade is copied until the owner resumes.",
-  ending: "Copying stops when the delegation ends. Renew to keep copying.",
+  ending: "Copying stops when the copying period ends. Renew to keep copying.",
   copying: "Trades of the leader are copied within the vault's limits.",
 };
 
@@ -135,15 +133,6 @@ export const useOraclePrices = () =>
       return { decimals: o.decimals, bySymbol: Object.fromEntries(Object.entries(o.prices).map(([s, p]) => [s, p.price])) };
     },
     staleTime: 60 * SECOND,
-  });
-
-/** A token balance of an account (or contract). */
-export const useTokenBalance = (token: string, account: string | null) =>
-  useQuery({
-    queryKey: pk.balance(token, account ?? ""),
-    queryFn: () => chain.tokenBalance(token, account!),
-    enabled: !!account,
-    staleTime: 15 * SECOND,
   });
 
 // -- my vaults ----------------------------------------------------------------------------------
@@ -235,24 +224,6 @@ export const useActivities = (vaults: string[]) =>
 
 export type FundsAction = "deposit" | "withdraw";
 
-/**
- * Why `text` cannot be deposited or withdrawn, or null when it can. `available` is the wallet's
- * balance for a deposit and the vault's for a withdrawal; unknown balances are not checked here
- * (the network refuses an overdraft and the page says so).
- */
-export function amountError(text: string, action: FundsAction, symbol: string, available: bigint | undefined): string | null {
-  const t = text.trim();
-  if (t === "") return "Enter an amount.";
-  const amount = tryParseAmount(t);
-  if (amount === null) return "Enter a positive amount with at most 7 decimals, for example 5 or 12.5.";
-  if (amount === 0n) return "Enter an amount above 0.";
-  if (available !== undefined && amount > available) {
-    const held = `${formatAmount(available, { digits: 7 })} ${symbol}`;
-    return action === "deposit" ? `Your wallet holds ${held}. Enter that much or less.` : `The vault holds ${held}. Enter that much or less.`;
-  }
-  return null;
-}
-
 /** Why `text` cannot be proposed as the vault's next owner, or null when it can (empty is not an error). */
 export function newOwnerError(text: string, owner: string, pending: string | null): string | null {
   const t = text.trim();
@@ -261,80 +232,6 @@ export function newOwnerError(text: string, owner: string, pending: string | nul
   if (t === owner) return "That account already owns this vault.";
   if (t === pending) return "That account is already the proposed owner.";
   return null;
-}
-
-// -- failed writes, said plainly ----------------------------------------------------------------
-
-export type VaultAction = "deposit" | "withdraw" | "pause" | "resume" | "limits" | "renew" | "propose" | "cancel" | "accept";
-
-const VERB: Record<VaultAction, string> = {
-  deposit: "deposit",
-  withdraw: "withdraw",
-  pause: "pause the vault",
-  resume: "resume the vault",
-  limits: "save the limits",
-  renew: "renew the delegation",
-  propose: "propose the new owner",
-  cancel: "cancel the proposal",
-  accept: "accept ownership",
-};
-
-/** A failed write, said plainly, with the raw cause kept for a "Details" block. */
-export interface TxProblem {
-  message: string;
-  detail: string;
-}
-
-/**
- * What went wrong, in words the owner can act on. Contract errors carry only a number and not the
- * contract that raised it, so they are read in the light of the action: #10 during a deposit is the
- * token refusing to overdraw the wallet, during a withdrawal the vault's own balance.
- */
-export function vaultTxProblem(e: unknown, action: VaultAction): TxProblem {
-  const detail = errorMessage(e);
-  const d = detail.toLowerCase();
-  const say = (message: string): TxProblem => ({ message, detail });
-  const verb = VERB[action];
-
-  if (e instanceof WalletError) {
-    if (e.code === "rejected") return say(`You declined in your wallet, so nothing was sent. Try again to ${verb}.`);
-    if (e.code === "unavailable") return say("No wallet answered. Open Varial (formerly Freighter), unlock it, then try again.");
-  }
-  if (/declin|reject|denied|cancell?ed by/.test(d)) return say(`You declined in your wallet, so nothing was sent. Try again to ${verb}.`);
-  if (/account not found|resource missing/.test(d)) {
-    return say(
-      IS_TESTNET
-        ? "Your account does not exist on Testnet yet. Fund it with Friendbot (free test XLM), then try again."
-        : "Your account does not exist on the network yet. Send it some XLM first, then try again.",
-    );
-  }
-  if (/txinsufficientbalance|tx_insufficient_balance|insufficient_?fee|txinsufficientfee/.test(d)) {
-    return say("Your account does not have enough XLM to pay the network fee. Add a little XLM, then try again.");
-  }
-  if (/try_again_later/.test(d)) return say("The network is busy right now. Wait a few seconds, then try again.");
-  if (/txbad_?seq|bad_seq/.test(d)) return say("Another transaction from your account went first. Try again: you will sign a fresh one.");
-  if (/txtoo_?late|too_late|not_found|timed? ?out/.test(d) && /transaction|tx/.test(d)) {
-    return say("The network did not confirm the transaction in time. Check the explorer link, then try again if nothing changed.");
-  }
-  if (/error\(contract, #10\)/.test(d)) {
-    if (action === "deposit") return say("Your wallet holds less of this asset than that amount. Lower the amount, then try again.");
-    if (action === "withdraw") return say("The vault holds less of this asset than that amount. Lower the amount, then try again.");
-  }
-  if (/error\(contract, #13\)/.test(d) || /trustline/.test(d)) {
-    return say("Your account has no trustline for this asset, so it cannot hold it. Add the asset in your wallet first.");
-  }
-  if (/error\(contract, #14\)/.test(d)) return say("The amount must be above 0.");
-  if (/error\(contract, #1\)/.test(d)) {
-    return say("The vault refused these limits: one is out of its range, or the end date is not in the future. Check each limit, then try again.");
-  }
-  if (/error\(contract, #22\)/.test(d)) return say("No owner handover is pending any more. Reload the vault to see its current owner.");
-  if (/error\(auth|invalidaction|not authorized|require_auth/.test(d)) {
-    return say("Only the vault's owner can do this. Connect the wallet that owns the vault.");
-  }
-  if (/failed to fetch|network ?error|econn|did not answer/.test(d)) {
-    return say("The Stellar network did not answer. Check your connection, then try again.");
-  }
-  return say(`Could not ${verb}. Nothing changed: try again, and if it keeps failing, open the details below.`);
 }
 
 // -- copied trades ------------------------------------------------------------------------------

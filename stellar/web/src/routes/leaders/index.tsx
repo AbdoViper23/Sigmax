@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 import { filterLeaders, isIndexing, isLeaderSort, LEADER_SORTS, sortLeaders, type LeaderSort } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
 import { useLeaders } from "@/lib/queries";
@@ -163,8 +164,7 @@ function Explainer() {
         ))}
       </dl>
       <p className="mt-6 max-w-[70ch] text-sm text-muted-foreground">
-        Performance history (profit and loss, win rate) is not shown yet. Sigmax shows only what the chain proves, and a fair performance figure needs
-        every fill valued the same way first. Until then, open a leader to see each signal and the trades it caused.
+        {RESULTS_NOT_SHOWN} Open a leader to see each signal and the trades it caused.
       </p>
     </section>
   );

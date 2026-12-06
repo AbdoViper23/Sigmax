@@ -211,10 +211,10 @@ async function waitTx(page: Page, action: string) {
   console.log(`  ${action}: confirmed ${hash}`);
 }
 
-/** 7-decimal base units as the balances table shows them (4 decimals, fixed). */
+/** 7-decimal base units as the balances table shows them (list precision: 2 to 4 decimals, cut). */
 function fmt(v: bigint): string {
   const whole = v / UNIT;
-  const frac = (v % UNIT).toString().padStart(7, "0").slice(0, 4);
+  const frac = (v % UNIT).toString().padStart(7, "0").slice(0, 4).replace(/(\d\d)0+$/, "$1");
   return `${new Intl.NumberFormat("en-US").format(whole)}.${frac}`;
 }
 

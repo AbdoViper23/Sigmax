@@ -21,12 +21,13 @@
   <text x="130" y="103" font-family="IBM Plex Sans" font-weight="600" font-size="34" fill="#1a1f26" letter-spacing="-0.5">Sigmax</text>
 
   <text font-family="IBM Plex Sans" font-weight="600" font-size="66" fill="#1a1f26" letter-spacing="-2">
-    <tspan x="72" y="250">Copy verified traders.</tspan>
-    <tspan x="72" y="330" fill="#0a7f5c">Without trusting them.</tspan>
+    <tspan x="72" y="222">Copy traders</tspan>
+    <tspan x="72" y="300">on the record.</tspan>
+    <tspan x="72" y="378" fill="#0a7f5c">Without trusting them.</tspan>
   </text>
   <text font-family="IBM Plex Sans" font-size="27" fill="#4a5361">
-    <tspan x="72" y="410">Leaders publish sealed signals. Each follower</tspan>
-    <tspan x="72" y="448">trades from a vault they own, inside their own limits.</tspan>
+    <tspan x="72" y="446">Every sealed signal is committed before its trade.</tspan>
+    <tspan x="72" y="484">You copy it from a vault you own, inside your limits.</tspan>
   </text>
 
   <g font-family="IBM Plex Sans" font-size="22" fill="#4a5361">

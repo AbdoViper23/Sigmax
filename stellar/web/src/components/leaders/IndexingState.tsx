@@ -6,6 +6,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { indexProgress } from "@/lib/leaders";
 import { qk } from "@/lib/queries";
 import { relay } from "@/lib/relay";
+import { cardClass } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 
 /**
  * The relay answered 503: it is still reading the chain for the first time. Not an error. Polls
@@ -27,7 +29,7 @@ export function IndexingState({ onReady }: { onReady: () => void }) {
   const progress = indexProgress(status.data);
   const pct = progress === null ? null : Math.round(progress * 100);
   return (
-    <div className="flex flex-col gap-4 rounded-xl border bg-card p-6" data-testid="indexing">
+    <div className={cn(cardClass, "flex flex-col gap-4")} data-testid="indexing">
       <div className="flex items-center gap-3">
         <Spinner aria-hidden="true" className="text-primary" />
         <h2 className="font-semibold">Reading the chain…</h2>

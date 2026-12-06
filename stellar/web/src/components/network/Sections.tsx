@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { Address } from "@/components/sigmax/Address";
 import { Amount } from "@/components/sigmax/Amount";
+import { RiskList } from "@/components/sigmax/RiskList";
 import { ErrorState, LoadingState } from "@/components/sigmax/states";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -275,8 +276,8 @@ export function MarketSection() {
           </Fact>
           <Fact label="Reserves">
             <span className="flex flex-wrap gap-x-3">
-              <Amount value={market.data.reserves.USDC} symbol="USDC" digits={0} />
-              <Amount value={market.data.reserves.XLM} symbol="XLM" digits={0} />
+              <Amount value={market.data.reserves.USDC} symbol="USDC" />
+              <Amount value={market.data.reserves.XLM} symbol="XLM" />
             </span>
           </Fact>
           <Fact label="Pool fee">
@@ -403,47 +404,10 @@ export function VerifySection() {
 
 // -- risks --------------------------------------------------------------------------------------
 
-const RISKS: { title: string; body: string }[] = [
-  {
-    title: "The enclave runs in software mode",
-    body: "Whoever operates it could read signals and sign trades. Vault limits still bound every trade, but the strategy is only hidden from the chain until hardware attestation arrives.",
-  },
-  {
-    title: "The contracts are not audited",
-    body: "They are tested, and their code is public, but no outside firm has reviewed them yet. A bug could lose funds.",
-  },
-  {
-    title: "This is Testnet",
-    body: "Assets here have no value, and Stellar resets Testnet from time to time. Do not send real funds.",
-  },
-  {
-    title: "One admin key, short timelock",
-    body: "A single key can propose new enclave keys or new code. The timelock makes each change public before it applies, but on Testnet it is short.",
-  },
-  {
-    title: "Leaders can lose money",
-    body: "A leader's trades can go against you, within the limits you set. There is no automatic stop-loss: pause or withdraw at any time.",
-  },
-  {
-    title: "Copying can stop",
-    body: "If the relay or the enclave is down, no trade is copied. Nothing moves your funds while it is down, and withdrawals never depend on either.",
-  },
-];
-
 export function RisksSection() {
   return (
     <Section id="risks" title="What can go wrong" description="Said plainly, so you can decide with the full picture.">
-      <ul className="grid gap-3 md:grid-cols-2" data-testid="risks">
-        {RISKS.map((r) => (
-          <li key={r.title} className="flex gap-3 rounded-xl border bg-card p-4">
-            <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-            <div>
-              <h3 className="font-semibold">{r.title}</h3>
-              <p className="mt-1 text-sm text-muted-foreground">{r.body}</p>
-            </div>
-          </li>
-        ))}
-      </ul>
+      <RiskList density="cards" />
     </Section>
   );
 }

@@ -10,6 +10,7 @@ import { ErrorState } from "@/components/sigmax/states";
 import { StatusBadge } from "@/components/sigmax/StatusBadge";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { COPY_TERMS } from "@/lib/copy";
 import { symbolFor } from "@/lib/deployment";
 import { formatDateTime, formatRelative, shortAddress, toDate } from "@/lib/format";
 import { statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices } from "@/lib/portfolio";
@@ -82,7 +83,7 @@ export function VaultRow({
             <div className="flex flex-wrap justify-end gap-x-3 text-sm text-muted-foreground">
               {v ? (
                 viewAssets(v).map((a) => (
-                  <Amount key={a.token} value={v.balances[a.token] ?? 0n} symbol={a.symbol} digits={2} fixed />
+                  <Amount key={a.token} value={v.balances[a.token] ?? 0n} symbol={a.symbol} />
                 ))
               ) : view.isError ? null : (
                 <Skeleton className="h-4 w-32" />
@@ -138,7 +139,7 @@ export function VaultRow({
               </dd>
             </div>
             <div className="col-span-2 flex flex-col gap-0.5 md:col-span-1">
-              <dt className="text-xs text-muted-foreground">Delegation</dt>
+              <dt className="text-xs text-muted-foreground">{COPY_TERMS.period}</dt>
               <dd className="font-medium">
                 {v?.state ? (
                   <time dateTime={toDate(v.state.policy.expiresAt).toISOString()} title={formatDateTime(toDate(v.state.policy.expiresAt))}>

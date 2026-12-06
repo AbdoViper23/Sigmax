@@ -3,10 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import { deployment, deploymentAssets } from "@/lib/deployment";
 import { DAY_SECS } from "@/lib/policy";
-import { amountError, entriesLast24h, newOwnerError, relayUnavailable, tradePrice, tradesLast24h, valueUsd, vaultStatus, vaultTxProblem } from "@/lib/portfolio";
+import { entriesLast24h, newOwnerError, relayUnavailable, tradePrice, tradesLast24h, valueUsd, vaultStatus } from "@/lib/portfolio";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
-import { WalletError } from "@/lib/wallet/adapter";
 
 const LEADER = "GBHR6NSBSR36O5ZT3QEE42YY5I26KIV24KEQJAIU75OYAO6BAKRSN5QO";
 const OWNER = "GDZXIGLZRIHW5OEHHLYKKLLJ6XRFIHRMNSKEOFRUSWMBERXQRCFJYZYT";
@@ -81,16 +80,6 @@ describe("valuation", () => {
 });
 
 describe("validation never clamps", () => {
-  it("reports amounts instead of fixing them", () => {
-    expect(amountError("", "deposit", "USDC", 10n * U)).toMatch(/Enter an amount/);
-    expect(amountError("1.123456789", "deposit", "USDC", 10n * U)).toMatch(/7 decimals/);
-    expect(amountError("0", "withdraw", "USDC", 10n * U)).toMatch(/above 0/);
-    expect(amountError("11", "deposit", "USDC", 10n * U)).toMatch(/Your wallet holds 10 USDC/);
-    expect(amountError("11", "withdraw", "USDC", 10n * U)).toMatch(/The vault holds 10 USDC/);
-    expect(amountError("10", "withdraw", "USDC", 10n * U)).toBeNull();
-    expect(amountError("5", "deposit", "USDC", undefined)).toBeNull();
-  });
-
   it("checks a proposed owner", () => {
     expect(newOwnerError("", OWNER, null)).toBeNull();
     expect(newOwnerError("GABC", OWNER, null)).toMatch(/56 characters/);
@@ -101,19 +90,7 @@ describe("validation never clamps", () => {
   });
 });
 
-describe("failed writes, said plainly", () => {
-  it("reads contract errors in the light of the action", () => {
-    const e = new Error("simulation failed: HostError: Error(Contract, #10)");
-    expect(vaultTxProblem(e, "deposit").message).toMatch(/Your wallet holds less/);
-    expect(vaultTxProblem(e, "withdraw").message).toMatch(/The vault holds less/);
-    expect(vaultTxProblem(new Error("HostError: Error(Contract, #22)"), "cancel").message).toMatch(/No owner handover/);
-    expect(vaultTxProblem(new Error("HostError: Error(Contract, #1)"), "limits").message).toMatch(/refused these limits/);
-    expect(vaultTxProblem(new WalletError("User declined", "rejected"), "pause").message).toMatch(/declined in your wallet/);
-    const other = vaultTxProblem(new Error("weird"), "renew");
-    expect(other.message).toMatch(/Could not renew the delegation/);
-    expect(other.detail).toBe("weird");
-  });
-
+describe("relay fallback", () => {
   it("falls back to the chain only when the relay cannot answer", () => {
     expect(relayUnavailable(new RelayError("down", 0))).toBe(true);
     expect(relayUnavailable(new RelayError("indexing", 503))).toBe(true);

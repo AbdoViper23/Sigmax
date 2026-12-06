@@ -1,6 +1,8 @@
 import { CheckIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 
 import { Address } from "@/components/sigmax/Address";
+import { RiskList } from "@/components/sigmax/RiskList";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import type { WorkedExample as Example } from "@/lib/follow";
 import { formatDateTime } from "@/lib/format";
 import { DAY_SECS, nowSecs, type PolicyForm } from "@/lib/policy";
@@ -16,12 +18,6 @@ const CANNOT = [
   "Withdraw, move or send your funds anywhere. Only you can.",
   "Trade with leverage, borrow, or touch any other asset or pool.",
   "Change your limits, extend its own copying period, or stop you pausing the vault.",
-];
-const RISKS = [
-  "The leader can make losing trades within your limits. Past signals say nothing about future ones.",
-  "Sigmax has no automatic stop-loss. To stop copying, pause the vault; to leave, withdraw. Both work at any time.",
-  "The enclave runs in software mode: signals are hidden from the chain, not from its operator. Hardware attestation comes later.",
-  "The contracts are not audited yet, and this runs on Stellar Testnet, where assets have no value.",
 ];
 
 /** Step 3: a plain account of what signing allows, before anything is signed. */
@@ -84,20 +80,15 @@ export function ReviewStep({
         <List title="The enclave cannot" items={CANNOT} icon="cannot" />
       </section>
 
-      <section aria-labelledby="risk-title" className="rounded-xl border border-warning/30 bg-warning/5 p-5">
-        <h2 id="risk-title" className="flex items-center gap-2 font-semibold">
-          <TriangleAlertIcon className="size-4 text-warning" aria-hidden="true" />
+      <Alert variant="warning" role="none" className="px-5 py-4">
+        <TriangleAlertIcon aria-hidden="true" />
+        <AlertTitle id="risk-title" role="heading" aria-level={2} className="font-semibold">
           What can go wrong
-        </h2>
-        <ul className="mt-3 flex flex-col gap-2 text-sm text-muted-foreground">
-          {RISKS.map((r) => (
-            <li key={r} className="flex gap-2">
-              <span className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground" aria-hidden="true" />
-              <span>{r}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
+        </AlertTitle>
+        <AlertDescription>
+          <RiskList className="mt-2 text-foreground/80" />
+        </AlertDescription>
+      </Alert>
     </div>
   );
 }

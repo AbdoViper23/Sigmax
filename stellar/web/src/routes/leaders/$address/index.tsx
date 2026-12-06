@@ -21,6 +21,8 @@ import { useLeader } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
 
 import { InvalidAddress } from "./-invalid";
+import { NoResultsYet } from "@/components/sigmax/RiskList";
+import { cardClass } from "@/components/ui/card";
 
 export const Route = createFileRoute("/leaders/$address/")({
   head: ({ params }) => titled(`Leader ${shortAddress(params.address)}`)(),
@@ -82,7 +84,7 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
       {!isNew && (
         <div>
           <StatRow leader={leader} />
-          <p className="mt-3 text-sm text-muted-foreground">Performance is not shown yet. Sigmax only shows what the chain proves.</p>
+          <NoResultsYet className="mt-3" />
         </div>
       )}
 
@@ -115,8 +117,8 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
         </div>
         <aside className="flex flex-col gap-4" aria-label="Copying this leader">
           {!isNew && (
-            <div className="rounded-xl border bg-card p-5">
-              <h2 className="font-semibold">Copy from a vault you own</h2>
+            <div className={cardClass}>
+              <h2 className="text-base font-semibold">Copy from a vault you own</h2>
               <p className="mt-1.5 text-sm text-muted-foreground">
                 Choose a risk level, deposit, and the enclave copies each new signal into your vault within your limits. Pause or withdraw any time.
               </p>

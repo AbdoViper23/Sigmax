@@ -5,6 +5,7 @@ import { IS_TESTNET } from "@/lib/deployment";
 import { useRegistryKeys, useRelayHealth } from "@/lib/queries";
 import { enclaveKeysOf } from "@/lib/relay";
 import { cn } from "@/lib/utils";
+import { useWallet } from "@/lib/wallet/context";
 
 import type { Tone } from "./StatusBadge";
 
@@ -18,11 +19,21 @@ export interface NetworkStatus {
 
 /**
  * Where the stack stands, from two independent reads: the key registered on-chain in the Enclave
- * Registry, and the key the relay's enclave reports. Null while either is loading.
+ * Registry, and the key the relay's enclave reports; a wallet on the wrong network comes first.
+ * Null while either read is loading.
  */
 export function useNetworkStatus(): NetworkStatus | null {
   const keys = useRegistryKeys();
   const health = useRelayHealth();
+  const wallet = useWallet();
+  // The connected wallet on another network is what the visitor must fix first: say it here too.
+  if (wallet.address && !wallet.networkOk) {
+    return {
+      tone: "warning",
+      label: "Wallet on wrong network",
+      detail: `Your wallet is on another network. Switch it to Stellar ${IS_TESTNET ? "Testnet" : "Mainnet"} to sign.`,
+    };
+  }
   if (keys.isPending || health.isPending) return null;
   if (keys.isError) return { tone: "danger", label: "RPC unreachable", detail: "The Stellar RPC did not answer, so the enclave key could not be read." };
   if (!keys.data.signingKey) return { tone: "danger", label: "No enclave key", detail: "No enclave key is registered in the Enclave Registry: no vault can trade." };
@@ -56,6 +67,8 @@ export function NetworkStatusPill({ className }: { className?: string }) {
       data-tone={status.tone}
       className={cn(
         "inline-flex h-7 items-center gap-2 rounded-full border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted",
+        status.tone === "warning" && "border-warning/50 bg-warning/10 hover:bg-warning/20",
+        status.tone === "danger" && "border-danger/50 bg-danger/10 hover:bg-danger/20",
         className,
       )}
     >

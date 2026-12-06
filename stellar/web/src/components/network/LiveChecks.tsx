@@ -8,6 +8,7 @@ import { enclaveKeysOf } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 
 import { toneDot } from "./parts";
+import { cardClass } from "@/components/ui/card";
 
 interface Check {
   id: string;
@@ -81,8 +82,8 @@ export function LiveChecks() {
   ];
 
   return (
-    <section aria-labelledby="checks-title" className="rounded-2xl border bg-card p-5 shadow-sm sm:p-6" data-testid="network-checks">
-      <h2 id="checks-title" className="text-lg font-semibold tracking-tight">
+    <section aria-labelledby="checks-title" className={cardClass} data-testid="network-checks">
+      <h2 id="checks-title" className="text-base font-semibold">
         Checked by this page, just now
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">Read from Stellar and the relay in your browser. Follow a line to see the evidence.</p>

@@ -16,6 +16,7 @@ import { titled } from "@/lib/meta";
 import { useRegistryKeys } from "@/lib/queries";
 import { usePublish, type PublishInput } from "@/lib/studio";
 import { useWallet } from "@/lib/wallet/context";
+import { cardClass } from "@/components/ui/card";
 
 export const Route = createFileRoute("/studio")({
   head: titled("Studio"),
@@ -81,7 +82,7 @@ function Studio({ address }: { address: string }) {
   return (
     <div className="flex flex-col gap-12">
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-        <div className="rounded-2xl border bg-card p-5 shadow-sm sm:p-6">
+        <div className={cardClass}>
           <PublishForm value={form} onChange={setForm} onPublish={onPublish} history={history} busy={busy} disabled={!!blocked} disabledReason={blocked} />
         </div>
         <div className="flex flex-col gap-4 lg:sticky lg:top-20">

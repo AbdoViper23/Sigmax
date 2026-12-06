@@ -31,6 +31,11 @@ export interface WalletState {
 
 export const WalletContext = createContext<WalletState | null>(null);
 
+/** The connected wallet's product name, for sentences such as "Open Varial"; `fallback` when unknown. */
+export function walletName(kind: WalletState["kind"], fallback = "your wallet"): string {
+  return kind === "freighter" ? "Varial" : kind === "test" ? "the test wallet" : fallback;
+}
+
 /** The wallet. Must be used under `WalletProvider`. */
 export function useWallet(): WalletState {
   const w = useContext(WalletContext);

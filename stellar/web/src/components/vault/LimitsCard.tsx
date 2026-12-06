@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Address } from "@/components/sigmax/Address";
 import { Usd } from "@/components/sigmax/Amount";
 import { Button } from "@/components/ui/button";
+import { COPY_TERMS, LIMIT_LABELS } from "@/lib/copy";
 import { chain, symbolFor } from "@/lib/deployment";
 import { formatBps, plural } from "@/lib/format";
 import { buildPolicy, formFromPolicy, policyErrors, type PolicyForm } from "@/lib/policy";
@@ -13,8 +14,10 @@ import { qk } from "@/lib/queries";
 import type { VaultView } from "@/lib/vault";
 
 import { LimitsForm } from "./LimitsForm";
-import { Figure, OwnerOnlyNote, Section } from "./Section";
-import { TxStepper, type VaultTx } from "./TxStepper";
+import { Figure, Section } from "@/components/sigmax/Section";
+import { OwnerOnlyNote } from "./OwnerOnlyNote";
+import { TxStatus } from "@/components/sigmax/TxSteps";
+import type { TxController } from "@/lib/tx";
 
 /** A stable text for a stored policy, so the edit form resets only when the policy itself changes. */
 const policyKey = (s: VaultState) => JSON.stringify(s.policy, (_, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
@@ -24,7 +27,7 @@ const policyKey = (s: VaultState) => JSON.stringify(s.policy, (_, v: unknown) =>
  * them (`set_policy`). Saving replaces the whole policy at once; the assets, pool and age limits
  * carry over unchanged.
  */
-export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView; isOwner: boolean; ownerReason: string | null; tx: VaultTx }) {
+export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView; isOwner: boolean; ownerReason: string | null; tx: TxController }) {
   const state = view.state;
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<PolicyForm | null>(state ? formFromPolicy(state.policy) : null);
@@ -84,7 +87,7 @@ export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView
     <Section
       id="limits"
       title="Limits"
-      description="Every copied trade must fit these, or the vault refuses it. Exits back to the funding asset are never capped."
+      description={`Every copied buy must fit these, or the vault refuses it. ${COPY_TERMS.sellBack}.`}
       action={
         !editing && (
           <Button variant="outline" size="sm" onClick={() => setEditing(true)} disabled={!isOwner || tx.busy} data-testid="edit-limits">
@@ -113,7 +116,7 @@ export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView
           {!isOwner && ownerReason && <OwnerOnlyNote>{ownerReason}</OwnerOnlyNote>}
         </>
       )}
-      <TxStepper tx={tx} actions={["limits"]} />
+      <TxStatus tx={tx} actions={["limits"]} />
     </Section>
   );
 }
@@ -127,20 +130,22 @@ function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy })
         <Address value={policy.leader} avatar leaderLink />
       </Figure>
       <Figure label="Funding asset">{symbolFor(policy.fundingAsset)}</Figure>
-      <Figure label="Largest entry">
+      <Figure label={LIMIT_LABELS.maxTradePct}>{formatBps(policy.maxTradeBps)}</Figure>
+      <Figure label={LIMIT_LABELS.maxTradeUsd}>
         <span data-testid="limit-max-trade">
-          {formatBps(policy.maxTradeBps)} of balance, at most <Usd value={policy.maxTradeUsd} />
+          <Usd value={policy.maxTradeUsd} />
         </span>
       </Figure>
-      <Figure label="Entries per 24 hours">
-        {plural(policy.maxDailyTrades, "trade")}, at most <Usd value={policy.maxDailyUsd} />
+      <Figure label={LIMIT_LABELS.maxDailyTrades}>{plural(policy.maxDailyTrades, "buy")}</Figure>
+      <Figure label={LIMIT_LABELS.maxDailyUsd}>
+        <Usd value={policy.maxDailyUsd} />
       </Figure>
       <Figure label="Used in the last 24 hours">
         <span className="tabular-nums">
-          {used.count} of {policy.maxDailyTrades} trades, <Usd value={used.usd} /> of <Usd value={policy.maxDailyUsd} />
+          {used.count} of {plural(policy.maxDailyTrades, "buy")}, <Usd value={used.usd} /> of <Usd value={policy.maxDailyUsd} />
         </span>
       </Figure>
-      <Figure label="Price band">{formatBps(policy.maxSlippageBps)} below the Reflector price</Figure>
+      <Figure label={LIMIT_LABELS.bandPct}>{COPY_TERMS.band(formatBps(policy.maxSlippageBps))}</Figure>
       <Figure label="Freshness" className="sm:col-span-2">
         <span className="font-normal text-muted-foreground">
           Signals older than {minutes(policy.maxSignalAgeSecs)} minutes and prices older than {minutes(policy.maxOracleAgeSecs)} minutes are refused.

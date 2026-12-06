@@ -12,7 +12,7 @@ import { tradePrice } from "@/lib/portfolio";
 import { useVaultActivity } from "@/lib/queries";
 import { RelayError, type CopiedTrade } from "@/lib/relay";
 
-import { Section } from "./Section";
+import { Section } from "@/components/sigmax/Section";
 
 /**
  * Every trade this vault copied, newest first, from the relay's index of `SwapAuthorized` events:
@@ -111,7 +111,7 @@ function ActivityBody({ q }: { q: ReturnType<typeof useVaultActivity> }) {
                 <Pair t={t} />
               </TableCell>
               <TableCell className="text-right">
-                <Amount value={t.amountIn} token={t.tokenIn} digits={2} fixed />
+                <Amount value={t.amountIn} token={t.tokenIn} />
               </TableCell>
               <TableCell className="text-right">
                 <Received t={t} />
@@ -135,7 +135,7 @@ function ActivityBody({ q }: { q: ReturnType<typeof useVaultActivity> }) {
               <When at={t.at} />
             </div>
             <div className="flex flex-wrap items-center gap-x-1.5 text-sm">
-              <Amount value={t.amountIn} token={t.tokenIn} digits={2} fixed />
+              <Amount value={t.amountIn} token={t.tokenIn} />
               <ArrowRightIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
               <span className="sr-only">for</span>
               <Received t={t} />
@@ -171,11 +171,11 @@ function Pair({ t }: { t: CopiedTrade }) {
 }
 
 function Received({ t }: { t: CopiedTrade }) {
-  if (t.amountOut !== null) return <Amount value={t.amountOut} token={t.tokenOut} digits={2} fixed />;
+  if (t.amountOut !== null) return <Amount value={t.amountOut} token={t.tokenOut} />;
   return (
     <span title="The relay did not see the fill; this is the least the vault accepted.">
       <span className="text-muted-foreground">at least </span>
-      <Amount value={t.minOut} token={t.tokenOut} digits={2} fixed />
+      <Amount value={t.minOut} token={t.tokenOut} />
     </span>
   );
 }

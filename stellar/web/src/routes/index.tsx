@@ -1,9 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowRightIcon, CheckCircle2Icon } from "lucide-react";
+import { ArrowRightIcon, CheckCircle2Icon, EyeOffIcon, ScrollTextIcon } from "lucide-react";
 
 import { NetworkProof, VerifyLink } from "@/components/landing/NetworkProof";
 import { SealedSignalCard } from "@/components/landing/SealedSignalCard";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
+import { cardClass } from "@/components/ui/card";
+import { COPY_TERMS, FEES } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { titled } from "@/lib/meta";
 
@@ -16,6 +18,7 @@ function Landing() {
   return (
     <div className="flex flex-col">
       <Hero />
+      <LeaderPitch />
       <SignalPath />
       <Promises />
       <LiveProof />
@@ -38,12 +41,13 @@ function Hero() {
       <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-4 py-16 md:grid-cols-[1.05fr_0.95fr] md:py-24">
         <div className="min-w-0">
           <h1 id="hero-title" className="max-w-xl animate-enter text-4xl leading-[1.05] font-semibold tracking-tight sm:text-5xl md:text-6xl">
-            Copy verified traders. <span className="text-gradient">Without trusting them.</span>
+            Copy traders on the record. <span className="block text-primary-hover">Without trusting them.</span>
           </h1>
           <p className="mt-5 max-w-xl animate-enter text-lg text-foreground/80 enter-delay-1">
-            Leaders publish <span className="font-medium text-foreground">sealed</span> signals. An enclave, in software mode on Testnet
-            today, copies each trade into <span className="font-medium text-foreground">your own vault</span> on Stellar, inside limits only
-            you can change. You get the trade, never the strategy, and your funds never leave your vault.
+            Leaders publish <span className="font-medium text-foreground">sealed</span> signals, each committed on Stellar before the trade it
+            causes, so their record cannot be edited afterwards. An enclave, in software mode on Testnet today, copies each trade into{" "}
+            <span className="font-medium text-foreground">your own vault</span>, inside limits only you can change. You get the trade, never the
+            strategy.
           </p>
           <div className="mt-8 flex animate-enter flex-wrap items-center gap-3 enter-delay-2">
             <ButtonLink to="/leaders" size="lg" className="group px-4" data-testid="cta-find-leader">
@@ -63,6 +67,42 @@ function Hero() {
           </ul>
         </div>
         <SealedSignalCard className="min-w-0 animate-enter enter-delay-1" />
+      </div>
+    </section>
+  );
+}
+
+// -- for traders with an audience ---------------------------------------------------------------
+
+/** The leader's two pains, answered next to the hero: being front-run, and being copied for free. */
+function LeaderPitch() {
+  return (
+    <section className="border-t" aria-labelledby="pitch-title" data-testid="leader-pitch">
+      <div className="mx-auto grid max-w-6xl gap-6 px-4 py-10 md:grid-cols-[minmax(0,16rem)_1fr_1fr_auto] md:items-start md:gap-8">
+        <div>
+          <h2 id="pitch-title" className="text-xl font-semibold tracking-tight">
+            For traders with an audience
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">Post calls without feeding front-runners and free copiers.</p>
+        </div>
+        <p className="flex gap-3 text-sm text-muted-foreground">
+          <EyeOffIcon className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
+          <span>
+            <span className="font-medium text-foreground">Nobody trades ahead of you.</span> Your call is sealed in your browser, so the chain, bots
+            and other traders never see it: it reaches your followers&apos; vaults as trades, not as a post to copy.
+          </span>
+        </p>
+        <p className="flex gap-3 text-sm text-muted-foreground">
+          <ScrollTextIcon className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
+          <span>
+            <span className="font-medium text-foreground">A record nobody can fake.</span> Each call is committed on Stellar before its outcome, so
+            screenshots are not needed and losses cannot be deleted.
+          </span>
+        </p>
+        <ButtonLink to="/studio" variant="outline" className="group self-start" data-testid="pitch-studio">
+          Open the Studio
+          <ArrowRightIcon data-icon="inline-end" aria-hidden="true" className="transition-transform duration-150 group-hover:translate-x-0.5" />
+        </ButtonLink>
       </div>
     </section>
   );
@@ -134,7 +174,7 @@ const PILLARS = [
   {
     title: "Your funds stay in your vault",
     kept: "Kept by your vault contract",
-    body: "Only you can withdraw, pause or change limits. The enclave can authorize one swap that fits your limits on the allowlisted pool, and nothing else. A trade back into your funding asset is never capped, so you can always exit.",
+    body: "Only you can withdraw, pause or change limits. The enclave can authorize one swap that fits your limits on the allowlisted pool, and nothing else. A trade back into your funding asset is never limited, so you can always exit.",
   },
   {
     title: "The strategy stays sealed",
@@ -156,7 +196,7 @@ function Promises() {
       </h2>
       <div className="mt-10 grid gap-4 md:grid-cols-3">
         {PILLARS.map((p) => (
-          <div key={p.title} className="rounded-xl border bg-card p-6">
+          <div key={p.title} className={cardClass}>
             <h3 className="font-semibold">{p.title}</h3>
             <div className="mt-1 text-sm font-medium text-primary">{p.kept}</div>
             <p className="mt-3 text-sm text-muted-foreground">{p.body}</p>
@@ -200,8 +240,9 @@ function Audiences() {
           title="For followers"
           points={[
             "Copy a leader automatically, from a vault you own.",
-            "Set the most per trade, per day and the price band, in plain numbers.",
+            "Set the most per buy, per day and the price band, in plain numbers.",
             "Pause or withdraw at any time, with no lockup.",
+            FEES.line,
           ]}
           cta={
             <ButtonLink to="/leaders" variant="outline" className="group self-start">
@@ -231,8 +272,8 @@ function Audiences() {
 
 function Audience({ title, points, cta }: { title: string; points: string[]; cta: React.ReactNode }) {
   return (
-    <div className="flex flex-col rounded-xl border bg-background p-6">
-      <h3 className="text-lg font-semibold">{title}</h3>
+    <div className={cn(cardClass, "flex flex-col")}>
+      <h3 className="text-base font-semibold">{title}</h3>
       <ul className="mt-4 flex flex-1 flex-col gap-3">
         {points.map((p) => (
           <li key={p} className="flex gap-2.5 text-sm text-muted-foreground">

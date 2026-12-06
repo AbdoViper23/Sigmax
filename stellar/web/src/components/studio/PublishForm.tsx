@@ -74,7 +74,7 @@ export function PublishForm({
   return (
     <form onSubmit={submit} noValidate aria-labelledby={`${id}-title`} className="flex flex-col gap-6" data-testid="publish-form">
       <div className="flex flex-col gap-1">
-        <h2 id={`${id}-title`} className="text-xl font-semibold tracking-tight">
+        <h2 id={`${id}-title`} className="text-base font-semibold">
           Publish a signal
         </h2>
         <p className="text-sm text-muted-foreground">Sealed in this browser, committed from your wallet, copied by every vault that follows you.</p>

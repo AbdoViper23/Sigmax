@@ -32,7 +32,7 @@ const ROUTES: RouteCase[] = [
     slug: "landing",
     path: "/",
     title: "Sigmax: confidential copy trading on Stellar",
-    heading: /Copy verified traders/,
+    heading: /Copy traders on the record/,
     ready: async (page) => {
       // The live proof strip settles when every read has answered (ok, warn or error).
       await page.waitForFunction(() => document.querySelectorAll('[data-testid^="proof-"][data-state="loading"]').length === 0, undefined, {

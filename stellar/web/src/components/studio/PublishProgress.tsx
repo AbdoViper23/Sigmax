@@ -1,42 +1,82 @@
-import { CheckIcon, CircleAlertIcon, RotateCcwIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, RotateCcwIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { Address } from "@/components/sigmax/Address";
 import { Amount } from "@/components/sigmax/Amount";
 import { TxLink } from "@/components/sigmax/TxLink";
+import { TxSteps, type TxStep } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+import { cardClass } from "@/components/ui/card";
 import { plural, shortAddress } from "@/lib/format";
 import type { VaultResult } from "@/lib/relay";
-import { countResults, MAX_REPOSTS, plainReason, type PublishRun, type PublishStep } from "@/lib/studio";
+import { countResults, MAX_REPOSTS, plainReason, type PublishRun, type PublishStep, type ResultCounts } from "@/lib/studio";
+import type { TxPhase } from "@/lib/tx";
 import { cn } from "@/lib/utils";
 
-const STEPS: { step: Exclude<PublishStep, "idle" | "settled" | "error">; label: string }[] = [
-  { step: "sealing", label: "Sealing" },
-  { step: "sending", label: "Sending" },
-  { step: "signing", label: "Sign in wallet" },
-  { step: "copying", label: "Copying" },
-];
+const ORDER: Exclude<PublishStep, "idle" | "settled" | "error">[] = ["sealing", "sending", "signing", "copying"];
 
 type StepState = "done" | "current" | "todo" | "failed";
 
 function stepStates(run: PublishRun): StepState[] {
-  const order = STEPS.map((s) => s.step);
   // Committed either way; the last step failed when the relay could not run the signal at all.
-  if (run.step === "settled") return order.map((_, i) => (i === order.length - 1 && run.job?.status === "failed" ? "failed" : "done"));
+  if (run.step === "settled") return ORDER.map((_, i) => (i === ORDER.length - 1 && run.job?.status === "failed" ? "failed" : "done"));
   if (run.step === "error") {
-    const failedAt = Math.max(0, order.indexOf(run.failedStep as (typeof order)[number]));
-    return order.map((_, i) => (i < failedAt ? "done" : i === failedAt ? "failed" : "todo"));
+    const failedAt = Math.max(0, ORDER.indexOf(run.failedStep as (typeof ORDER)[number]));
+    return ORDER.map((_, i) => (i < failedAt ? "done" : i === failedAt ? "failed" : "todo"));
   }
-  const at = order.indexOf(run.step as (typeof order)[number]);
-  return order.map((_, i) => (i < at ? "done" : i === at ? "current" : "todo"));
+  const at = ORDER.indexOf(run.step as (typeof ORDER)[number]);
+  return ORDER.map((_, i) => (i < at ? "done" : i === at ? "current" : "todo"));
+}
+
+const PHASE: Record<StepState, TxPhase> = { done: "confirmed", current: "preparing", todo: "idle", failed: "failed" };
+
+/** The four steps of a publish, in the app's one progress list (`TxSteps`). */
+function publishSteps(run: PublishRun): TxStep[] {
+  const [seal, send, sign, copy] = stepStates(run);
+  const problem = run.step === "error" ? (run.error ?? undefined) : undefined;
+  const signPhase: TxPhase = sign === "current" ? (run.signedTx ? "submitted" : "signing") : PHASE[sign!];
+  return [
+    {
+      id: "seal",
+      title: "Seal",
+      kind: "step",
+      phase: PHASE[seal!],
+      status: seal === "current" ? "Encrypting the signal in this browser to the enclave's key…" : seal === "done" ? "Sealed in this browser" : undefined,
+      problem: seal === "failed" ? problem : undefined,
+    },
+    {
+      id: "send",
+      title: "Send to the relay",
+      kind: "step",
+      phase: PHASE[send!],
+      status: send === "current" ? "Handing over the sealed signal. The relay cannot read it." : send === "done" ? "With the relay, still sealed" : undefined,
+      problem: send === "failed" ? problem : undefined,
+    },
+    {
+      id: "sign",
+      title: "Sign the commit",
+      phase: signPhase,
+      hash: run.commitTx ?? run.signedTx ?? undefined,
+      status: signPhase === "signing" ? "Confirm in your wallet: the commit stores two hashes in the Signal Registry." : undefined,
+      problem: sign === "failed" ? problem : undefined,
+    },
+    {
+      id: "copy",
+      title: "Copy into vaults",
+      kind: "step",
+      phase: PHASE[copy!],
+      status: copy === "current" ? "Copying into the vaults that follow you…" : undefined,
+      problem: copy === "failed" ? problem : undefined,
+    },
+  ];
 }
 
 /**
- * One publish, as it happens: a four-step indicator, a status line read out politely, then each
- * vault's outcome as the relay reports it. Everything stays on the page until the next publish.
+ * One publish, as it happens: the four steps in the app's progress list, a status line read out
+ * politely, then each vault's outcome as the relay reports it. Everything stays on the page until
+ * the next publish.
  */
 export function PublishProgress({
   run,
@@ -50,7 +90,6 @@ export function PublishProgress({
   className?: string;
 }) {
   const ref = useRef<HTMLElement>(null);
-  const states = stepStates(run);
   const job = run.job;
   const results = job?.results ?? [];
   const counts = countResults(results);
@@ -70,38 +109,23 @@ export function PublishProgress({
     <section
       ref={ref}
       aria-labelledby="publish-run-title"
-      className={cn("flex scroll-mt-20 flex-col gap-5 rounded-xl border bg-card p-5", className)}
+      className={cn(cardClass, "flex scroll-mt-20 flex-col gap-5", className)}
       data-testid="publish-run"
       data-state={run.step}
       data-job-status={job?.status ?? ""}
     >
-      <h2 id="publish-run-title" className="text-lg font-semibold tracking-tight">
+      <h2 id="publish-run-title" className="text-base font-semibold">
         {title}
       </h2>
 
-      <ol className="grid grid-cols-4 gap-2" aria-label="Progress">
-        {STEPS.map((s, i) => (
-          <li key={s.step} className="flex min-w-0 flex-col items-center gap-1.5 text-center" aria-current={states[i] === "current" ? "step" : undefined}>
-            <StepMark state={states[i]!} index={i} />
-            <span className={cn("text-xs leading-tight", states[i] === "todo" ? "text-muted-foreground" : "font-medium text-foreground")}>
-              {s.label}
-              <span className="sr-only">: {stepWord[states[i]!]}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
+      <TxSteps
+        steps={publishSteps(run)}
+        failureTitle={run.commitTx ? "Your signal is committed, but copying did not start" : "Nothing was committed"}
+      />
 
       <p role="status" aria-live="polite" className="text-sm" data-testid="publish-status">
         {statusLine(run, counts)}
       </p>
-
-      {run.step === "error" && run.error && (
-        <Alert variant="destructive" role="alert">
-          <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>{run.commitTx ? "Your signal is committed, but copying did not start" : "Nothing was committed"}</AlertTitle>
-          <AlertDescription className="break-words">{run.error}</AlertDescription>
-        </Alert>
-      )}
 
       {job?.error && (
         <Alert variant={run.step === "settled" ? "warning" : "info"}>
@@ -187,36 +211,7 @@ function plainJobError(error: string): string {
   return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
 }
 
-const stepWord: Record<StepState, string> = { done: "done", current: "in progress", todo: "not started", failed: "stopped" };
-
-function StepMark({ state, index }: { state: StepState; index: number }) {
-  const base = "flex size-8 items-center justify-center rounded-full border text-xs font-medium tabular-nums";
-  if (state === "done")
-    return (
-      <span className={cn(base, "border-primary bg-primary text-primary-foreground")} aria-hidden="true">
-        <CheckIcon className="size-4" />
-      </span>
-    );
-  if (state === "current")
-    return (
-      <span className={cn(base, "border-primary bg-accent text-accent-foreground")} aria-hidden="true">
-        <Spinner className="size-4" />
-      </span>
-    );
-  if (state === "failed")
-    return (
-      <span className={cn(base, "border-danger bg-danger/10 text-danger")} aria-hidden="true">
-        <XIcon className="size-4" />
-      </span>
-    );
-  return (
-    <span className={cn(base, "bg-background text-muted-foreground")} aria-hidden="true">
-      {index + 1}
-    </span>
-  );
-}
-
-function statusLine(run: PublishRun, c: { submitted: number; skipped: number; failed: number }): string {
+function statusLine(run: PublishRun, c: ResultCounts): string {
   switch (run.step) {
     case "idle":
       return "";

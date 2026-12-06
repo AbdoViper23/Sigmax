@@ -13,6 +13,7 @@
 import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
 
 import { chain, deployment, primaryVenue } from "./deployment";
+import { errorMessage } from "./format";
 import { FINAL_JOB_STATUSES, relay, type SignalJob } from "./relay";
 import { checkVault, loadVault, type VaultView } from "./vault";
 
@@ -48,6 +49,8 @@ export const qk = {
   vault: (vault: string) => ["chain", "vault", vault] as const,
   vaultCheck: (vault: string) => ["chain", "vault", vault, "check"] as const,
   pendingOwner: (vault: string) => ["chain", "vault", vault, "pending-owner"] as const,
+  /** A token balance of an account or contract. Invalidate `["chain", "balance"]` for all of them. */
+  balance: (token: string, account: string) => ["chain", "balance", token, account] as const,
 };
 
 const hex = (b: Uint8Array | null) => (b ? Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("") : null);
@@ -147,6 +150,26 @@ export const useVaultCheck = (view: VaultView | undefined) =>
 /** The proposed new owner; null when none. Errors for vaults too old to say. */
 export const usePendingOwner = (vault: string) =>
   useQuery({ queryKey: qk.pendingOwner(vault), queryFn: () => chain.pendingOwner(vault), staleTime: 15 * SECOND, retry: 0 });
+
+/**
+ * What `account` holds of `token`, in base units. An account with no trustline for the asset holds
+ * none of it, so that reads as 0 (the Stellar Asset Contract fails the read instead); every page
+ * shares this rule and this key. Disabled without an account.
+ */
+export const useTokenBalance = (token: string, account: string | null) =>
+  useQuery({
+    queryKey: qk.balance(token, account ?? ""),
+    queryFn: async () => {
+      try {
+        return await chain.tokenBalance(token, account!);
+      } catch (e) {
+        if (/trustline|#13/i.test(errorMessage(e))) return 0n;
+        throw e;
+      }
+    },
+    enabled: !!account,
+    staleTime: 15 * SECOND,
+  });
 
 // -- signals -----------------------------------------------------------------------------------
 

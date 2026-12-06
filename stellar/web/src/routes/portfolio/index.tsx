@@ -138,7 +138,7 @@ function MyVaults({ owner }: { owner: string }) {
       {relayNotice}
       <PortfolioSummary totalUsd={totalUsd} partial={partial} vaults={mine.vaults.length} copiedTrades={copiedTrades} tradesNote={tradesNote} />
       <section aria-labelledby="my-vaults-title">
-        <h2 id="my-vaults-title" className="mb-3 text-lg font-semibold">
+        <h2 id="my-vaults-title" className="mb-3 text-xl font-semibold tracking-tight">
           Your vaults
         </h2>
         <ul className="flex flex-col gap-4" data-testid="vault-list">

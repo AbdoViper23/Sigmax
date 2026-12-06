@@ -5,6 +5,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { LIMIT_LABELS } from "@/lib/copy";
 import { IS_TESTNET } from "@/lib/deployment";
 import { formatDateTime, toDate } from "@/lib/format";
 import { MAX_BAND_PCT, MAX_DAILY_TRADES, type FormErrors, type PolicyForm } from "@/lib/policy";
@@ -105,41 +106,41 @@ export function LimitsForm({
           </ToggleGroup>
         </div>
         <FieldDescription id={`${id}-funding-hint`}>
-          What you fund the vault with. A trade back into {funding} is an exit: the limits below never cap an exit, so a close can leave a
+          What you fund the vault with. A trade back into {funding} is an exit: the limits below never limit an exit, so a close can leave a
           position in full.
         </FieldDescription>
         {errors.fundingAsset && <FieldError>{errors.fundingAsset}</FieldError>}
       </Field>
 
       <div className="grid gap-6 md:grid-cols-2">
-        {text("maxTradePct", "Largest entry, share of balance", "The most of the vault's balance one copied entry may use, like a fixed ratio on an exchange.", {
+        {text("maxTradePct", LIMIT_LABELS.maxTradePct, "The most of the vault's balance one copied buy may spend, like a fixed ratio on an exchange.", {
           unit: "%",
           inputMode: "decimal",
         })}
-        {text("maxTradeUsd", "Largest entry, in dollars", "A dollar ceiling on any single copied entry, like an amount per order.", {
+        {text("maxTradeUsd", LIMIT_LABELS.maxTradeUsd, "A dollar ceiling on any single copied buy, like an amount per order.", {
           prefix: "$",
           inputMode: "decimal",
         })}
-        {text("maxDailyUsd", "Entries per 24 hours, in dollars", "The most the vault may put into new entries in any rolling 24 hours.", {
+        {text("maxDailyUsd", LIMIT_LABELS.maxDailyUsd, "What all copied buys may add up to in any rolling 24 hours.", {
           prefix: "$",
           inputMode: "decimal",
         })}
-        {text("maxDailyTrades", "Entries per 24 hours", `How many entries the vault may make in any rolling 24 hours, from 1 to ${MAX_DAILY_TRADES}.`, {
+        {text("maxDailyTrades", LIMIT_LABELS.maxDailyTrades, `How many buys the vault may copy in any rolling 24 hours, from 1 to ${MAX_DAILY_TRADES}.`, {
           unit: "trades",
           inputMode: "numeric",
         })}
         {text(
           "bandPct",
-          "Price band",
+          LIMIT_LABELS.bandPct,
           `How far below the Reflector price a copied trade may fill, pool fee included: the most one trade can lose to a pushed price. At most ${MAX_BAND_PCT}%.${IS_TESTNET ? " The Testnet pool charges 1%." : ""}`,
           { unit: "%", inputMode: "decimal" },
         )}
         {text(
           "days",
-          "Delegation length",
+          LIMIT_LABELS.days,
           base
             ? expired
-              ? "The delegation has ended. Enter how many days from now the enclave may trade again."
+              ? "The copying period has ended. Enter how many days from now the enclave may trade again."
               : `Leave empty to keep the current end, ${formatDateTime(toDate(base.expiresAt))}. A number moves it to that many days from now.`
             : "How many days the enclave may trade this vault before you renew.",
           { unit: "days", inputMode: "numeric", placeholder: base && !expired ? "Keep current end" : undefined },

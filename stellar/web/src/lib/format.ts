@@ -35,11 +35,63 @@ export function formatAmount(amount: BaseUnits, opts: { digits?: number; fixed?:
   return `${neg ? "-" : ""}${grouping.format(whole)}${frac ? `.${frac}` : ""}`;
 }
 
-/** USD base units (7 decimals) as "$1,234.56". */
-export function formatUsd(amount: BaseUnits, digits = 2): string {
+// -- precision rules (one set for the whole app) -------------------------------------------------
+//
+// - USD: always 2 decimals ("$1,234.50").
+// - Token amounts in lists, tables, balances and sentences ("list"): 2 to 4 decimals, cut, never
+//   rounded up, so a balance never shows more than it holds ("20.00", "16.7238", "2.30"). A
+//   non-zero amount too small for 4 decimals shows every decimal instead of "0.00".
+// - Token amounts where the exact figure matters ("detail": a review line, a receipt, an error
+//   about a balance): every decimal the chain holds, at least 2.
+// - Inputs and "Max" use `plainAmount` (all 7 decimals, no separators).
+// - Prices: 4 decimals ("0.1132 USDC per XLM").
+
+/** How many decimals a token amount shows: see the rules above. */
+export type Precision = "list" | "detail";
+
+const LIST_DIGITS = 4;
+const MIN_DIGITS = 2;
+
+/** A token amount (base units) by the app's precision rules: "list" (default) or "detail". */
+export function formatToken(amount: BaseUnits, precision: Precision = "list"): string {
   const a = toBigInt(amount);
-  const body = formatAmount(a < 0n ? -a : a, { digits, fixed: true });
+  const abs = a < 0n ? -a : a;
+  const tiny = abs > 0n && abs < 10n ** BigInt(DECIMALS - LIST_DIGITS);
+  const digits = precision === "detail" || tiny ? DECIMALS : LIST_DIGITS;
+  const text = formatAmount(a, { digits, fixed: true });
+  // Keep two decimals, drop trailing zeros after them.
+  const dot = text.indexOf(".");
+  let end = text.length;
+  while (end > dot + 1 + MIN_DIGITS && text[end - 1] === "0") end--;
+  return text.slice(0, end);
+}
+
+/** USD base units (7 decimals) as "$1,234.56": always 2 decimals. */
+export function formatUsd(amount: BaseUnits): string {
+  const a = toBigInt(amount);
+  const body = formatAmount(a < 0n ? -a : a, { digits: 2, fixed: true });
   return `${a < 0n ? "-" : ""}$${body}`;
+}
+
+const usdNumber = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const tokenNumber = new Intl.NumberFormat("en-US", { minimumFractionDigits: MIN_DIGITS, maximumFractionDigits: LIST_DIGITS });
+
+/** A USD figure computed in JavaScript (an example, an estimate): "$1,234.56". */
+export function formatUsdValue(n: number): string {
+  return usdNumber.format(n);
+}
+
+/** A token figure computed in JavaScript (an example, an estimate), with list precision: "16.72". */
+export function formatTokenValue(n: number): string {
+  return tokenNumber.format(n);
+}
+
+/**
+ * A dollar limit the follower sets, in a sentence: whole dollars when round ("$100"), otherwise 2
+ * decimals ("$12.50"). Stored values and balances use `formatUsd`.
+ */
+export function formatUsdCap(n: number): string {
+  return Number.isInteger(n) ? `$${grouping.format(n)}` : formatUsdValue(n);
 }
 
 /** Base units as plain input text: no separators, nothing cut off. */
@@ -68,6 +120,25 @@ export function tryParseAmount(s: string): bigint | null {
   }
 }
 
+/**
+ * Why `text` cannot be deposited or withdrawn, or null when it can. Reports, never rounds or
+ * clamps. `available` is the wallet's balance for a deposit and the vault's for a withdrawal; an
+ * unknown balance is not checked here (the network refuses an overdraft and the page says so).
+ */
+export function amountError(text: string, opts: { available: bigint | undefined; symbol: string; action: "deposit" | "withdraw" }): string | null {
+  const { available, symbol, action } = opts;
+  const t = text.trim();
+  if (t === "") return `Enter how much to ${action}.`;
+  const amount = tryParseAmount(t);
+  if (amount === null) return "Enter a positive amount with at most 7 decimals, for example 20 or 12.5.";
+  if (amount === 0n) return "Enter an amount above 0.";
+  if (available !== undefined && amount > available) {
+    const held = `${formatToken(available, "detail")} ${symbol}`;
+    return action === "deposit" ? `Your wallet holds ${held}. Enter that much or less.` : `The vault holds ${held}. Enter that much or less.`;
+  }
+  return null;
+}
+
 /** Basis points as a percentage: 2500 -> "25%", 125 -> "1.25%". */
 export function formatBps(bps: number): string {
   return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(bps / 100)}%`;
@@ -83,8 +154,8 @@ export function formatPercent(ratio: number, digits = 2): string {
   }).format(ratio);
 }
 
-/** A price as a plain decimal with `digits` significant decimals: 0.12345 USDC per XLM. */
-export function formatPrice(price: number, digits = 5): string {
+/** A price as a plain decimal with `digits` decimals (4 by the app's rules): 0.1234 USDC per XLM. */
+export function formatPrice(price: number, digits = 4): string {
   return new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(price);
 }
 

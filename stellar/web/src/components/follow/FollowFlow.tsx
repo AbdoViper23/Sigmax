@@ -1,6 +1,5 @@
 import { policyToScVal } from "@sigmax/stellar-client";
 import { Address as ScAddress, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
-import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeftIcon, ArrowRightIcon, CircleCheckBigIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,15 +9,20 @@ import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
 import { TxLink } from "@/components/sigmax/TxLink";
+import { TxSteps, type TxStep } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
+import { LIMIT_LABELS } from "@/lib/copy";
 import { chain, deployment, deploymentAssets, IS_TESTNET } from "@/lib/deployment";
-import { amountError, matchingPreset, presetById, presetForm, trackedSigner, txProblem, useWalletBalance, workedExample, type PresetId } from "@/lib/follow";
-import { errorMessage, parseAmount, shortAddress } from "@/lib/format";
+import { matchingPreset, presetById, presetForm, workedExample, type PresetId } from "@/lib/follow";
+import { amountError, errorMessage, formatToken, parseAmount, shortAddress } from "@/lib/format";
 import { buildPolicy, policyErrors, type PolicyForm } from "@/lib/policy";
-import { qk, useOwnedVaults } from "@/lib/queries";
+import { qk, useOwnedVaults, useTokenBalance } from "@/lib/queries";
 import { loadList, saveList, storageKeys } from "@/lib/storage";
+import { useTx, type TxPhase, type TxProblem } from "@/lib/tx";
+import { cn } from "@/lib/utils";
 import { checkVault, loadVault } from "@/lib/vault";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -27,14 +31,12 @@ import { limitText } from "./limits";
 import { LimitsStep, type Choice } from "./LimitsStep";
 import { ReviewStep } from "./ReviewStep";
 import { Stepper } from "./Stepper";
-import { TxProgress, type TxItem } from "./TxProgress";
 
 const STEPS = ["Limits", "Deposit", "Review", "Sign", "Done"] as const;
 const DEFAULT_PRESET: PresetId = "balanced";
 
-type TxId = "create" | "verify" | "deposit";
-type TxState = Pick<TxItem, "stage" | "hash" | "problem">;
-const IDLE: Record<TxId, TxState> = { create: { stage: "idle" }, verify: { stage: "idle" }, deposit: { stage: "idle" } };
+type Check = { phase: TxPhase; problem?: TxProblem };
+const CHECK_IDLE: Check = { phase: "idle" };
 
 /**
  * The guided way to copy a leader: limits from a preset (or custom), an amount with a worked
@@ -45,7 +47,6 @@ const IDLE: Record<TxId, TxState> = { create: { stage: "idle" }, verify: { stage
 export function FollowFlow({ leader }: { leader: string }) {
   const wallet = useWallet();
   const owner = wallet.address;
-  const queryClient = useQueryClient();
   const assets = useMemo(() => deploymentAssets(), []);
   const defaultAsset = deployment.assets.USDC?.token ?? assets[0]!.token;
 
@@ -54,20 +55,24 @@ export function FollowFlow({ leader }: { leader: string }) {
   const [form, setForm] = useState<PolicyForm>(() => presetForm(DEFAULT_PRESET, leader, defaultAsset));
   const [amount, setAmount] = useState("");
   const [tried, setTried] = useState<[boolean, boolean]>([false, false]);
-  const [tx, setTx] = useState(IDLE);
+  const createTx = useTx();
+  const depositTx = useTx();
+  const [check, setCheck] = useState<Check>(CHECK_IDLE);
   const [vault, setVault] = useState<string | null>(null);
   const [verified, setVerified] = useState(false);
   const [running, setRunning] = useState(false);
+  // Guards the whole create, check, deposit sequence against a second click in the same frame.
+  const signing = useRef(false);
   const panelRef = useRef<HTMLDivElement>(null);
 
   const symbol = assets.find((a) => a.token === form.fundingAsset)?.symbol ?? "";
-  const balance = useWalletBalance(form.fundingAsset, owner);
+  const balance = useTokenBalance(form.fundingAsset, owner);
   const owned = useOwnedVaults(owner);
   const already = owned.data?.filter((v) => v.leader === leader) ?? [];
 
   const errors = policyErrors(form, assets);
   const limitsOk = Object.keys(errors).length === 0;
-  const amtError = amountError(amount, balance.data, symbol);
+  const amtError = amountError(amount, { available: balance.data, symbol, action: "deposit" });
   // Signals buy XLM with USDC, so only a USDC-funded vault copies entries; the example is for that case.
   const usdPerUnit = symbol === "USDC" ? 1 : undefined;
   const example = limitsOk && !amtError && usdPerUnit ? workedExample(form, Number(amount.trim()), usdPerUnit) : null;
@@ -78,13 +83,15 @@ export function FollowFlow({ leader }: { leader: string }) {
   useEffect(() => {
     if (lastOwner.current && owner && lastOwner.current !== owner) {
       setStep(0);
-      setTx(IDLE);
+      createTx.reset();
+      depositTx.reset();
+      setCheck(CHECK_IDLE);
       setVault(null);
       setVerified(false);
       setAmount("");
     }
     lastOwner.current = owner;
-  }, [owner]);
+  }, [owner, createTx.reset, depositTx.reset]);
 
   // Move focus to the new step's heading, so keyboard and screen reader users start there. Keyed on
   // the step actually changing (not on mount, which StrictMode runs twice in development).
@@ -118,82 +125,84 @@ export function FollowFlow({ leader }: { leader: string }) {
     setStep((s) => Math.min(s + 1, STEPS.length - 1));
   };
 
-  const update = (id: TxId, patch: Partial<TxState>) => setTx((t) => ({ ...t, [id]: { ...t[id], ...patch } }));
-
   async function sign() {
-    if (!owner || running || !wallet.networkOk) return;
+    if (!owner || signing.current || !wallet.networkOk) return;
+    signing.current = true;
     setRunning(true);
     try {
       let v = vault;
       if (!v) {
-        update("create", { stage: "preparing", problem: undefined, hash: undefined });
-        try {
-          const policy = buildPolicy(form); // now: the copying period starts at signing
-          const r = await chain.invoke(
-            owner,
-            trackedSigner(wallet.signer, (stage, hash) => update("create", { stage, hash })),
-            deployment.contracts.vaultFactory,
-            "create_vault",
-            [new ScAddress(owner).toScVal(), policyToScVal(policy)],
-          );
-          v = scValToNative(r.returnValue!) as string;
-          setVault(v);
-          rememberVault(owner, v);
-          update("create", { stage: "done", hash: r.hash });
-        } catch (e) {
-          update("create", { stage: "failed", problem: txProblem(e, "create the vault") });
-          return;
-        }
+        const policy = buildPolicy(form); // now: the copying period starts at signing
+        const r = await createTx.start({
+          action: "create",
+          label: "Create your vault",
+          doneText: "Vault created.",
+          send: (signer, source) => chain.invoke(source, signer, deployment.contracts.vaultFactory, "create_vault", [new ScAddress(source).toScVal(), policyToScVal(policy)]),
+        });
+        if (!r) return;
+        v = scValToNative(r.returnValue!) as string;
+        setVault(v);
+        rememberVault(owner, v);
       }
 
       if (!verified) {
-        update("verify", { stage: "preparing", problem: undefined });
+        setCheck({ phase: "preparing" });
         try {
           const view = await loadVault(v).catch(async () => {
             await new Promise((r) => setTimeout(r, 2500));
             return loadVault(v!);
           });
           if (view.owner !== owner) throw new Error(`the vault's owner is ${shortAddress(view.owner)}, not your account`);
-          const check = await checkVault(view);
-          if (!check.ok) throw new Error(`this vault failed verification: ${check.reason}`);
+          const c = await checkVault(view);
+          if (!c.ok) throw new Error(`this vault failed verification: ${c.reason}`);
           setVerified(true);
-          update("verify", { stage: "done" });
+          setCheck({ phase: "confirmed" });
         } catch (e) {
-          update("verify", {
-            stage: "failed",
+          setCheck({
+            phase: "failed",
             problem: { message: "Your vault did not pass the check, so nothing was deposited. Try the check again; if it fails again, do not deposit.", detail: errorMessage(e) },
           });
           return;
         }
       }
 
-      update("deposit", { stage: "preparing", problem: undefined, hash: undefined });
-      try {
-        const r = await chain.invoke(owner, trackedSigner(wallet.signer, (stage, hash) => update("deposit", { stage, hash })), v, "deposit", [
-          new ScAddress(owner).toScVal(),
-          new ScAddress(form.fundingAsset).toScVal(),
-          nativeToScVal(parseAmount(amount), { type: "i128" }),
-        ]);
-        update("deposit", { stage: "done", hash: r.hash });
-        void queryClient.invalidateQueries({ queryKey: qk.ownedVaults(owner) });
-        void queryClient.invalidateQueries({ queryKey: qk.vault(v) });
-        void queryClient.invalidateQueries({ queryKey: ["chain", "balance"] });
-        void queryClient.invalidateQueries({ queryKey: qk.leaders() });
-        setStep(4);
-      } catch (e) {
-        update("deposit", { stage: "failed", problem: txProblem(e, "deposit") });
-      }
+      const units = parseAmount(amount);
+      const shown = `${formatToken(units, "detail")} ${symbol}`;
+      const r = await depositTx.start({
+        action: "deposit",
+        label: `Deposit ${shown}`,
+        doneText: `Deposited ${shown}.`,
+        send: (signer, source) =>
+          chain.invoke(source, signer, v, "deposit", [new ScAddress(source).toScVal(), new ScAddress(form.fundingAsset).toScVal(), nativeToScVal(units, { type: "i128" })]),
+        invalidate: [qk.ownedVaults(owner), qk.vault(v), ["chain", "balance"], qk.leaders()],
+      });
+      if (r) setStep(4);
     } finally {
+      signing.current = false;
       setRunning(false);
     }
   }
 
-  const items: TxItem[] = [
-    { id: "create", title: "Create your vault", note: "Your wallet asks you to sign. No funds move yet.", ...tx.create },
-    { id: "verify", title: "Check the new vault", note: "Its code, owner and registries are compared with this deployment.", check: true, ...tx.verify },
-    { id: "deposit", title: `Deposit ${amount.trim()} ${symbol}`, note: "Your wallet asks you to sign again.", ...tx.deposit },
+  const items: TxStep[] = [
+    {
+      id: "create",
+      title: "Create your vault",
+      note: "Your wallet asks you to sign. No funds move yet.",
+      phase: createTx.run?.phase ?? (vault ? "confirmed" : "idle"),
+      hash: createTx.run?.hash,
+      problem: createTx.run?.problem,
+    },
+    { id: "verify", title: "Check the new vault", note: "We check it is the official Sigmax vault and that you own it.", kind: "check", ...check },
+    {
+      id: "deposit",
+      title: `Deposit ${amount.trim()} ${symbol}`,
+      note: "Your wallet asks you to sign again.",
+      phase: depositTx.run?.phase ?? "idle",
+      hash: depositTx.run?.hash,
+      problem: depositTx.run?.problem,
+    },
   ];
-  const failed = items.some((i) => i.stage === "failed");
+  const failed = items.some((i) => i.phase === "failed");
   const signLabel = vault ? (verified ? `Deposit ${amount.trim()} ${symbol}` : "Check the vault again") : "Create vault and deposit";
 
   const needsWallet = step >= 1 && step <= 3 && !owner;
@@ -268,10 +277,10 @@ export function FollowFlow({ leader }: { leader: string }) {
                   </AlertDescription>
                 </Alert>
               )}
-              <TxProgress items={items} />
+              <TxSteps steps={items} data-testid="tx-progress" />
             </section>
           ) : (
-            <Done leader={leader} vault={vault!} amount={amount.trim()} symbol={symbol} createTx={tx.create.hash} depositTx={tx.deposit.hash} />
+            <Done leader={leader} vault={vault!} amount={amount.trim()} symbol={symbol} createTx={createTx.run?.hash} depositTx={depositTx.run?.hash} />
           )}
         </div>
 
@@ -293,7 +302,7 @@ export function FollowFlow({ leader }: { leader: string }) {
             ) : (
               <Button size="lg" onClick={() => void sign()} disabled={running || !wallet.networkOk} data-testid="follow-sign">
                 {running && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                {running ? "Signing…" : failed ? `Try again: ${signLabel.charAt(0).toLowerCase()}${signLabel.slice(1)}` : signLabel}
+                {running ? (items.some((i) => i.phase === "submitted") ? "Waiting for the network…" : "Signing…") : failed ? `Try again: ${signLabel.charAt(0).toLowerCase()}${signLabel.slice(1)}` : signLabel}
               </Button>
             )}
           </div>
@@ -308,7 +317,7 @@ export function FollowFlow({ leader }: { leader: string }) {
 function Summary({ leader, choice, form, amount, symbol }: { leader: string; choice: Choice; form: PolicyForm; amount: string; symbol: string }) {
   const preset = choice === "custom" ? (matchingPreset(form) ? presetById(matchingPreset(form)!).name : "Custom") : presetById(choice).name;
   return (
-    <aside aria-label="Your vault so far" className="h-fit rounded-xl border bg-card p-5 lg:sticky lg:top-20">
+    <aside aria-label="Your vault so far" className={cn(cardClass, "h-fit lg:sticky lg:top-20")}>
       <div className="flex items-center gap-3">
         <AddressAvatar address={leader} size={36} />
         <div className="min-w-0">
@@ -318,10 +327,10 @@ function Summary({ leader, choice, form, amount, symbol }: { leader: string; cho
       </div>
       <dl className="mt-4 flex flex-col gap-2 border-t pt-4 text-sm">
         <SummaryRow term="Limits" value={preset} />
-        <SummaryRow term="Per trade" value={`${limitText("maxTradePct", form)} or ${limitText("maxTradeUsd", form)}`} />
+        <SummaryRow term="Per buy" value={`${limitText("maxTradePct", form)}, never more than ${limitText("maxTradeUsd", form)}`} />
         <SummaryRow term="Per 24 hours" value={`${limitText("maxDailyTrades", form)}, ${limitText("maxDailyUsd", form)}`} />
-        <SummaryRow term="Price band" value={limitText("bandPct", form)} />
-        <SummaryRow term="Copying for" value={limitText("days", form)} />
+        <SummaryRow term={LIMIT_LABELS.bandPct} value={limitText("bandPct", form)} />
+        <SummaryRow term={LIMIT_LABELS.days} value={limitText("days", form)} />
         <SummaryRow term="Deposit" value={amount && Number(amount) > 0 ? `${amount} ${symbol}` : "Not set"} />
       </dl>
       <p className="mt-4 border-t pt-4 text-xs text-muted-foreground">Only you can withdraw, pause or change these limits. No lockup.</p>
@@ -354,10 +363,10 @@ function Done({
   depositTx?: string;
 }) {
   return (
-    <section aria-labelledby="done-title" className="flex flex-col items-start gap-5 rounded-xl border bg-card p-6 md:p-8" data-testid="follow-done" data-vault={vault}>
+    <section aria-labelledby="done-title" className={cn(cardClass, "flex flex-col items-start gap-5")} data-testid="follow-done" data-vault={vault}>
       <CircleCheckBigIcon className="size-8 text-success" aria-hidden="true" />
       <div>
-        <h2 id="done-title" className="text-2xl font-semibold tracking-tight">
+        <h2 id="done-title" className="text-xl font-semibold tracking-tight">
           Your vault is copying {shortAddress(leader)}
         </h2>
         <p className="mt-2 max-w-[60ch] text-muted-foreground">

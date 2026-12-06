@@ -1,0 +1,142 @@
+/**
+ * The product's words, defined once: the vocabulary for limits and copying, the facts about fees,
+ * the one list of what can go wrong, what the vault guarantees, and the sentence about results.
+ * Pages import from here instead of writing these again, so they never drift apart.
+ *
+ * Rules: "copying period", never "delegation"; a limit caps buys, and selling back into the funding
+ * asset is never limited; no "win rate", no promised returns, no promised prices.
+ */
+
+import { IS_TESTNET } from "./deployment";
+
+// -- vocabulary ----------------------------------------------------------------------------------
+
+export type LimitKey = "maxTradePct" | "maxTradeUsd" | "maxDailyUsd" | "maxDailyTrades" | "bandPct" | "days";
+
+/** The name of each limit, the same on the follow flow, the vault page and its edit form. */
+export const LIMIT_LABELS: Record<LimitKey, string> = {
+  maxTradePct: "Share of balance per buy",
+  maxTradeUsd: "Dollars per buy",
+  maxDailyUsd: "Dollars per 24 hours",
+  maxDailyTrades: "Buys per 24 hours",
+  bandPct: "Price band",
+  days: "Copying period",
+};
+
+export const COPY_TERMS = {
+  period: "Copying period",
+  ends: "Copying ends",
+  ended: "Copying ended",
+  /** Status badge: the copying period ends within a week. */
+  endingSoon: "Copying ends soon",
+  /** Said wherever limits are explained. */
+  sellBack: "Selling back is never limited",
+  sellBackSentence: "Selling back into your funding asset is never limited, so you can always get out.",
+  /** The price band, in one line: "Up to 5% worse than the oracle price". */
+  band: (pct: string) => `Up to ${pct} worse than the oracle price`,
+} as const;
+
+/** A preset's or a policy's size limit in one line: "25% of your balance, never more than $100, per buy". */
+export function perBuyLine(pct: string, usd: string): string {
+  return `${pct} of your balance, never more than ${usd}, per buy`;
+}
+
+// -- results -------------------------------------------------------------------------------------
+
+/** The one sentence about performance. Never "win rate", never a return figure. */
+export const RESULTS_NOT_SHOWN = "Results are not shown yet: Sigmax shows only what the chain proves.";
+
+// -- fees ----------------------------------------------------------------------------------------
+
+/** The pool's fee on each swap, as deployed. */
+export const POOL_FEE = IS_TESTNET ? "1% on the Testnet demo pool" : "the pool's fee";
+
+/** What copying costs, true today. Show once per page: landing "For followers", follow Review, leader trust panel. */
+export const FEES = {
+  /** One line for tight spaces. */
+  line: `No Sigmax fee and no leader profit share today. Each copied swap pays the pool's fee (${POOL_FEE}).`,
+  points: [
+    "Sigmax takes no fee today, and leaders take no profit share.",
+    `Each copied swap pays the pool's fee (${POOL_FEE}). Its small XLM network fee is paid by the Sigmax relayer, not by you.`,
+    "Transactions you sign yourself (creating the vault, deposits, withdrawals, changes) each pay a small XLM network fee from your wallet.",
+  ],
+} as const;
+
+// -- what the vault guarantees -------------------------------------------------------------------
+
+/** Enforced by the follower's vault contract, not by anyone's word. */
+export const VAULT_GUARANTEES = [
+  "Your funds stay in a vault you own. Neither the leader nor Sigmax can withdraw them.",
+  "Your limits live in that vault on-chain, and it refuses any trade outside them.",
+  COPY_TERMS.sellBackSentence,
+  "No lockup: pause copying or withdraw at any time.",
+] as const;
+
+// -- what can go wrong ---------------------------------------------------------------------------
+
+export type RiskId = "losses" | "no-stop" | "software" | "admin" | "stops" | "audit" | "network";
+
+export interface Risk {
+  id: RiskId;
+  title: string;
+  /** The full explanation (network page). */
+  body: string;
+  /** One sentence (review step, trust panel). */
+  short: string;
+}
+
+/** Everything that can go wrong, most likely first. The same list everywhere, in three densities. */
+export const RISKS: readonly Risk[] = [
+  {
+    id: "losses",
+    title: "Leaders can lose money",
+    body: "A leader's trades can go against you, within the limits you set. Past signals say nothing about future ones.",
+    short: "The leader can make losing trades within your limits. Past signals say nothing about future ones.",
+  },
+  {
+    id: "no-stop",
+    title: "No automatic stop-loss",
+    body: "Nothing sells for you when prices fall. To stop copying, pause the vault; to leave, withdraw. Both work at any time.",
+    short: "Sigmax has no automatic stop-loss. To stop copying, pause the vault; to leave, withdraw. Both work at any time.",
+  },
+  {
+    id: "software",
+    title: "The enclave runs in software mode",
+    body: "Whoever operates it could read signals and sign trades. Vault limits still bound every trade, but signals are hidden from the chain, not from the operator, until hardware attestation arrives.",
+    short: "The enclave runs in software mode: signals are hidden from the chain, not from its operator. Hardware attestation comes later.",
+  },
+  {
+    id: "admin",
+    title: "One admin key, with a timelock",
+    body: `A single key can propose new enclave keys or new contract code. The timelock makes each change public before it applies${IS_TESTNET ? ", but on Testnet it is short" : ""}. The operator can also stop copying.`,
+    short: `One admin key can propose new enclave keys or code behind a timelock${IS_TESTNET ? " that is short on Testnet" : ""}, and the operator can stop copying.`,
+  },
+  {
+    id: "stops",
+    title: "Copying can stop",
+    body: "If the relay or the enclave is down, or the operator stops it, no trade is copied. Nothing moves your funds meanwhile, and withdrawals never depend on either.",
+    short: "If the relay or the enclave stops, no trade is copied. Withdrawals never depend on either.",
+  },
+  {
+    id: "audit",
+    title: "The contracts are not audited",
+    body: "They are tested and their code is public, but no outside firm has reviewed them yet. A bug could lose funds.",
+    short: "The contracts are not audited yet.",
+  },
+  {
+    id: "network",
+    title: IS_TESTNET ? "This is Testnet" : "Real funds are at risk",
+    body: IS_TESTNET
+      ? "Assets here have no value, and Stellar resets Testnet from time to time. Do not send real funds."
+      : "This is Stellar Mainnet: every amount is real money.",
+    short: IS_TESTNET ? "This is Stellar Testnet: assets here have no value." : "This is Stellar Mainnet: real funds are at risk.",
+  },
+];
+
+/** The risks that are about trusting Sigmax itself (not the leader): the leader profile's "Not proven yet". */
+export const TRUST_RISKS: RiskId[] = ["software", "admin", "stops", "audit", "network"];
+
+// -- status line ---------------------------------------------------------------------------------
+
+/** The footer's honest status line. */
+export const STATUS_LINE = `Sigmax runs on Stellar ${IS_TESTNET ? "Testnet: assets here have no value" : "Mainnet"}. Spot swaps only. The enclave runs in software mode; hardware attestation comes in a later release. The contracts are not audited yet.`;

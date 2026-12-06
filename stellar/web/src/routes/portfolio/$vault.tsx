@@ -17,13 +17,14 @@ import { CopyingCard } from "@/components/vault/CopyingCard";
 import { FundsCard } from "@/components/vault/FundsCard";
 import { LimitsCard } from "@/components/vault/LimitsCard";
 import { OwnershipCard } from "@/components/vault/OwnershipCard";
-import { TxStepper, useVaultTx, type VaultTx } from "@/components/vault/TxStepper";
+import { TxStatus } from "@/components/sigmax/TxSteps";
 import { isContractAddress } from "@/lib/address";
 import { chain } from "@/lib/deployment";
 import { formatRelative, shortAddress, toDate } from "@/lib/format";
 import { titled } from "@/lib/meta";
 import { delegationState } from "@/lib/policy";
 import { pk, statusLabel, statusTone, vaultStatus } from "@/lib/portfolio";
+import { useTx, type TxController } from "@/lib/tx";
 import { qk, usePendingOwner, useVault, useVaultCheck } from "@/lib/queries";
 import type { VaultView } from "@/lib/vault";
 import { useWallet } from "@/lib/wallet/context";
@@ -110,7 +111,7 @@ function VaultBody({ view }: { view: VaultView }) {
   const check = useVaultCheck(view);
   const pendingQ = usePendingOwner(view.vault);
   const pending = pendingQ.isError ? undefined : pendingQ.data;
-  const tx = useVaultTx();
+  const tx = useTx();
 
   const status = vaultStatus(view, check.data);
   const isOwner = !!me && me === view.owner && wallet.networkOk;
@@ -162,7 +163,7 @@ function Notices({
   pending: string | null | undefined;
   verified: boolean | undefined;
   checkReason: string | undefined;
-  tx: VaultTx;
+  tx: TxController;
 }) {
   const policy = view.state?.policy;
   const d = policy ? delegationState(policy.expiresAt) : null;
@@ -193,14 +194,14 @@ function Notices({
       {d?.expired && (
         <Alert variant="destructive" role="none" data-testid="delegation-expired">
           <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>The delegation has ended</AlertTitle>
+          <AlertTitle>The copying period has ended</AlertTitle>
           <AlertDescription>The enclave can no longer trade this vault. Renew it under Copying, or set a new length under Limits, to start copying again.</AlertDescription>
         </Alert>
       )}
       {d?.endsSoon && (
         <Alert variant="warning" role="none" data-testid="delegation-ending">
           <TriangleAlertIcon aria-hidden="true" />
-          <AlertTitle>The delegation ends {formatRelative(toDate(policy!.expiresAt))}</AlertTitle>
+          <AlertTitle>The copying period ends {formatRelative(toDate(policy!.expiresAt))}</AlertTitle>
           <AlertDescription>Copying stops then. Renew it under Copying to keep copying.</AlertDescription>
         </Alert>
       )}
@@ -233,7 +234,7 @@ function Notices({
 }
 
 /** The connected wallet is the proposed owner: one step to take the vault over. */
-function AcceptOwnership({ view, me, tx }: { view: VaultView; me: string; tx: VaultTx }) {
+function AcceptOwnership({ view, me, tx }: { view: VaultView; me: string; tx: TxController }) {
   const accept = () =>
     void tx.start({
       action: "accept",
@@ -254,7 +255,7 @@ function AcceptOwnership({ view, me, tx }: { view: VaultView; me: string; tx: Va
         <Button onClick={accept} disabled={tx.busy}>
           Accept ownership
         </Button>
-        <TxStepper tx={tx} actions={["accept"]} className="w-full" />
+        <TxStatus tx={tx} actions={["accept"]} className="w-full" />
       </AlertDescription>
     </Alert>
   );

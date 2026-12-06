@@ -30,6 +30,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [networkOk, setNetworkOk] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  /** Bumped by every connect and disconnect: a restore that answers later must not undo them. */
+  const epoch = useRef(0);
 
   const checkNetwork = useCallback(async () => {
     const adapter = adapterRef.current;
@@ -42,12 +44,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let live = true;
     void (async () => {
+      const started = epoch.current;
       const adapter = await pickAdapter();
       if (!live) return;
-      adapterRef.current = adapter;
+      adapterRef.current ??= adapter;
       setKind(adapter.kind);
       const restored = readFlag(storageKeys.walletDisconnected) ? null : await adapter.restore().catch(() => null);
-      if (!live) return;
+      // Connect is offered during the restore: if the user connected or disconnected meanwhile, keep that.
+      if (!live || epoch.current !== started) return;
       setAddress(restored);
       setStatus(restored ? "connected" : "disconnected");
       if (restored) await checkNetwork();
@@ -76,17 +80,21 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [address, checkNetwork]);
 
   const connect = useCallback(async () => {
+    const mine = ++epoch.current;
     const adapter = adapterRef.current ?? (adapterRef.current = await pickAdapter());
+    setKind(adapter.kind);
     setError(null);
     setUnavailable(false);
     setStatus("connecting");
     try {
       const a = await adapter.connect();
+      if (epoch.current !== mine) return;
       writeFlag(storageKeys.walletDisconnected, false);
       setAddress(a);
       setStatus("connected");
       await checkNetwork();
     } catch (e) {
+      if (epoch.current !== mine) return;
       setAddress(null);
       setStatus("disconnected");
       setError(errorMessage(e));
@@ -95,6 +103,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [checkNetwork]);
 
   const disconnect = useCallback(() => {
+    epoch.current++;
     writeFlag(storageKeys.walletDisconnected, true);
     setAddress(null);
     setStatus("disconnected");

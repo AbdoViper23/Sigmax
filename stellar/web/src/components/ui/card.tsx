@@ -1,6 +1,12 @@
 import * as React from "react"
 import { cn } from "cn"
 
+/**
+ * The one panel of the app (Sigmax): one radius (`rounded-xl`), a border and no shadow, one
+ * padding scale (`--card-spacing`: 20px, or 16px with `size="sm"`). Card titles are `text-base
+ * font-semibold` (`CardTitle`); page-section headings above cards are `text-xl font-semibold`.
+ * `cardClass` gives the same look to an element that must not be a div (an `li`, a `section`).
+ */
 function Card({
   className,
   size = "default",
@@ -11,7 +17,7 @@ function Card({
       data-slot="card"
       data-size={size}
       className={cn(
-        "group/card flex flex-col gap-(--card-spacing) overflow-hidden rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground shadow-xs ring-1 ring-foreground/10 [--card-spacing:--spacing(6)] has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
+        "group/card flex flex-col gap-(--card-spacing) overflow-hidden rounded-xl border bg-card py-(--card-spacing) text-sm text-card-foreground [--card-spacing:--spacing(5)] has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
         className
       )}
       {...props}
@@ -37,7 +43,7 @@ function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-title"
       className={cn(
-        "font-heading text-base leading-normal font-medium group-data-[size=sm]/card:text-sm",
+        "font-heading text-base leading-normal font-semibold group-data-[size=sm]/card:text-sm",
         className
       )}
       {...props}
@@ -91,8 +97,12 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
+/** The panel look for an element that is not a `Card` (keeps semantics such as `li` or `section`). */
+const cardClass = "rounded-xl border bg-card p-5 text-card-foreground"
+
 export {
   Card,
+  cardClass,
   CardHeader,
   CardFooter,
   CardTitle,

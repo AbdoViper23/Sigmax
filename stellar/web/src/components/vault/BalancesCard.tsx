@@ -5,7 +5,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { useOraclePrices, valueUsd, viewAssets } from "@/lib/portfolio";
 import type { VaultView } from "@/lib/vault";
 
-import { Section } from "./Section";
+import { Section } from "@/components/sigmax/Section";
 
 /**
  * What the vault holds, per asset and in total, valued at the Reflector price (the same price the
@@ -61,7 +61,7 @@ export function BalancesCard({ view }: { view: VaultView }) {
                 {a.token === funding && <span className="ml-2 text-xs font-normal text-muted-foreground">funding asset</span>}
               </TableHead>
               <TableCell className="text-right" data-testid={`balance-${a.symbol}`}>
-                <Amount value={view.balances[a.token] ?? 0n} digits={4} fixed />
+                <Amount value={view.balances[a.token] ?? 0n} />
               </TableCell>
               <TableCell className="text-right">
                 {value ? value.byToken[a.token] === null ? <span className="text-muted-foreground">no price</span> : <Usd value={value.byToken[a.token]!} /> : <Skeleton className="ml-auto h-4 w-16" />}

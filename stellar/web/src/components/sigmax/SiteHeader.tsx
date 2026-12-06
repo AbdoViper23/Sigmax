@@ -25,7 +25,7 @@ export function SiteHeader() {
   const [open, setOpen] = useState(false);
   return (
     <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
-      <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
+      <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:gap-6">
         <Link to="/" className="group flex items-center gap-2 rounded-md font-semibold tracking-tight" aria-label="Sigmax home">
           <SigmaxMark className="transition-transform duration-150 ease-out group-hover:scale-105" />
           <span>Sigmax</span>
@@ -41,13 +41,11 @@ export function SiteHeader() {
 
         <div className="ml-auto flex items-center gap-2">
           <NetworkStatusPill className="hidden lg:inline-flex" />
-          <div className="hidden sm:block">
-            <WalletButton />
-          </div>
+          <WalletButton compact />
 
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger
-              render={<Button variant="ghost" size="icon" className="md:hidden" aria-label="Open menu" data-testid="mobile-menu" />}
+              render={<Button variant="ghost" size="icon" className="-mr-2 md:hidden" aria-label="Open menu" data-testid="mobile-menu" />}
             >
               <MenuIcon aria-hidden="true" />
             </SheetTrigger>
@@ -73,7 +71,7 @@ export function SiteHeader() {
               </nav>
               <Separator />
               <div className="flex flex-col items-start gap-3 px-4">
-                <WalletButton block />
+                <WalletButton block inMenu />
                 <NetworkStatusPill />
               </div>
             </SheetContent>

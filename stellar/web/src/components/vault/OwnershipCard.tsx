@@ -12,8 +12,10 @@ import { newOwnerError } from "@/lib/portfolio";
 import { qk } from "@/lib/queries";
 import type { VaultView } from "@/lib/vault";
 
-import { Figure, OwnerOnlyNote, Section } from "./Section";
-import { TxStepper, type VaultTx } from "./TxStepper";
+import { Figure, Section } from "@/components/sigmax/Section";
+import { OwnerOnlyNote } from "./OwnerOnlyNote";
+import { TxStatus } from "@/components/sigmax/TxSteps";
+import type { TxController } from "@/lib/tx";
 
 /**
  * Who owns the vault, and the two-step handover: the owner proposes an account, that account
@@ -34,7 +36,7 @@ export function OwnershipCard({
   ownerReason: string | null;
   /** The proposed owner; null when none; undefined when the vault cannot say (an older version). */
   pending: string | null | undefined;
-  tx: VaultTx;
+  tx: TxController;
 }) {
   const id = useId();
   const [text, setText] = useState("");
@@ -144,7 +146,7 @@ export function OwnershipCard({
           A handover takes two steps: you propose, the new owner accepts. Until then you keep full control and can cancel or replace the proposal.
         </p>
       )}
-      <TxStepper tx={tx} actions={["propose", "cancel"]} />
+      <TxStatus tx={tx} actions={["propose", "cancel"]} />
     </Section>
   );
 }

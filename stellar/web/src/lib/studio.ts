@@ -21,6 +21,7 @@ import { errorMessage } from "./format";
 import { qk, useSignalJob } from "./queries";
 import { FINAL_JOB_STATUSES, relay, RelayError, type SignalJob, type VaultResult } from "./relay";
 import { loadList, saveList, storageKeys } from "./storage";
+import { describeTxError, trackSigner, type TxProblem } from "./tx";
 
 // -- history (commitments only) ------------------------------------------------------------------
 
@@ -102,9 +103,12 @@ export interface PublishRun {
   kind: "entry" | "close";
   /** Set once the ciphertext is with the relay. */
   commitment: string | null;
+  /** The commit transaction, once the network confirmed it: the signal is on the record. */
   commitTx: string | null;
+  /** The commit's hash as soon as the wallet signed it, before the network confirms (for the link only). */
+  signedTx: string | null;
   reposts: number;
-  error: string | null;
+  error: TxProblem | null;
   /** The relay's job, polled while copying. */
   job: SignalJob | undefined;
   /** The step that was under way when `error` happened. */
@@ -113,7 +117,7 @@ export interface PublishRun {
   jobLost: boolean;
 }
 
-const IDLE: Omit<PublishRun, "job"> = { step: "idle", kind: "entry", commitment: null, commitTx: null, reposts: 0, error: null, failedStep: null, jobLost: false };
+const IDLE: Omit<PublishRun, "job"> = { step: "idle", kind: "entry", commitment: null, commitTx: null, signedTx: null, reposts: 0, error: null, failedStep: null, jobLost: false };
 
 export function usePublish(leader: string | null, signer: Parameters<typeof chain.commitSignal>[1]) {
   const queryClient = useQueryClient();
@@ -199,13 +203,16 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
         // The wallet commits sha256(plaintext) and sha256(ciphertext); the registry stores the
         // record under the leader-bound commitment, which `commitSignal` checks.
         setRun((r) => ({ ...r, step: "signing" }));
-        const sent = await chain.commitSignal(leader, signer, prepared);
+        const tracked = trackSigner(signer, (phase, hash) => {
+          if (phase === "submitted" && hash) setRun((r) => (r.commitment === prepared.commitmentHex ? { ...r, signedTx: hash } : r));
+        });
+        const sent = await chain.commitSignal(leader, tracked, prepared);
         setHistory(rememberSignal(leader, { commitment: prepared.commitmentHex, kind: v.kind, at: Date.now(), commitTx: sent.hash }));
         setRun((r) => ({ ...r, step: "copying", commitTx: sent.hash }));
         void queryClient.invalidateQueries({ queryKey: qk.leader(leader) });
       } catch (e) {
         sealed.current = null;
-        setRun((r) => ({ ...r, step: "error", failedStep: r.step, error: publishErrorMessage(e) }));
+        setRun((r) => ({ ...r, step: "error", failedStep: r.step, error: publishProblem(e, r.step) }));
       }
     },
     [leader, signer, queryClient],
@@ -230,24 +237,32 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   };
 }
 
-/** A publish error in words for the leader: what happened, and what to do. */
-export function publishErrorMessage(e: unknown): string {
+/**
+ * A publish error in words for the leader, with the raw cause kept for "Details". Relay errors and
+ * problems before signing say themselves; an error while signing the commit goes through the
+ * app's one transaction-error table (`describeTxError`).
+ */
+export function publishProblem(e: unknown, step: PublishStep): TxProblem {
+  const detail = errorMessage(e);
+  const say = (message: string): TxProblem => ({ message, detail });
   if (e instanceof RelayError) {
-    if (e.status === 0) return "The Sigmax relay did not answer, so nothing was committed. Check your connection and publish again.";
-    if (e.status === 429) return "The relay is busy with requests from this address. Nothing was committed. Wait a minute and publish again.";
-    if (e.status === 503) return "The relay is busy with other signals waiting for their commit. Nothing was committed. Try again shortly.";
-    return `The relay refused the sealed signal, so nothing was committed: ${e.message}`;
+    if (e.status === 0) return say("The Sigmax relay did not answer, so nothing was committed. Check your connection and publish again.");
+    if (e.status === 429) return say("The relay is busy with requests from this address. Nothing was committed. Wait a minute and publish again.");
+    if (e.status === 503) return say("The relay is busy with other signals waiting for their commit. Nothing was committed. Try again shortly.");
+    return say(`The relay refused the sealed signal, so nothing was committed: ${e.message}`);
   }
-  const m = errorMessage(e);
-  if (/declin|reject|denied|cancel/i.test(m)) return "You declined in your wallet, so nothing was committed. Publish again when you are ready.";
-  return m;
+  if (step === "signing") {
+    const p = describeTxError(e, "commit");
+    return /^You declined/.test(p.message) ? say("You declined in your wallet, so nothing was committed. Publish again when you are ready.") : p;
+  }
+  return say(detail);
 }
 
 // -- outcomes in plain words ---------------------------------------------------------------------
 
 const REASONS: [RegExp, string][] = [
   [/vault is paused/, "Its owner has paused copying."],
-  [/delegation expired/, "Its owner's delegation to the enclave has ended."],
+  [/delegation expired/, "Its owner's copying period has ended."],
   [/follows another leader/, "It now follows another leader."],
   [/already traded this signal/, "It had already copied this signal."],
   [/too old for this vault/, "The signal arrived after this vault's time window for it."],
@@ -258,7 +273,7 @@ const REASONS: [RegExp, string][] = [
   [/oracle has no price/, "The Reflector oracle had no price for this asset."],
   [/oracle price .* is stale/, "The Reflector price was too old to trade against."],
   [/holds none of the asset to sell/, "It held none of the asset to sell."],
-  [/daily trade count/, "It reached its owner's limit of trades per day."],
+  [/daily trade count/, "It reached its owner's limit of buys per 24 hours."],
   [/daily USD volume/, "It reached its owner's daily USD limit."],
   [/share of pool depth/, "The pool was too shallow for one more copy of this signal."],
   [/further from the oracle than the enclave allows|outside the vault's oracle band/, "The pool price was too far from the Reflector price."],

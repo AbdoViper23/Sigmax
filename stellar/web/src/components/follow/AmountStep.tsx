@@ -5,7 +5,7 @@ import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/c
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { AssetConfig } from "@sigmax/stellar-client";
-import { formatAmount, plainAmount } from "@/lib/format";
+import { formatToken, plainAmount } from "@/lib/format";
 import type { WorkedExample as Example } from "@/lib/follow";
 import type { PolicyForm } from "@/lib/policy";
 
@@ -36,7 +36,7 @@ export function AmountStep({
   /** Wallet balance of the funding asset; undefined while loading. */
   balance: bigint | undefined;
   balanceError: string | null;
-  error: string | undefined;
+  error: string | null;
   showError: boolean;
   example: Example | null;
   onAsset: (token: string) => void;
@@ -74,8 +74,8 @@ export function AmountStep({
             </ToggleGroup>
           </div>
           <FieldDescription>
-            Leaders trade XLM against {QUOTE}: their buys spend {QUOTE}, held to your limits, and selling back into your funding asset is an exit,
-            never capped.
+            Leaders trade XLM against {QUOTE}: their buys spend {QUOTE}, held to your limits. Selling back into your funding asset is an exit, and
+            it is never limited.
           </FieldDescription>
           {symbol !== QUOTE && (
             <Alert variant="warning" data-testid="funding-warning">
@@ -107,12 +107,12 @@ export function AmountStep({
               data-testid="deposit-amount"
             />
             <InputGroupAddon align="inline-end">
+              <InputGroupText>{symbol}</InputGroupText>
               {balance !== undefined && balance > 0n && (
-                <InputGroupButton onClick={() => onAmount(plainAmount(balance))} aria-label={`Max: use all ${formatAmount(balance)} ${symbol}`}>
+                <InputGroupButton onClick={() => onAmount(plainAmount(balance))} aria-label={`Max: use all ${formatToken(balance, "detail")} ${symbol}`}>
                   Max
                 </InputGroupButton>
               )}
-              <InputGroupText>{symbol}</InputGroupText>
             </InputGroupAddon>
           </InputGroup>
           <FieldDescription id="deposit-balance" className="tabular-nums">
@@ -121,7 +121,7 @@ export function AmountStep({
             ) : balance === undefined ? (
               "Reading your wallet balance…"
             ) : (
-              `Your wallet holds ${formatAmount(balance)} ${symbol}.`
+              `Your wallet holds ${formatToken(balance)} ${symbol}.`
             )}
           </FieldDescription>
           {shown && <FieldError id="deposit-error">{error}</FieldError>}
