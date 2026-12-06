@@ -12,19 +12,19 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 
 ## What is built
 
-111 automated tests: 60 contract, 34 enclave, 10 client, 7 agent.
+322 automated tests: 106 contract, 117 enclave, 22 client, 77 agent, plus a live Testnet read test (`cargo test -- --ignored live_`).
 
 | Part | Path | What it does | Tests |
 | --- | --- | --- | --- |
-| Vault | `contracts/vault` | Soroban custom account. `__check_auth` accepts one enclave-signed swap that fits the owner's policy: allowlisted pool and assets, share-of-balance and USD caps, rolling 24 h count and volume, oracle bound on `min_amount_out`, one trade per signal. Owner deposits, withdraws, pauses and changes limits | 37 |
-| Signal Registry | `contracts/signal-registry` | Leaders commit `sha256(sealed signal)` before any trade. Entry and close are both opaque commitments | 9 |
-| Enclave Registry | `contracts/enclave-registry` | The enclave signing key vaults trust and the key leaders seal to. Revoking stops every vault at once | 7 |
-| Vault factory | `contracts/vault-factory` | Deploys vaults from a fixed Wasm hash and keeps an on-chain index of them | 7 |
-| Enclave | `enclave` (Rust) | Decrypts sealed signals, checks them against their commitments, sizes each vault's trade, builds and signs the Soroban authorization. Never returns or logs the signal | 34 |
-| Client | `client` (TS) | Signal sealing, contract encoding, RPC reads, swap authorization | 10 |
-| Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees) | 7 |
+| Vault | `contracts/vault` | Soroban custom account. `__check_auth` accepts one enclave-signed swap that fits the owner's policy: allowlisted pool and assets, oracle bound on `min_amount_out`, one trade per signal, and for entries the share-of-balance and USD caps and the rolling 24 h count and volume. A swap back into the owner's funding asset is an exit and is never capped, so a follower can always leave a position. Owner deposits, withdraws, pauses, changes limits and hands the vault to a new owner in two steps | 49 |
+| Signal Registry | `contracts/signal-registry` | Leaders commit a hash bound to their own address, plus the hash of the sealed ciphertext, before any trade. Entry and close are both opaque commitments | 18 |
+| Enclave Registry | `contracts/enclave-registry` | The enclave signing key vaults trust and the key leaders seal to. A new key takes effect only after a timelock; revoking is immediate and stops every vault at once | 18 |
+| Vault factory | `contracts/vault-factory` | Deploys vaults from a fixed Wasm hash and keeps an on-chain index of them. Admin, upgrades and the code new vaults use change only after a timelock | 18 |
+| Enclave | `enclave` (Rust) | Decrypts sealed signals, checks them against their commitments, sizes each vault's trade, builds and signs the Soroban authorization. Reads all chain state from Stellar RPC itself, needs an API token, signs only for official vaults and pinned pools, refuses pools far from the oracle, plans one fair budget per signal. Never returns or logs the signal | 117 |
+| Client | `client` (TS) | Signal sealing, contract encoding, RPC reads, swap authorization, vault verification | 22 |
+| Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees, retries failed vaults, serves vaults in random order, optionally from parallel channel accounts) | 77 |
 | Web app | `web` (React) | Overview, leader (seal and publish), follower (create, fund and control a vault) | headless smoke |
-| Scripts | `scripts` | Deploy, register the enclave, align the Testnet pool, end-to-end demo, web smoke | |
+| Scripts | `scripts` | Deploy, register the enclave, verify the deployment, align the Testnet pool, end-to-end demo, 50-vault load test, channel accounts, web smoke | |
 
 Cross-checks that matter:
 
@@ -40,37 +40,39 @@ Cross-checks that matter:
 
 | Contract | Address |
 | --- | --- |
-| Signal Registry | [`CBLKYPDVZ67CXU75VLYSY2HW6HDUZVPURYKL67ZLHZ56WXQOO2SURG3C`](https://stellar.expert/explorer/testnet/contract/CBLKYPDVZ67CXU75VLYSY2HW6HDUZVPURYKL67ZLHZ56WXQOO2SURG3C) |
-| Enclave Registry | [`CCC5OO4PVX4ITYYBOS472JYRVPLEI5COQWAAE4XULQXBSDUF3KL7ZPBG`](https://stellar.expert/explorer/testnet/contract/CCC5OO4PVX4ITYYBOS472JYRVPLEI5COQWAAE4XULQXBSDUF3KL7ZPBG) |
-| Vault factory | [`CACFUIWXK7ZE7LUMASMVO3YN4WQTO5E4ASYACRPL4QAOMDWWSGQOR6GJ`](https://stellar.expert/explorer/testnet/contract/CACFUIWXK7ZE7LUMASMVO3YN4WQTO5E4ASYACRPL4QAOMDWWSGQOR6GJ) |
+| Signal Registry | [`CB6QQMGGQB775GZVLW3SPGNXNXRLSQXRE36EICLMFGFAORW2JVFLWG6C`](https://stellar.expert/explorer/testnet/contract/CB6QQMGGQB775GZVLW3SPGNXNXRLSQXRE36EICLMFGFAORW2JVFLWG6C) |
+| Enclave Registry | [`CA7LKZFSGYVV3VFL4S7N6FMQPRMLOIVJXNJ6QS77HKTNC3ZM7LGEKMZV`](https://stellar.expert/explorer/testnet/contract/CA7LKZFSGYVV3VFL4S7N6FMQPRMLOIVJXNJ6QS77HKTNC3ZM7LGEKMZV) |
+| Vault factory | [`CCKUVEBZVESWSLUD2DSOOLS5FGBASH6IJLWTV3LUFZLHYFLKSNBQZ7OY`](https://stellar.expert/explorer/testnet/contract/CCKUVEBZVESWSLUD2DSOOLS5FGBASH6IJLWTV3LUFZLHYFLKSNBQZ7OY) |
 | Oracle: Reflector, CEX/DEX feed | `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63` |
 | Venue: Aquarius XLM/USDC pool, 1% fee | `CDVB6O3WX24AAZ77SQRN52ABU4ECB66N36FG5BFVPTV54DPG3V6MOTOD` |
 | USD: Circle Testnet USDC (SAC) | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 
 All addresses and Wasm hashes are in [`deployments/testnet.json`](deployments/testnet.json).
 
-## Verified on Testnet (2026-11-19)
+## Verified on Testnet (2026-12-06)
 
-`pnpm demo` against the deployment above, with nothing mocked. Vault
-[`CA3V2WIN…LMUE`](https://stellar.expert/explorer/testnet/contract/CA3V2WINSD3WS7CMDULOX3FVB3KDGXPCKDMA5ENLUZ52P4SLCXGRLMUE):
+`pnpm demo` against the deployment above, with nothing mocked. The enclave read every value it sized and
+priced the trades from on Stellar RPC itself; the relay sent it only the commitment, the vault and a nonce.
+Vault [`CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72`](https://stellar.expert/explorer/testnet/contract/CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72), whose policy caps each entry at 50% of the
+balance and $50:
 
 | Step | Transaction |
 | --- | --- |
-| Follower vault created through the factory | [`7779cc37…`](https://stellar.expert/explorer/testnet/tx/7779cc37b55fbe21b0c681377a23b7453a1c86347438f174872a74cf901b8040) |
-| 300 USDC deposited | [`40f32470…`](https://stellar.expert/explorer/testnet/tx/40f324702640600df00f9e1e91b4f7e0da3f2cbc6abc12fc28488e33a2981b67) |
-| Leader commits a sealed entry signal (only its hash is on-chain) | [`f690bb60…`](https://stellar.expert/explorer/testnet/tx/f690bb606907502456f26d16e9e1e8281ae60187373d47c6b4246225f5cb37c9) |
-| Enclave-authorized swap from the vault: 49.96 USDC → 356.19 XLM | [`a14d2130…`](https://stellar.expert/explorer/testnet/tx/a14d2130591735dea6cc2789371e038d822960215ba96a6f0efa34ad0d12e561) |
-| Leader commits a sealed close signal | [`0c42e65e…`](https://stellar.expert/explorer/testnet/tx/0c42e65efda7528c1dd067894866abe80fe5fbf608ad098248dfe9477a325e14) |
-| Enclave-authorized swap: the whole 356.19 XLM back to USDC | [`775d7263…`](https://stellar.expert/explorer/testnet/tx/775d72638e808b64de866df670ed31c1f5a05395a65fd4688ee88d3e873f4fd4) |
+| Follower vault created through the factory | [`31cf11b0…`](https://stellar.expert/explorer/testnet/tx/31cf11b033c70b7231e6bc180b3c10533e930c01f5f0d03d4da1a94424a7485b) |
+| 300 USDC deposited | [`d4e5d502…`](https://stellar.expert/explorer/testnet/tx/d4e5d502f8c8d342b0faddb73c7928462fb139d4a2e5808e07b087278c24f9c4) |
+| Leader commits a sealed entry signal (only hashes are on-chain) | [`5de1a7f6…`](https://stellar.expert/explorer/testnet/tx/5de1a7f64382de5c1fa3cf8c836351386cf9217a00292c45e69e8b194b73e73e) |
+| Enclave-authorized entry, capped at $50: 49.97 USDC → 410.64 XLM | [`e3d1cc45…`](https://stellar.expert/explorer/testnet/tx/e3d1cc455bd0800c894e76afe537421f9917e6823a684d07566d894274c88023) |
+| Leader commits a sealed close signal | [`97d1e383…`](https://stellar.expert/explorer/testnet/tx/97d1e383a6e584a0f80f41d580d449440e6f9a1871883639b9130bdafef6ecdc) |
+| Enclave-authorized exit: the whole 410.64 XLM back to USDC, past the 50% entry cap | [`3e1cadb4…`](https://stellar.expert/explorer/testnet/tx/3e1cadb4c3cd659d8de60ac7851deb957b1d094c6b64a1f180fc77c1c62f6f09) |
+| Owner proposes a new owner | [`f4fe13be…`](https://stellar.expert/explorer/testnet/tx/f4fe13be17509cdd10b4cda43729a234980577569e9702d0e0b2fede6e4af195) |
+| New owner accepts | [`055a197f…`](https://stellar.expert/explorer/testnet/tx/055a197f9e7f09cd56a3f0e542e12a39bf10f7c39e8ce7fbbb2d4f7f03692353) |
+| New owner withdraws 1 USDC | [`7891b117…`](https://stellar.expert/explorer/testnet/tx/7891b11768c06b55767d337c572b7e92630bf65be11e5e9551419c524fdbe926) |
 
-The vault ended with 299.01 USDC and no XLM. The round trip cost about $1: two 1% pool fees.
+The round trip cost about $1 (two 1% pool fees), and the vault ended with 298.01 USDC after the withdrawal.
+The enclave key was registered through the registry's 60-second timelock: proposed, then applied.
 
-Earlier runs on the same day also showed the limits holding:
-
-- A vault whose policy capped each trade at 50% of its balance closed only half its position
-  ([`f9c33282…`](https://stellar.expert/explorer/testnet/tx/f9c33282df8c692eff68dbef2cfb45898f50fd20397dfd5b01561d6f61e00e8b)).
-- With the pool 1.5% off the oracle, the enclave skipped the vault ("pool price is outside the vault's
-  oracle band") instead of signing a trade the vault would refuse.
+Load test: [one signal, 50 vaults](../docs/stellar/load-test/README.md). One signal filled all 50 vaults,
+with 5 channel accounts in 10 ledgers.
 
 ## Run it
 
@@ -87,8 +89,11 @@ cd stellar/enclave && cargo test && cargo build --release
 # Deploy your own copy (optional: the deployment above is live)
 cd stellar && ./scripts/deploy-testnet.sh && ./scripts/register-enclave.sh
 
-# Services (separate terminals)
-cd stellar/enclave && ENCLAVE_KEY_FILE=$PWD/.enclave/keys.json ./target/release/sigmax-enclave
+# Services (separate terminals). The enclave and the agent share one API token.
+export ENCLAVE_API_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+cd stellar/enclave && ENCLAVE_KEY_FILE=$PWD/.enclave/keys.json \
+  ENCLAVE_DEPLOYMENT=$PWD/../deployments/testnet.json \
+  ENCLAVE_MAX_POOL_DEVIATION_BPS=300 ./target/release/sigmax-enclave
 cd stellar && pnpm install
 stellar keys generate sigmax-relayer --network testnet --fund
 RELAYER_SECRET=$(stellar keys show sigmax-relayer) pnpm agent
@@ -97,20 +102,54 @@ RELAYER_SECRET=$(stellar keys show sigmax-relayer) pnpm agent
 pnpm align-pool --execute
 pnpm demo
 
+# Check the live contracts against the deployment file (read-only)
+pnpm verify-deployment
+
+# 50-vault load test (Testnet): create the fleet once, then run signals against it
+pnpm load-test setup --vaults 50
+pnpm load-test run --label mine
+
 # Web app on http://localhost:5174 (needs Varial, formerly Freighter, on Testnet)
 pnpm --filter @sigmax/stellar-web dev
 pnpm smoke:web   # headless check against live Testnet
 ```
+
+Service settings that matter:
+
+| Variable | Service | Meaning |
+| --- | --- | --- |
+| `ENCLAVE_API_TOKEN` | enclave, agent | Shared secret, at least 32 characters. The enclave refuses `POST /signals` and `POST /authorize` without it, and refuses to listen on a non-loopback address when it is unset. |
+| `ENCLAVE_DEPLOYMENT` | enclave | Deployment file the enclave pins. It sizes trades only for the assets and constant-product pools listed there, and signs only for vaults running its vault Wasm. Required to serve. |
+| `ENCLAVE_RPC_URL` | enclave | Stellar RPC the enclave reads all chain state from (default: the deployment file's `rpcUrl`). HTTPS only, except loopback. |
+| `ENCLAVE_MAX_POOL_DEVIATION_BPS` | enclave | Furthest a pool's price may be from Reflector before the enclave refuses it, whatever band a vault allows. Default 100; Testnet pools drift, so the demo uses 300. |
+| `CORS_ORIGIN` | agent | Comma-separated browser origins allowed to call the relay. Default: the web dev server only. |
+| `AGENT_RATE_LIMIT_PER_MIN` | agent | `POST /signals` requests per address per minute (default 30). |
+| `ENCLAVE_FANOUT_MARGIN_BPS` | enclave | Safety margin inside the tightest follower band when one signal's budget is planned (default 50). |
+| `ENCLAVE_WORKERS` | enclave | Request threads (default 4). Set it to at least the relay's channel count plus one. |
+| `RELAYER_CHANNEL_SECRETS` | agent | Comma-separated secrets of funded channel accounts. When set, swaps are submitted from them in parallel instead of one at a time from the relayer account. `pnpm channels setup <n>` creates them on Testnet. |
+| `RELAYER_MAX_IN_FLIGHT` | agent | Most swaps in flight at once with channels (default: the channel count). |
 
 `register-enclave.sh` registers whatever key file the enclave uses. A different key file means a
 different enclave key, and vaults then reject the running enclave until you register its key.
 
 ## Limits of this MVP
 
-- **Software-mode enclave.** Signals are confidential from the chain and the relay, not from whoever runs
-  the enclave. Hardware attestation is Tranche 2.
-- **Single admin keys.** The registries and the factory are upgradeable by one Testnet key. Tranche 2
-  moves them to a 2-of-3 multisig with a 48-hour timelock.
+- **Software-mode enclave.** Signals are confidential from the chain, not from whoever runs the enclave.
+  Hardware attestation is Tranche 2.
+- **The relayer sees each trade first.** The enclave reads every value a trade is sized and priced from
+  on Stellar RPC itself, so the relayer cannot change a trade. It still receives each signed plan a few
+  seconds before the chain does, so it learns the pair, direction and size first, and it chooses when to
+  submit, within the signal's age limit. Take-profit and stop-loss stay sealed from it. Moving submission
+  into the attested enclave (Tranche 2) removes this. See decisions.md, D13, and ADR 0002.
+- **One RPC provider.** The enclave trusts the Stellar RPC it reads (`ENCLAVE_RPC_URL`). The attested
+  enclave will require two independent providers to agree.
+- **Single admin key, short timelock.** One Testnet key administers the registries and the factory. Every
+  change that widens trust (new enclave key, new admin, upgrade, new vault code) is proposed, announced by
+  an event, and applied only after the contract's timelock: 60 seconds on Testnet, 48 hours on Mainnet.
+  Revoking the enclave key is immediate. Tranche 2 moves the admin to a 2-of-3 multisig.
+- **Leaders are classic `G...` accounts.** The contracts accept any address as a leader, but the enclave
+  only binds a signal to an ed25519 account, so a contract-account leader (passkey or multisig wallet)
+  cannot publish yet.
 - **Allowlisted pools are trusted to enforce `min_amount_out`.** See decisions.md, D7.
 - **Not yet built:** the leader public record (indexer), take-profit and stop-loss execution (they
   travel sealed but are not acted on), and Stellar Wallets Kit. All are Tranche 2.
