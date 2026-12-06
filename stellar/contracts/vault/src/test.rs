@@ -18,11 +18,15 @@ use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use sigmax_enclave_registry::{EnclaveRegistry, EnclaveRegistryClient as RegistryAdminClient};
 use sigmax_signal_registry::{SignalRegistry, SignalRegistryClient as SignalsClient};
-use sigmax_test_mocks::{MockOracle, MockOracleClient, MockPool, MockPoolClient, PoolMode};
+use sigmax_test_mocks::{
+    register_enclave_keys, MockDecimalsToken, MockNoDecimals, MockOracle, MockOracleClient,
+    MockPool, MockPoolClient, PoolMode,
+};
+use sigmax_types::signal_commitment;
 use soroban_sdk::{
     auth::{Context, ContractContext, CreateContractHostFnContext},
     events::Event,
-    testutils::{Address as _, Events, Ledger},
+    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     vec,
     xdr::{self, WriteXdr},
@@ -30,6 +34,8 @@ use soroban_sdk::{
 };
 
 const T0: u64 = 1_800_000_000;
+/// Timelock of the registries in these tests.
+const TIMELOCK: u64 = 60;
 const SEQ0: u32 = 1_000;
 /// One whole token (7 decimals).
 const ONE: i128 = 10_000_000;
@@ -104,6 +110,7 @@ fn default_policy(
                 tokens: vec![env, usdc.clone(), xlm.clone()],
             },
         ],
+        funding_asset: usdc.clone(),
         max_trade_bps: 5_000,
         max_trade_usd: 1_000 * USD,
         max_daily_usd: 3_000 * USD,
@@ -121,8 +128,10 @@ fn sc<T: IntoVal<Env, Val>>(env: &Env, value: T) -> xdr::ScVal {
 
 fn setup() -> Fx {
     let env = Env::default();
+    // Start one timelock early: registering the enclave keys waits it out and
+    // brings the ledger to T0.
     env.ledger().with_mut(|l| {
-        l.timestamp = T0;
+        l.timestamp = T0 - TIMELOCK;
         l.sequence_number = SEQ0;
         l.min_persistent_entry_ttl = 1_000_000;
         l.min_temp_entry_ttl = 1_000;
@@ -145,13 +154,16 @@ fn setup() -> Fx {
 
     let oracle = env.register(MockOracle, (ORACLE_DECIMALS,));
     let admin = Address::generate(&env);
-    let signals = env.register(SignalRegistry, (admin.clone(),));
-    let registry = env.register(EnclaveRegistry, (admin.clone(),));
+    let signals = env.register(SignalRegistry, (admin.clone(), TIMELOCK));
+    let registry = env.register(EnclaveRegistry, (admin.clone(), TIMELOCK));
     let key = SigningKey::from_bytes(&[42u8; 32]);
-    RegistryAdminClient::new(&env, &registry).set_keys(
+    register_enclave_keys(
+        &env,
+        &registry,
         &BytesN::from_array(&env, &key.verifying_key().to_bytes()),
         &encryption_key(&env),
     );
+    assert_eq!(env.ledger().timestamp(), T0);
 
     let owner = Address::generate(&env);
     let leader = Address::generate(&env);
@@ -243,13 +255,41 @@ impl Fx {
         );
     }
 
-    /// The followed leader commits a fresh signal.
-    fn commit(&self) -> BytesN<32> {
+    /// `leader` commits a fresh signal; returns its derived commitment.
+    fn commit_as(&self, leader: &Address) -> BytesN<32> {
         let n = self.signal_counter.get() + 1;
         self.signal_counter.set(n);
-        let signal = BytesN::from_array(&self.env, &[n; 32]);
-        self.mocked(|| SignalsClient::new(&self.env, &self.signals).commit(&self.leader, &signal));
-        signal
+        let inner = BytesN::from_array(&self.env, &[n; 32]);
+        let ciphertext_hash = BytesN::from_array(&self.env, &[!n; 32]);
+        let commitment = self.mocked(|| {
+            SignalsClient::new(&self.env, &self.signals).commit(leader, &inner, &ciphertext_hash)
+        });
+        assert_eq!(commitment, signal_commitment(&self.env, leader, &inner));
+        commitment
+    }
+
+    /// The followed leader commits a fresh signal.
+    fn commit(&self) -> BytesN<32> {
+        self.commit_as(&self.leader)
+    }
+
+    /// Sell `xlm_in` XLM for USDC (an exit) with `min_out` exactly at the
+    /// oracle floor (fair value less the 1% slippage limit).
+    fn exit_at_floor(&self, xlm_in: i128) -> Trade {
+        let amount_in = xlm_in as u128;
+        let fair = amount_in * XLM_PRICE as u128 / USDC_PRICE as u128;
+        Trade {
+            in_idx: 1,
+            out_idx: 0,
+            amount_in,
+            min_out: fair * 9_900 / 10_000,
+        }
+    }
+
+    fn set_policy(&self, f: impl FnOnce(&mut Policy)) {
+        let mut policy = self.vault().policy();
+        f(&mut policy);
+        self.mocked(|| self.vault().set_policy(&policy));
     }
 
     /// Buy XLM with `usdc_in` USDC, `min_out` 0.5% under the pool quote.
@@ -536,7 +576,9 @@ fn entry_then_close_round_trip() {
     );
     // Round trip through a 0.3% pool loses about 0.6% plus price impact.
     assert!(got > 495 * ONE as u128 && got < 500 * ONE as u128);
-    assert_eq!(fx.vault().recent_trades().len(), 2);
+    // The close returns to the funding asset, so it is an exit and only the
+    // entry is in the rolling window.
+    assert_eq!(fx.vault().recent_trades().len(), 1);
 }
 
 #[test]
@@ -766,8 +808,7 @@ fn rejects_an_uncommitted_signal() {
 fn rejects_a_signal_from_another_leader() {
     let fx = setup();
     let impostor = Address::generate(&fx.env);
-    let signal = BytesN::from_array(&fx.env, &[0x77; 32]);
-    fx.mocked(|| SignalsClient::new(&fx.env, &fx.signals).commit(&impostor, &signal));
+    let signal = fx.commit_as(&impostor);
     expect_err(
         fx.check_trade(&signal, &fx.buy_xlm(100 * ONE)),
         VaultError::WrongLeader,
@@ -1242,6 +1283,7 @@ fn set_policy_rejects_out_of_bounds_values() {
     let base = fx.vault().policy();
     let usdc_asset = base.assets.get_unchecked(0);
     let venue = base.venues.get_unchecked(0);
+    let silent = env.register(MockNoDecimals, ());
 
     let mut cases: std::vec::Vec<(&str, Policy)> = std::vec::Vec::new();
     let mut add = |name: &'static str, f: &dyn Fn(&mut Policy)| {
@@ -1291,7 +1333,34 @@ fn set_policy_rejects_out_of_bounds_values() {
     add("max_daily_trades 0", &|p| p.max_daily_trades = 0);
     add("max_daily_trades 51", &|p| p.max_daily_trades = 51);
     add("slippage 0", &|p| p.max_slippage_bps = 0);
-    add("slippage 1001", &|p| p.max_slippage_bps = 1_001);
+    add("slippage 501", &|p| p.max_slippage_bps = 501);
+    add("funding asset not in assets", &|p| {
+        p.funding_asset = Address::generate(env)
+    });
+    add("duplicate symbol", &|p| {
+        let mut a = p.assets.get_unchecked(1);
+        a.symbol = Symbol::new(env, "USDC");
+        p.assets.set(1, a);
+    });
+    add("decimals 6 for a 7-decimal token", &|p| {
+        let mut a = usdc_asset.clone();
+        a.decimals = 6;
+        p.assets.set(0, a);
+    });
+    add("token that does not answer decimals", &|p| {
+        p.assets.push_back(AssetConfig {
+            token: silent.clone(),
+            symbol: Symbol::new(env, "SLNT"),
+            decimals: 7,
+        })
+    });
+    add("address with no contract", &|p| {
+        p.assets.push_back(AssetConfig {
+            token: Address::generate(env),
+            symbol: Symbol::new(env, "NONE"),
+            decimals: 7,
+        })
+    });
     add("signal age 29", &|p| p.max_signal_age_secs = 29);
     add("signal age 86401", &|p| p.max_signal_age_secs = 86_401);
     add("oracle age 59", &|p| p.max_oracle_age_secs = 59);
@@ -1333,4 +1402,353 @@ fn views_expose_owner_config_and_policy() {
     assert_eq!(fx.vault().policy().leader, fx.leader);
     assert!(!fx.vault().paused());
     let _ = &fx.admin;
+}
+
+#[test]
+fn set_policy_checks_decimals_against_the_token_contract() {
+    let fx = setup();
+    let env = &fx.env;
+    let six = env.register(MockDecimalsToken, (6u32,));
+    let mut policy = fx.vault().policy();
+    policy.assets.push_back(AssetConfig {
+        token: six.clone(),
+        symbol: Symbol::new(env, "SIX"),
+        decimals: 7,
+    });
+    assert_eq!(
+        fx.mocked(|| fx.vault().try_set_policy(&policy)),
+        Err(Ok(VaultError::InvalidPolicy.into()))
+    );
+    policy.assets.set(
+        2,
+        AssetConfig {
+            token: six,
+            symbol: Symbol::new(env, "SIX"),
+            decimals: 6,
+        },
+    );
+    fx.mocked(|| fx.vault().set_policy(&policy));
+    assert_eq!(fx.vault().policy(), policy);
+}
+
+// ---------------------------------------------------------------------------
+// Exits (output is the funding asset)
+// ---------------------------------------------------------------------------
+
+/// Tight caps, all used up by three entries: 10% share, 100 USD per trade,
+/// 300 USD and 3 trades a day.
+fn exhausted() -> Fx {
+    let fx = setup();
+    fx.set_policy(|p| {
+        p.max_trade_bps = 1_000;
+        p.max_trade_usd = 100 * USD;
+        p.max_daily_usd = 300 * USD;
+        p.max_daily_trades = 3;
+    });
+    for _ in 0..3 {
+        let signal = fx.commit();
+        assert_eq!(fx.check_trade(&signal, &fx.buy_xlm(100 * ONE)), Ok(()));
+    }
+    let signal = fx.commit();
+    expect_err(
+        fx.check_trade(&signal, &fx.buy_xlm(ONE)),
+        VaultError::DailyTradeLimit,
+    );
+    fx
+}
+
+#[test]
+fn an_exit_skips_the_size_caps_and_the_daily_window() {
+    let fx = exhausted();
+    // All 10,000 XLM (1,400 USD): 100% of the balance, 14x the per-trade USD
+    // cap, with the daily count and volume used up.
+    let signal = fx.commit();
+    assert_eq!(
+        fx.check_trade(&signal, &fx.exit_at_floor(10_000 * ONE)),
+        Ok(())
+    );
+    assert!(fx.vault().is_signal_used(&signal));
+    assert_eq!(fx.vault().recent_trades().len(), 3);
+    assert!(fx
+        .vault()
+        .recent_trades()
+        .iter()
+        .all(|m| m.usd == 100 * USD));
+}
+
+#[test]
+fn an_exit_settles_in_full_through_the_pool() {
+    let fx = exhausted();
+    let signal = fx.commit();
+    let xlm = fx.token(&fx.xlm).balance(&fx.vault);
+    let usdc_before = fx.token(&fx.usdc).balance(&fx.vault);
+
+    let exit = fx.exit_at_floor(xlm);
+    let got = fx.execute(&signal, &exit).unwrap();
+    assert_eq!(
+        fx.env.events().all().filter_by_contract(&fx.vault),
+        [SwapAuthorized {
+            signal: signal.clone(),
+            leader: fx.leader.clone(),
+            pool: fx.pool.clone(),
+            token_in: fx.xlm.clone(),
+            token_out: fx.usdc.clone(),
+            amount_in: xlm,
+            min_amount_out: exit.min_out as i128,
+            usd_value: 1_400 * USD,
+        }
+        .to_xdr(&fx.env, &fx.vault)]
+    );
+    assert!(got >= exit.min_out);
+    assert_eq!(fx.token(&fx.xlm).balance(&fx.vault), 0);
+    assert_eq!(
+        fx.token(&fx.usdc).balance(&fx.vault),
+        usdc_before + got as i128
+    );
+    assert_eq!(fx.vault().recent_trades().len(), 3);
+}
+
+#[test]
+fn an_exit_still_needs_the_oracle_floor() {
+    let fx = exhausted();
+    let signal = fx.commit();
+    let at_floor = fx.exit_at_floor(10_000 * ONE);
+    let below = Trade {
+        min_out: at_floor.min_out - 1,
+        ..at_floor
+    };
+    expect_err(
+        fx.check_trade(&signal, &below),
+        VaultError::MinOutBelowOracleBound,
+    );
+    assert!(!fx.vault().is_signal_used(&signal));
+}
+
+#[test]
+fn an_exit_still_needs_a_fresh_unused_signal_from_the_leader() {
+    let fx = exhausted();
+    let exit = fx.exit_at_floor(1_000 * ONE);
+
+    let signal = fx.commit();
+    assert_eq!(fx.check_trade(&signal, &exit), Ok(()));
+    expect_err(
+        fx.check_trade(&signal, &exit),
+        VaultError::SignalAlreadyUsed,
+    );
+
+    let impostor = Address::generate(&fx.env);
+    let theirs = fx.commit_as(&impostor);
+    expect_err(fx.check_trade(&theirs, &exit), VaultError::WrongLeader);
+
+    let never = BytesN::from_array(&fx.env, &[0xEE; 32]);
+    expect_err(fx.check_trade(&never, &exit), VaultError::UnknownSignal);
+
+    let stale = fx.commit();
+    fx.advance(3_601);
+    fx.refresh_prices();
+    expect_err(fx.check_trade(&stale, &exit), VaultError::SignalTooOld);
+}
+
+#[test]
+fn an_exit_is_refused_while_paused_or_after_the_delegation() {
+    let fx = exhausted();
+    let exit = fx.exit_at_floor(1_000 * ONE);
+    let signal = fx.commit();
+
+    fx.mocked(|| fx.vault().pause());
+    expect_err(fx.check_trade(&signal, &exit), VaultError::Paused);
+    fx.mocked(|| fx.vault().unpause());
+
+    fx.env.ledger().with_mut(|l| l.timestamp = T0 + 30 * 86_400);
+    let signal = fx.commit();
+    fx.refresh_prices();
+    expect_err(
+        fx.check_trade(&signal, &exit),
+        VaultError::DelegationExpired,
+    );
+}
+
+#[test]
+fn an_exit_needs_the_registered_enclave_key() {
+    let fx = exhausted();
+    let exit = fx.exit_at_floor(1_000 * ONE);
+    let signal = fx.commit();
+
+    let rogue = SigningKey::from_bytes(&[7u8; 32]);
+    let payload = BytesN::from_array(&fx.env, &PROBE_PAYLOAD);
+    let proof = fx.sign(&rogue, &payload, &signal, fx.seq() + 60);
+    assert!(matches!(fx.check(&proof, &fx.contexts(&exit)), Err(Err(_))));
+    assert!(fx.execute_as(&rogue, &signal, &exit, &exit).is_err());
+
+    fx.mocked(|| RegistryAdminClient::new(&fx.env, &fx.registry).revoke());
+    expect_err(fx.check_trade(&signal, &exit), VaultError::NoEnclaveKey);
+}
+
+#[test]
+fn a_swap_between_two_non_funding_assets_is_an_entry() {
+    let fx = setup();
+    // Fund the vault with a third asset, so USDC and XLM are both non-funding.
+    let eurc = fx
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&fx.env))
+        .address();
+    fx.set_policy(|p| {
+        p.assets.push_back(AssetConfig {
+            token: eurc.clone(),
+            symbol: Symbol::new(&fx.env, "EURC"),
+            decimals: 7,
+        });
+        p.funding_asset = eurc.clone();
+        p.max_trade_bps = 1_000; // 10% of 10,000 XLM = 1,000 XLM
+    });
+
+    let signal = fx.commit();
+    expect_err(
+        fx.check_trade(&signal, &fx.exit_at_floor(1_000 * ONE + 1)),
+        VaultError::TradeTooLarge,
+    );
+    assert_eq!(
+        fx.check_trade(&signal, &fx.exit_at_floor(1_000 * ONE)),
+        Ok(())
+    );
+    assert_eq!(
+        fx.vault().recent_trades(),
+        vec![
+            &fx.env,
+            TradeMark {
+                timestamp: T0,
+                usd: 140 * USD
+            }
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Owner handover
+// ---------------------------------------------------------------------------
+
+#[test]
+fn owner_handover_is_proposed_then_accepted_by_the_new_owner() {
+    let fx = setup();
+    let env = &fx.env;
+    let new_owner = Address::generate(env);
+    assert_eq!(fx.vault().pending_owner(), None);
+    assert!(fx.vault().try_propose_owner(&new_owner).is_err());
+
+    env.mock_all_auths();
+    fx.vault().propose_owner(&new_owner);
+    assert_eq!(env.auths()[0].0, fx.owner);
+    assert_eq!(
+        env.events().all().filter_by_contract(&fx.vault),
+        [OwnerProposed {
+            owner: new_owner.clone()
+        }
+        .to_xdr(env, &fx.vault)]
+    );
+    env.set_auths(&[]);
+    assert_eq!(fx.vault().pending_owner(), Some(new_owner.clone()));
+    assert_eq!(fx.vault().owner(), fx.owner);
+
+    // Until acceptance the old owner keeps withdraw rights; the new one has none.
+    env.mock_all_auths();
+    fx.vault().withdraw(&fx.usdc, &ONE, &fx.owner);
+    assert_eq!(env.auths()[0].0, fx.owner);
+    env.set_auths(&[]);
+
+    // Only the proposed address can accept.
+    assert!(fx.vault().try_accept_owner().is_err());
+    for who in [&fx.owner, &Address::generate(env)] {
+        env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &MockAuthInvoke {
+                contract: &fx.vault,
+                fn_name: "accept_owner",
+                args: vec![env],
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(fx.vault().try_accept_owner().is_err());
+    }
+    assert_eq!(fx.vault().owner(), fx.owner);
+
+    env.mock_all_auths();
+    fx.vault().accept_owner();
+    assert_eq!(env.auths()[0].0, new_owner);
+    assert_eq!(
+        env.events().all().filter_by_contract(&fx.vault),
+        [OwnerChanged {
+            owner: new_owner.clone()
+        }
+        .to_xdr(env, &fx.vault)]
+    );
+    assert_eq!(fx.vault().owner(), new_owner);
+    assert_eq!(fx.vault().pending_owner(), None);
+
+    // Withdrawal now asks for the new owner, and the old one is refused.
+    fx.vault().withdraw(&fx.usdc, &ONE, &new_owner);
+    assert_eq!(env.auths()[0].0, new_owner);
+    assert_eq!(fx.token(&fx.usdc).balance(&new_owner), ONE);
+    env.mock_auths(&[MockAuth {
+        address: &fx.owner,
+        invoke: &MockAuthInvoke {
+            contract: &fx.vault,
+            fn_name: "withdraw",
+            args: vec![
+                env,
+                fx.usdc.into_val(env),
+                ONE.into_val(env),
+                fx.owner.into_val(env),
+            ],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(fx.vault().try_withdraw(&fx.usdc, &ONE, &fx.owner).is_err());
+    env.set_auths(&[]);
+}
+
+#[test]
+fn a_new_owner_proposal_replaces_the_pending_one() {
+    let fx = setup();
+    let first = Address::generate(&fx.env);
+    let second = Address::generate(&fx.env);
+    fx.mocked(|| fx.vault().propose_owner(&first));
+    fx.mocked(|| fx.vault().propose_owner(&second));
+    assert_eq!(fx.vault().pending_owner(), Some(second.clone()));
+    fx.env.mock_all_auths();
+    fx.vault().accept_owner();
+    assert_eq!(fx.env.auths()[0].0, second);
+    fx.env.set_auths(&[]);
+    assert_eq!(fx.vault().owner(), second);
+}
+
+#[test]
+fn cancel_owner_clears_the_proposal() {
+    let fx = setup();
+    let new_owner = Address::generate(&fx.env);
+    fx.mocked(|| fx.vault().propose_owner(&new_owner));
+
+    assert!(fx.vault().try_cancel_owner().is_err());
+    fx.env.mock_all_auths();
+    fx.vault().cancel_owner();
+    assert_eq!(fx.env.auths()[0].0, fx.owner);
+    fx.env.set_auths(&[]);
+    assert_eq!(fx.vault().pending_owner(), None);
+    assert_eq!(
+        fx.mocked(|| fx.vault().try_accept_owner()),
+        Err(Ok(VaultError::NoPendingOwner.into()))
+    );
+    assert_eq!(fx.vault().owner(), fx.owner);
+}
+
+#[test]
+fn accept_or_cancel_with_nothing_pending_fails() {
+    let fx = setup();
+    assert_eq!(
+        fx.mocked(|| fx.vault().try_accept_owner()),
+        Err(Ok(VaultError::NoPendingOwner.into()))
+    );
+    assert_eq!(
+        fx.mocked(|| fx.vault().try_cancel_owner()),
+        Err(Ok(VaultError::NoPendingOwner.into()))
+    );
 }

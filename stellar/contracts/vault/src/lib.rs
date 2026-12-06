@@ -6,8 +6,10 @@
 //! powers:
 //!
 //! * The **owner** (the follower's wallet, any `Address`, including a passkey
-//!   smart wallet) deposits, withdraws, changes limits, pauses and resumes.
-//!   These are ordinary contract functions gated by `owner.require_auth()`.
+//!   smart wallet) deposits, withdraws, changes limits, pauses and resumes,
+//!   and can hand the vault to a new owner in two steps (`propose_owner`, then
+//!   `accept_owner` signed by the new owner). These are ordinary contract
+//!   functions gated by `owner.require_auth()`.
 //! * The **enclave key** (registered in the Enclave Registry) can authorize
 //!   exactly one thing: a single swap through an allowlisted pool that fits the
 //!   owner's policy. That check is `__check_auth`, so the enclave key never
@@ -28,10 +30,24 @@
 //! 5. The authorization contexts are exactly `pool.swap(vault, ..)` followed by
 //!    `token_in.transfer(vault, pool, amount_in)`, through an allowlisted pool,
 //!    between two allowlisted assets.
-//! 6. The trade fits the size caps (share of balance, USD per trade) and the
-//!    rolling 24-hour limits (trade count, USD volume).
-//! 7. `min_amount_out` is no worse than the Reflector oracle price allows, less
+//! 6. `min_amount_out` is no worse than the Reflector oracle price allows, less
 //!    the owner's slippage limit. The pool enforces `min_amount_out` on-chain.
+//! 7. For an **entry** only: the trade fits the size caps (share of balance,
+//!    USD per trade) and the rolling 24-hour limits (trade count, USD volume),
+//!    and is recorded in that window.
+//!
+//! A swap whose output is the policy's `funding_asset` is an **exit**. An exit
+//! passes checks 1 to 6 like any trade but skips check 7 and is not recorded
+//! in the rolling window, so a follower can always leave a position in full,
+//! whatever their caps and however much of the daily budget is used. A leaked
+//! enclave key gains little from this: an exit still fills at or above the
+//! oracle floor and needs its own fresh signal from the followed leader, and
+//! to exit again it must first enter, which stays capped. Every other swap,
+//! including one between two non-funding assets, is an entry.
+//!
+//! The policy's asset `decimals` are checked against each token contract and
+//! asset symbols must be distinct, so the owner cannot accidentally price an
+//! asset with the wrong scale or another asset's oracle feed.
 //!
 //! Spot only: the only thing the enclave can authorize is a swap between two
 //! allowlisted tokens. There is no lending, leverage or derivative path.
@@ -74,6 +90,7 @@ enum DataKey {
     Paused,
     Recent,
     Used(BytesN<32>),
+    PendingOwner,
 }
 
 /// Errors returned by the vault.
@@ -123,6 +140,8 @@ pub enum VaultError {
     DailyVolumeLimit = 20,
     /// An intermediate value overflowed.
     MathOverflow = 21,
+    /// No owner handover is pending.
+    NoPendingOwner = 22,
 }
 
 /// Published when tokens are deposited through `deposit`.
@@ -161,6 +180,20 @@ pub struct PauseChanged {
     pub paused: bool,
 }
 
+/// Published when the owner proposes a new owner.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerProposed {
+    pub owner: Address,
+}
+
+/// Published when the proposed owner accepts and becomes the owner.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerChanged {
+    pub owner: Address,
+}
+
 /// Published when the vault authorizes an enclave swap. It ties the trade to
 /// the signal commitment, which is what the leader's public record is built from.
 #[contractevent]
@@ -184,8 +217,9 @@ pub struct Vault;
 #[contractimpl]
 impl Vault {
     /// Create a vault for `owner`, bound to the registries and oracle in
-    /// `config` for life, with the trading limits in `policy`.
-    /// Panics with `InvalidPolicy` if the policy is out of bounds.
+    /// `config` for life, with the trading limits in `policy`. No auth (the
+    /// factory requires the owner's). Panics with `InvalidPolicy` if the
+    /// policy is out of bounds (see `set_policy`).
     pub fn __constructor(env: Env, owner: Address, config: VaultConfig, policy: Policy) {
         validate_policy(&env, &policy);
         let storage = env.storage().instance();
@@ -197,22 +231,22 @@ impl Vault {
         extend_instance(&env);
     }
 
-    /// The vault owner.
+    /// The vault owner. No auth.
     pub fn owner(env: Env) -> Address {
         read_owner(&env)
     }
 
-    /// The registries and oracle this vault is bound to.
+    /// The registries and oracle this vault is bound to. No auth.
     pub fn config(env: Env) -> VaultConfig {
         read_config(&env)
     }
 
-    /// The current trading policy.
+    /// The current trading policy. No auth.
     pub fn policy(env: Env) -> Policy {
         read_policy(&env)
     }
 
-    /// Whether the owner has paused enclave trading.
+    /// Whether the owner has paused enclave trading. No auth.
     pub fn paused(env: Env) -> bool {
         env.storage()
             .instance()
@@ -220,20 +254,23 @@ impl Vault {
             .unwrap_or(false)
     }
 
-    /// Trades inside the current rolling 24-hour window.
+    /// Entries inside the current rolling 24-hour window (exits are not
+    /// recorded). No auth.
     pub fn recent_trades(env: Env) -> Vec<TradeMark> {
         let now = env.ledger().timestamp();
         prune(&env, read_recent(&env), now)
     }
 
-    /// Whether this vault already traded on `signal` (within the marker's life).
+    /// Whether this vault already traded on `signal` (within the marker's
+    /// life). No auth.
     pub fn is_signal_used(env: Env, signal: BytesN<32>) -> bool {
         env.storage().temporary().has(&DataKey::Used(signal))
     }
 
     /// Move `amount` of `token` from `from` into the vault. Needs `from`'s
     /// authorization. Plain token transfers to the vault address work too; this
-    /// function also extends the vault's TTL and publishes an event.
+    /// function also extends the vault's TTL and publishes an event. Panics
+    /// with `InvalidAmount` unless `amount > 0`.
     pub fn deposit(env: Env, from: Address, token: Address, amount: i128) {
         from.require_auth();
         if amount <= 0 {
@@ -249,8 +286,9 @@ impl Vault {
         .publish(&env);
     }
 
-    /// Send `amount` of `token` from the vault to `to`. Owner only. Works at any
-    /// time, including while paused or after the delegation expired.
+    /// Send `amount` of `token` from the vault to `to`. Owner auth. Works at
+    /// any time, including while paused or after the delegation expired.
+    /// Panics with `InvalidAmount` unless `amount > 0`.
     pub fn withdraw(env: Env, token: Address, amount: i128, to: Address) {
         read_owner(&env).require_auth();
         if amount <= 0 {
@@ -261,8 +299,14 @@ impl Vault {
         Withdrawn { token, to, amount }.publish(&env);
     }
 
-    /// Replace the trading policy. Owner only. Panics with `InvalidPolicy` if
-    /// the new policy is out of bounds.
+    /// Replace the trading policy. Owner auth. Panics with `InvalidPolicy` if
+    /// the new policy is out of bounds: between 2 and 8 assets with distinct
+    /// tokens and distinct symbols, each asset's `decimals` equal to what its
+    /// token contract reports (a contract that does not answer `decimals` is
+    /// refused), `funding_asset` the token of one of the assets, 1 to 8
+    /// distinct venues of 2 to 4 distinct tokens, `max_slippage_bps` in
+    /// `1..=MAX_SLIPPAGE_BPS`, the other limits within their bounds, and
+    /// `expires_at` in the future. Publishes `PolicyUpdated`.
     pub fn set_policy(env: Env, policy: Policy) {
         read_owner(&env).require_auth();
         validate_policy(&env, &policy);
@@ -275,12 +319,13 @@ impl Vault {
         .publish(&env);
     }
 
-    /// Stop all enclave trading until `unpause`. Owner only.
+    /// Stop all enclave trading until `unpause`. Owner auth. Publishes
+    /// `PauseChanged`.
     pub fn pause(env: Env) {
         set_paused(&env, true);
     }
 
-    /// Resume enclave trading. Owner only.
+    /// Resume enclave trading. Owner auth. Publishes `PauseChanged`.
     pub fn unpause(env: Env) {
         set_paused(&env, false);
     }
@@ -289,6 +334,50 @@ impl Vault {
     /// keep-alive job does); it changes nothing else.
     pub fn extend_ttl(env: Env) {
         extend_instance(&env);
+    }
+
+    /// Propose `new_owner` as the vault's owner. Owner auth. Overwrites a
+    /// pending proposal. Nothing changes until `new_owner` calls
+    /// `accept_owner`; until then the current owner keeps every right,
+    /// including withdrawal. Publishes `OwnerProposed`.
+    pub fn propose_owner(env: Env, new_owner: Address) {
+        read_owner(&env).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingOwner, &new_owner);
+        extend_instance(&env);
+        OwnerProposed { owner: new_owner }.publish(&env);
+    }
+
+    /// Become the vault's owner. Auth of the PROPOSED owner. Panics with
+    /// `NoPendingOwner` if no handover is proposed. Publishes `OwnerChanged`.
+    pub fn accept_owner(env: Env) {
+        let new_owner = match Self::pending_owner(env.clone()) {
+            Some(owner) => owner,
+            None => panic_with_error!(&env, VaultError::NoPendingOwner),
+        };
+        new_owner.require_auth();
+        let storage = env.storage().instance();
+        storage.set(&DataKey::Owner, &new_owner);
+        storage.remove(&DataKey::PendingOwner);
+        extend_instance(&env);
+        OwnerChanged { owner: new_owner }.publish(&env);
+    }
+
+    /// Drop the pending owner handover. Owner auth. Panics with
+    /// `NoPendingOwner` if there is none. Publishes no event.
+    pub fn cancel_owner(env: Env) {
+        read_owner(&env).require_auth();
+        if Self::pending_owner(env.clone()).is_none() {
+            panic_with_error!(&env, VaultError::NoPendingOwner);
+        }
+        env.storage().instance().remove(&DataKey::PendingOwner);
+        extend_instance(&env);
+    }
+
+    /// The proposed new owner, if a handover is pending. No auth.
+    pub fn pending_owner(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingOwner)
     }
 }
 
@@ -388,13 +477,18 @@ fn authorize_swap(
     }
     let asset_in = find_asset(&policy.assets, &token_in).ok_or(VaultError::AssetNotAllowed)?;
     let asset_out = find_asset(&policy.assets, &token_out).ok_or(VaultError::AssetNotAllowed)?;
+    // A swap back into the funding asset is an exit: it skips the size caps
+    // and the rolling window, and nothing else.
+    let is_exit = token_out == policy.funding_asset;
 
-    // Size against the vault's own balance of the input asset.
-    let balance = token::Client::new(env, &token_in).balance(&env.current_contract_address());
-    let balance = if balance > 0 { balance as u128 } else { 0 };
-    let max_by_share = mul_div(env, balance, policy.max_trade_bps as u128, BPS as u128)?;
-    if swap.amount_in > max_by_share {
-        return Err(VaultError::TradeTooLarge);
+    // Entries: size against the vault's own balance of the input asset.
+    if !is_exit {
+        let balance = token::Client::new(env, &token_in).balance(&env.current_contract_address());
+        let balance = if balance > 0 { balance as u128 } else { 0 };
+        let max_by_share = mul_div(env, balance, policy.max_trade_bps as u128, BPS as u128)?;
+        if swap.amount_in > max_by_share {
+            return Err(VaultError::TradeTooLarge);
+        }
     }
 
     // Value the trade and bound min_amount_out with the oracle.
@@ -409,7 +503,7 @@ fn authorize_swap(
         asset_in.decimals,
         oracle_decimals,
     )?;
-    if usd_value > policy.max_trade_usd as u128 {
+    if !is_exit && usd_value > policy.max_trade_usd as u128 {
         return Err(VaultError::TradeTooLarge);
     }
     let fair_out = fair_output(
@@ -430,26 +524,28 @@ fn authorize_swap(
         return Err(VaultError::MinOutBelowOracleBound);
     }
 
-    // Rolling 24-hour limits.
-    let mut recent = prune(env, read_recent(env), now);
-    if recent.len() >= policy.max_daily_trades {
-        return Err(VaultError::DailyTradeLimit);
-    }
+    // Entries: rolling 24-hour limits, and record the trade in the window.
     let usd_value = i128::try_from(usd_value).map_err(|_| VaultError::MathOverflow)?;
-    let mut volume = usd_value;
-    for mark in recent.iter() {
-        volume = volume
-            .checked_add(mark.usd)
-            .ok_or(VaultError::MathOverflow)?;
+    if !is_exit {
+        let mut recent = prune(env, read_recent(env), now);
+        if recent.len() >= policy.max_daily_trades {
+            return Err(VaultError::DailyTradeLimit);
+        }
+        let mut volume = usd_value;
+        for mark in recent.iter() {
+            volume = volume
+                .checked_add(mark.usd)
+                .ok_or(VaultError::MathOverflow)?;
+        }
+        if volume > policy.max_daily_usd {
+            return Err(VaultError::DailyVolumeLimit);
+        }
+        recent.push_back(TradeMark {
+            timestamp: now,
+            usd: usd_value,
+        });
+        instance.set(&DataKey::Recent, &recent);
     }
-    if volume > policy.max_daily_usd {
-        return Err(VaultError::DailyVolumeLimit);
-    }
-    recent.push_back(TradeMark {
-        timestamp: now,
-        usd: usd_value,
-    });
-    instance.set(&DataKey::Recent, &recent);
 
     // One trade per signal, and keep the vault alive.
     env.storage().temporary().set(&used_key, &true);
@@ -636,9 +732,22 @@ fn policy_is_valid(env: &Env, p: &Policy) -> bool {
         if a.decimals > MAX_TOKEN_DECIMALS {
             return false;
         }
-        if p.assets.iter().skip(i + 1).any(|b| b.token == a.token) {
+        if p.assets
+            .iter()
+            .skip(i + 1)
+            .any(|b| b.token == a.token || b.symbol == a.symbol)
+        {
             return false;
         }
+        // The scale used for USD caps and the oracle floor must be the token's
+        // own. A contract that does not answer `decimals` is not a token.
+        match token::Client::new(env, &a.token).try_decimals() {
+            Ok(Ok(d)) if d == a.decimals => {}
+            _ => return false,
+        }
+    }
+    if !p.assets.iter().any(|a| a.token == p.funding_asset) {
+        return false;
     }
 
     let n_venues = p.venues.len();

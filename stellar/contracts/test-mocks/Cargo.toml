@@ -14,5 +14,5 @@ crate-type = ["rlib"]
 doctest = false
 
 [dependencies]
-soroban-sdk = { workspace = true }
+soroban-sdk = { workspace = true, features = ["testutils"] }
 sigmax-types = { workspace = true }

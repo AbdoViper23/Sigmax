@@ -1,16 +1,21 @@
 //! Factory tests. These deploy the real vault Wasm (build it first with
 //! `stellar contract build`), so the full-flow test at the bottom also runs
-//! `__check_auth` as Wasm under the default mainnet resource limits.
+//! `__check_auth` as Wasm under the default mainnet resource limits. The
+//! upgrade test loads the built Enclave Registry Wasm.
 
 extern crate std;
 
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
-use sigmax_enclave_registry::{EnclaveRegistry, EnclaveRegistryClient};
+use sigmax_enclave_registry::EnclaveRegistry;
 use sigmax_signal_registry::{SignalRegistry, SignalRegistryClient};
-use sigmax_test_mocks::{MockOracle, MockOracleClient, MockPool, MockPoolClient};
-use sigmax_types::{swap_message, AssetConfig, OracleAsset, SwapProof, Venue};
+use sigmax_test_mocks::{
+    register_enclave_keys, MockNoDecimals, MockOracle, MockOracleClient, MockPool, MockPoolClient,
+};
+use sigmax_types::{
+    governance::ProposalCancelled, swap_message, AssetConfig, OracleAsset, SwapProof, Venue,
+};
 use soroban_sdk::{
     events::Event,
     testutils::{Address as _, Events, Ledger},
@@ -21,7 +26,10 @@ use soroban_sdk::{
 };
 
 const VAULT_WASM: &[u8] = include_bytes!("../../target/wasm32v1-none/release/sigmax_vault.wasm");
+const OTHER_WASM: &[u8] =
+    include_bytes!("../../target/wasm32v1-none/release/sigmax_enclave_registry.wasm");
 const T0: u64 = 1_800_000_000;
+const TIMELOCK: u64 = 60;
 const ONE: i128 = 10_000_000;
 
 struct Fx {
@@ -38,8 +46,9 @@ struct Fx {
 
 fn setup() -> Fx {
     let env = Env::default();
+    // Start one timelock early: registering the enclave keys brings us to T0.
     env.ledger().with_mut(|l| {
-        l.timestamp = T0;
+        l.timestamp = T0 - TIMELOCK;
         l.sequence_number = 1_000;
         l.min_persistent_entry_ttl = 1_000_000;
         l.min_temp_entry_ttl = 1_000;
@@ -70,15 +79,18 @@ fn setup() -> Fx {
     );
 
     let admin = Address::generate(&env);
-    let signals = env.register(SignalRegistry, (admin.clone(),));
-    let registry = env.register(EnclaveRegistry, (admin.clone(),));
+    let signals = env.register(SignalRegistry, (admin.clone(), TIMELOCK));
+    let registry = env.register(EnclaveRegistry, (admin.clone(), TIMELOCK));
     let key = SigningKey::from_bytes(&[42u8; 32]);
     let mut enc = [5u8; 65];
     enc[0] = 0x04;
-    EnclaveRegistryClient::new(&env, &registry).set_keys(
+    register_enclave_keys(
+        &env,
+        &registry,
         &BytesN::from_array(&env, &key.verifying_key().to_bytes()),
         &BytesN::from_array(&env, &enc),
     );
+    assert_eq!(env.ledger().timestamp(), T0);
 
     let config = VaultConfig {
         enclave_registry: registry,
@@ -86,7 +98,10 @@ fn setup() -> Fx {
         oracle,
     };
     let wasm_hash = env.deployer().upload_contract_wasm(VAULT_WASM);
-    let factory = env.register(VaultFactory, (admin.clone(), wasm_hash, config.clone()));
+    let factory = env.register(
+        VaultFactory,
+        (admin.clone(), TIMELOCK, wasm_hash, config.clone()),
+    );
     env.set_auths(&[]);
 
     Fx {
@@ -131,6 +146,7 @@ impl Fx {
                     tokens: vec![env, self.usdc.clone(), self.xlm.clone()],
                 },
             ],
+            funding_asset: self.usdc.clone(),
             max_trade_bps: 5_000,
             max_trade_usd: 1_000 * ONE,
             max_daily_usd: 3_000 * ONE,
@@ -199,12 +215,53 @@ fn create_vault_needs_the_owner() {
 fn create_vault_rejects_an_invalid_policy() {
     let fx = setup();
     let owner = Address::generate(&fx.env);
-    let mut policy = fx.policy();
-    policy.max_slippage_bps = 5_000;
+    let mut cases: std::vec::Vec<(&str, Policy)> = std::vec::Vec::new();
+    let mut p = fx.policy();
+    p.max_slippage_bps = 501;
+    cases.push(("slippage 501", p));
+    let mut p = fx.policy();
+    p.funding_asset = Address::generate(&fx.env);
+    cases.push(("funding asset not in assets", p));
+    let mut p = fx.policy();
+    let mut a = p.assets.get_unchecked(1);
+    a.decimals = 8;
+    p.assets.set(1, a);
+    cases.push(("decimals differ from the token", p));
+    let mut p = fx.policy();
+    p.assets.push_back(AssetConfig {
+        token: fx.env.register(MockNoDecimals, ()),
+        symbol: Symbol::new(&fx.env, "SLNT"),
+        decimals: 7,
+    });
+    cases.push(("token that does not answer decimals", p));
+
     fx.env.mock_all_auths();
-    assert!(fx.factory().try_create_vault(&owner, &policy).is_err());
-    fx.env.set_auths(&[]);
+    for (name, policy) in &cases {
+        assert!(
+            fx.factory().try_create_vault(&owner, policy).is_err(),
+            "case: {name}"
+        );
+    }
     assert_eq!(fx.factory().vault_count(), 0);
+
+    // On a deployed Wasm vault, `set_policy` reports the refusal itself:
+    // VaultError::InvalidPolicy (1), so the on-chain `decimals` probe of a
+    // contract that does not answer is a clean rejection, not a trap.
+    let vault = fx.factory().create_vault(&owner, &fx.policy());
+    for (name, policy) in &cases {
+        let result = fx.env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &vault,
+            &Symbol::new(&fx.env, "set_policy"),
+            vec![&fx.env, policy.into_val(&fx.env)],
+        );
+        assert_eq!(
+            result,
+            Err(Ok(soroban_sdk::Error::from_contract_error(1))),
+            "case: {name}"
+        );
+    }
+    fx.env.set_auths(&[]);
+    assert_eq!(fx.call::<Policy>(&vault, "policy"), fx.policy());
 }
 
 #[test]
@@ -233,39 +290,140 @@ fn vaults_are_distinct_and_paginated() {
 }
 
 #[test]
-fn set_defaults_is_admin_only_and_only_affects_new_vaults() {
+fn defaults_change_only_after_the_timelock_and_only_for_new_vaults() {
     let fx = setup();
-    let old_vault = fx.create(&Address::generate(&fx.env));
+    let env = &fx.env;
+    let old_vault = fx.create(&Address::generate(env));
     let mut new_config = fx.config.clone();
-    new_config.oracle = Address::generate(&fx.env);
+    new_config.oracle = Address::generate(env);
     let wasm = fx.factory().vault_wasm();
+    let effective_at = T0 + TIMELOCK;
 
-    assert!(fx.factory().try_set_defaults(&wasm, &new_config).is_err());
+    env.mock_all_auths();
+    fx.factory().propose_defaults(&wasm, &new_config);
+    assert_eq!(env.auths()[0].0, fx.admin);
+    assert_eq!(
+        env.events().all().filter_by_contract(&fx.factory),
+        [DefaultsProposed {
+            vault_wasm: wasm.clone(),
+            config: new_config.clone(),
+            effective_at,
+        }
+        .to_xdr(env, &fx.factory)]
+    );
+    assert_eq!(
+        fx.factory().pending_defaults(),
+        Some(PendingDefaults {
+            vault_wasm: wasm.clone(),
+            config: new_config.clone(),
+            effective_at,
+        })
+    );
+    assert_eq!(fx.factory().config(), fx.config);
 
-    fx.env.mock_all_auths();
-    fx.factory().set_defaults(&wasm, &new_config);
-    assert_eq!(fx.env.auths()[0].0, fx.admin);
-    fx.env.set_auths(&[]);
+    env.ledger().with_mut(|l| l.timestamp = effective_at - 1);
+    assert_eq!(
+        fx.factory().try_apply_defaults(),
+        Err(Ok(FactoryError::TimelockNotElapsed.into()))
+    );
+    env.set_auths(&[]);
+    // A vault created while the proposal waits still gets the old defaults.
+    let waiting_vault = fx.create(&Address::generate(env));
 
-    let new_vault = fx.create(&Address::generate(&fx.env));
+    env.ledger().with_mut(|l| l.timestamp = effective_at);
+    env.mock_all_auths();
+    fx.factory().apply_defaults();
+    assert_eq!(env.auths()[0].0, fx.admin);
+    assert_eq!(
+        env.events().all().filter_by_contract(&fx.factory),
+        [DefaultsChanged {
+            vault_wasm: wasm.clone(),
+            config: new_config.clone(),
+        }
+        .to_xdr(env, &fx.factory)]
+    );
+    assert_eq!(fx.factory().pending_defaults(), None);
+    assert_eq!(fx.factory().config(), new_config);
+    assert_eq!(
+        fx.factory().try_apply_defaults(),
+        Err(Ok(FactoryError::NothingPending.into()))
+    );
+    env.set_auths(&[]);
+
+    let new_vault = fx.create(&Address::generate(env));
     assert_eq!(fx.call::<VaultConfig>(&old_vault, "config"), fx.config);
+    assert_eq!(fx.call::<VaultConfig>(&waiting_vault, "config"), fx.config);
     assert_eq!(fx.call::<VaultConfig>(&new_vault, "config"), new_config);
 }
 
 #[test]
-fn admin_handover_and_upgrade_are_admin_only() {
+fn only_the_admin_can_propose_apply_or_cancel_defaults() {
     let fx = setup();
-    let new_admin = Address::generate(&fx.env);
-    assert!(fx.factory().try_set_admin(&new_admin).is_err());
+    let env = &fx.env;
+    let wasm = fx.factory().vault_wasm();
+    let mut new_config = fx.config.clone();
+    new_config.oracle = Address::generate(env);
+
     assert!(fx
         .factory()
-        .try_upgrade(&BytesN::from_array(&fx.env, &[3; 32]))
+        .try_propose_defaults(&wasm, &new_config)
         .is_err());
-    fx.env.mock_all_auths();
-    fx.factory().set_admin(&new_admin);
-    fx.env.set_auths(&[]);
-    assert_eq!(fx.factory().admin(), new_admin);
+    assert_eq!(fx.factory().pending_defaults(), None);
+
+    env.mock_all_auths();
+    fx.factory().propose_defaults(&wasm, &new_config);
+    env.set_auths(&[]);
+    env.ledger().with_mut(|l| l.timestamp = T0 + TIMELOCK);
+    assert!(fx.factory().try_apply_defaults().is_err());
+    assert!(fx.factory().try_cancel_defaults().is_err());
+    assert_eq!(fx.factory().config(), fx.config);
+    assert!(fx.factory().pending_defaults().is_some());
 }
+
+#[test]
+fn cancel_defaults_clears_the_proposal() {
+    let fx = setup();
+    let env = &fx.env;
+    let wasm = fx.factory().vault_wasm();
+    let mut new_config = fx.config.clone();
+    new_config.oracle = Address::generate(env);
+
+    env.mock_all_auths();
+    assert_eq!(
+        fx.factory().try_cancel_defaults(),
+        Err(Ok(FactoryError::NothingPending.into()))
+    );
+    fx.factory().propose_defaults(&wasm, &new_config);
+    fx.factory().cancel_defaults();
+    assert_eq!(env.auths()[0].0, fx.admin);
+    assert_eq!(
+        env.events().all().filter_by_contract(&fx.factory),
+        [ProposalCancelled {
+            kind: Symbol::new(env, "defaults"),
+        }
+        .to_xdr(env, &fx.factory)]
+    );
+    assert_eq!(fx.factory().pending_defaults(), None);
+    env.ledger().with_mut(|l| l.timestamp = T0 + TIMELOCK);
+    assert_eq!(
+        fx.factory().try_apply_defaults(),
+        Err(Ok(FactoryError::NothingPending.into()))
+    );
+    assert_eq!(fx.factory().config(), fx.config);
+}
+
+fn setup_gov() -> (Env, Address, Address) {
+    let fx = setup();
+    (fx.env, fx.factory, fx.admin)
+}
+
+sigmax_test_mocks::governance_tests!(
+    client = VaultFactoryClient,
+    error = FactoryError,
+    setup = setup_gov,
+    upgrade_wasm = OTHER_WASM,
+    probe = "signing_key",
+);
 
 /// End to end on the real vault Wasm: the leader commits, the enclave key signs
 /// the Soroban payload for `pool.swap(vault, ..)`, the host runs the vault's
@@ -277,10 +435,19 @@ fn wasm_vault_executes_an_enclave_swap_within_mainnet_limits() {
     let env = &fx.env;
     let owner = Address::generate(env);
     let vault = fx.create(&owner);
+    let created = env.cost_estimate().resources();
+    std::println!(
+        "wasm create_vault (incl. on-chain decimals checks): {} instructions, {} mem bytes",
+        created.instructions,
+        created.mem_bytes,
+    );
     env.mock_all_auths();
     StellarAssetClient::new(env, &fx.usdc).mint(&vault, &(2_000 * ONE));
-    let signal = BytesN::from_array(env, &[9; 32]);
-    SignalRegistryClient::new(env, &fx.config.signal_registry).commit(&fx.leader, &signal);
+    let signal = SignalRegistryClient::new(env, &fx.config.signal_registry).commit(
+        &fx.leader,
+        &BytesN::from_array(env, &[9; 32]),
+        &BytesN::from_array(env, &[8; 32]),
+    );
     env.set_auths(&[]);
 
     let pool = MockPoolClient::new(env, &fx.pool);
