@@ -1,16 +1,26 @@
 //! The sealed signal format (version 1) and its commitment.
 //!
-//! The leader's browser serializes the signal as JSON, commits
-//! `sha256(plaintext bytes)` to the Signal Registry and seals the same bytes
-//! to the enclave. The salt inside the JSON makes the commitment hiding.
+//! The leader's browser serializes the signal as JSON and seals the bytes to
+//! the enclave. It commits `inner = sha256(plaintext bytes)` to the Signal
+//! Registry, which stores the record under the leader-bound commitment
+//! `sha256(COMMIT_DOMAIN ‖ XDR(ScVal::Address(leader)) ‖ inner)` (see
+//! [`commitment`]). The salt inside the JSON makes the commitment hiding;
+//! binding the leader means no other account can register it first.
 //!
 //! Only the enclave ever sees a parsed `Signal`. Its `Debug` output redacts the
-//! private fields, and nothing in this crate logs or returns them.
+//! private fields, nothing in this crate logs or returns them, and every copy
+//! wipes its contents from memory when it is dropped.
 
 use std::fmt;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use stellar_xdr::{AccountId, Limits, PublicKey, ScAddress, ScVal, Uint256, WriteXdr};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// Domain tag of a leader-bound signal commitment (must equal
+/// `sigmax_types::COMMIT_DOMAIN`).
+pub const COMMIT_DOMAIN: &[u8; 16] = b"SIGMAX/commit/v1";
 
 /// Whether a signal opens or closes a position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -23,12 +33,18 @@ pub enum SignalKind {
 }
 
 /// A decrypted leader signal.
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+///
+/// Every field except `kind` is overwritten with zeros when the value is
+/// dropped, so a signal that expired or failed validation leaves nothing behind
+/// in freed memory. `kind` is a two-state tag with no zero value to fall back
+/// to, and the direction it encodes is published by the swap itself.
+#[derive(Clone, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 pub struct Signal {
     /// Format version, always 1.
     pub v: u8,
     /// Entry or close.
+    #[zeroize(skip)]
     pub kind: SignalKind,
     /// The leader's account (G... strkey); must match the on-chain commitment.
     pub leader: String,
@@ -91,9 +107,56 @@ pub enum SignalError {
     Price,
 }
 
-/// `sha256(plaintext)`: the value the leader commits on-chain.
-pub fn commitment(plaintext: &[u8]) -> [u8; 32] {
+/// `sha256(plaintext)`: the inner hash the leader passes to
+/// `SignalRegistry::commit`.
+pub fn inner_hash(plaintext: &[u8]) -> [u8; 32] {
     Sha256::digest(plaintext).into()
+}
+
+/// XDR of `ScVal::Address` for the ed25519 account `key`: what `Address::to_xdr`
+/// produces on-chain for a `G...` leader (44 bytes). `None` only if the XDR
+/// encoder fails, which it does not for this fixed-size value.
+pub fn leader_xdr(key: &[u8; 32]) -> Option<Vec<u8>> {
+    ScVal::Address(ScAddress::Account(AccountId(
+        PublicKey::PublicKeyTypeEd25519(Uint256(*key)),
+    )))
+    .to_xdr(Limits::none())
+    .ok()
+}
+
+/// The leader-bound commitment the Signal Registry stores a signal under:
+/// `sha256(COMMIT_DOMAIN ‖ XDR(ScVal::Address(leader)) ‖ inner)`, byte for byte
+/// `sigmax_types::signal_commitment`. `None` as for [`leader_xdr`].
+pub fn commitment(leader_key: &[u8; 32], inner: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut h = Sha256::new();
+    h.update(COMMIT_DOMAIN);
+    h.update(leader_xdr(leader_key)?);
+    h.update(inner);
+    Some(h.finalize().into())
+}
+
+/// The ed25519 key of a `G...` strkey, or `None` when it is not one.
+pub fn account_key(strkey: &str) -> Option<[u8; 32]> {
+    stellar_strkey::ed25519::PublicKey::from_string(strkey)
+        .ok()
+        .map(|k| k.0)
+}
+
+/// Just the `leader` field of a decrypted payload, read without validating the
+/// rest, so the commitment can be checked before any parse detail is reported.
+/// The leader is public (it is in the on-chain record); nothing private is
+/// copied out.
+#[derive(Deserialize)]
+struct LeaderOnly {
+    leader: String,
+}
+
+/// The commitment `plaintext` would be registered under by the leader it names,
+/// or `None` when it names no valid `G...` leader (it then matches nothing).
+pub fn commitment_of_plaintext(plaintext: &[u8]) -> Option<[u8; 32]> {
+    let named: LeaderOnly = serde_json::from_slice(plaintext).ok()?;
+    let key = account_key(&named.leader)?;
+    commitment(&key, &inner_hash(plaintext))
 }
 
 fn is_hex32(s: &str) -> bool {
@@ -208,16 +271,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn commitment_is_sha256_of_the_exact_bytes() {
+    fn a_signal_wipes_its_contents() {
+        fn wipes_on_drop<T: ZeroizeOnDrop>() {}
+        wipes_on_drop::<Signal>();
+
+        // The same wipe `Drop` runs, observed on a value that is still alive.
+        let mut signal = Signal::parse(entry_json(2_500).as_bytes()).unwrap();
+        signal.zeroize();
+        assert!(signal.leader.is_empty() && signal.base.is_empty() && signal.quote.is_empty());
+        assert!(signal.salt.is_empty());
+        assert_eq!((signal.v, signal.size_bps, signal.ts), (0, 0, 0));
+        assert!(signal.take_profit.is_none() && signal.stop_loss.is_none());
+    }
+
+    pub const OTHER_LEADER: &str = "GBXGQJWVLWOYHFLVTKWV5FGHA3LNYY2JQKM7OAJAUEQFU6LPCSEFVXON";
+
+    /// The commitment `LEADER` registers `plaintext` under.
+    pub fn commitment_for(plaintext: &[u8]) -> [u8; 32] {
+        commitment(&account_key(LEADER).unwrap(), &inner_hash(plaintext)).unwrap()
+    }
+
+    #[test]
+    fn commitment_matches_the_shared_known_answer_vectors() {
+        // The vectors every implementation (contract, client, enclave) asserts.
+        let inner = [0x11u8; 32];
+        let vectors = [
+            (
+                LEADER,
+                "00000012000000000000000093140cd5e10b3690612f2b14ad60f79724f5585980ae93a743865f3331c10094",
+                "ad7e3ef453f5e1eae80b44a506f0f85e551d5d0f86b2583ff351e9f9c60feae3",
+            ),
+            (
+                OTHER_LEADER,
+                "0000001200000000000000006e6826d55d9d8395759aad5e94c706d6dc63498299f70120a1205a796f14885a",
+                "bd13f4bf2cf50b74d03bb7f0242b1343629d199a2a84a12f0fe8b5e7f5010c2d",
+            ),
+        ];
+        for (leader, xdr, expected) in vectors {
+            let key = account_key(leader).unwrap();
+            let encoded = leader_xdr(&key).unwrap();
+            assert_eq!(encoded.len(), 44);
+            assert_eq!(hex::encode(encoded), xdr);
+            assert_eq!(hex::encode(commitment(&key, &inner).unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn the_commitment_binds_the_leader_and_the_exact_bytes() {
         let bytes = entry_json(100);
+        let inner = inner_hash(bytes.as_bytes());
+        assert_eq!(inner, <[u8; 32]>::from(Sha256::digest(bytes.as_bytes())));
+
+        let mine = commitment_for(bytes.as_bytes());
+        let theirs = commitment(&account_key(OTHER_LEADER).unwrap(), &inner).unwrap();
+        assert_ne!(mine, theirs);
+        assert_ne!(mine, commitment_for(entry_json(101).as_bytes()));
+
+        // Derived from the leader the plaintext itself names.
+        assert_eq!(commitment_of_plaintext(bytes.as_bytes()), Some(mine));
+        let other = bytes.replace(LEADER, OTHER_LEADER);
         assert_eq!(
-            commitment(bytes.as_bytes()),
-            <[u8; 32]>::from(Sha256::digest(bytes.as_bytes()))
+            commitment_of_plaintext(other.as_bytes()),
+            commitment(
+                &account_key(OTHER_LEADER).unwrap(),
+                &inner_hash(other.as_bytes())
+            )
         );
-        assert_ne!(
-            commitment(bytes.as_bytes()),
-            commitment(entry_json(101).as_bytes())
+        // No leader to bind it to: it matches nothing.
+        assert_eq!(commitment_of_plaintext(b"not json"), None);
+        assert_eq!(
+            commitment_of_plaintext(bytes.replace(LEADER, "GBAD").as_bytes()),
+            None
         );
+        assert_eq!(commitment_of_plaintext(br#"{"v":1}"#), None);
     }
 
     #[test]

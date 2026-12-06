@@ -82,3 +82,25 @@ pub mod i128_map {
             .collect()
     }
 }
+
+pub mod u128_map {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &BTreeMap<String, u128>, s: S) -> Result<S::Ok, S::Error> {
+        v.iter()
+            .map(|(k, x)| (k.clone(), x.to_string()))
+            .collect::<BTreeMap<_, _>>()
+            .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<String, u128>, D::Error> {
+        BTreeMap::<String, String>::deserialize(d)?
+            .into_iter()
+            .map(|(k, x)| x.parse().map(|v| (k, v)).map_err(serde::de::Error::custom))
+            .collect()
+    }
+}

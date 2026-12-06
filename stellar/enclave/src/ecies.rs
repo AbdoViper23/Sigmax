@@ -10,7 +10,8 @@
 
 use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::{Hmac, Mac};
-use k256::{ecdh::diffie_hellman, elliptic_curve::sec1::ToEncodedPoint, PublicKey, SecretKey};
+use k256::{ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point, PublicKey, SecretKey};
+use rand::RngCore;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
@@ -32,6 +33,24 @@ pub enum EciesError {
     BadEphemeralKey,
     #[error("invalid MAC")]
     BadMac,
+}
+
+/// A fresh secp256k1 secret key from the operating system's RNG.
+///
+/// Rejection sampling over 32 random bytes: a draw that is zero or not below the
+/// curve order is discarded, which happens with probability about 2^-128. Done
+/// here rather than through `SecretKey::random`, whose RNG trait comes from a
+/// different `rand_core` major version than the `rand` crate the enclave uses.
+pub fn random_secret_key() -> SecretKey {
+    loop {
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let key = SecretKey::from_slice(&bytes);
+        bytes.zeroize();
+        if let Ok(key) = key {
+            return key;
+        }
+    }
 }
 
 /// NIST SP 800-56 concatenation KDF as go-ethereum implements it (`s1` empty).
@@ -98,8 +117,8 @@ pub fn encrypt(
         Some(pair) => pair,
         None => {
             let mut iv = [0u8; IV_LEN];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut iv);
-            (SecretKey::random(&mut rand::rngs::OsRng), iv)
+            rand::rngs::OsRng.fill_bytes(&mut iv);
+            (random_secret_key(), iv)
         }
     };
     let shared = diffie_hellman(eph_secret.to_nonzero_scalar(), public.as_affine());
@@ -117,7 +136,7 @@ pub fn encrypt(
     km.zeroize();
     let tag = mac.finalize().into_bytes();
 
-    let eph_pub = eph_secret.public_key().to_encoded_point(false);
+    let eph_pub = eph_secret.public_key().to_sec1_point(false);
     let mut out = Vec::with_capacity(PUB_LEN + em.len() + MAC_LEN);
     out.extend_from_slice(eph_pub.as_bytes());
     out.extend_from_slice(&em);
@@ -155,7 +174,7 @@ mod tests {
 
     #[test]
     fn round_trips_and_has_the_geth_layout() {
-        let secret = SecretKey::random(&mut rand::rngs::OsRng);
+        let secret = random_secret_key();
         for len in [0usize, 1, 15, 16, 17, 1024] {
             let msg: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
             let ct = encrypt(&secret.public_key(), &msg, None);
@@ -167,8 +186,8 @@ mod tests {
 
     #[test]
     fn rejects_short_input_and_wrong_keys() {
-        let secret = SecretKey::random(&mut rand::rngs::OsRng);
-        let other = SecretKey::random(&mut rand::rngs::OsRng);
+        let secret = random_secret_key();
+        let other = random_secret_key();
         assert_eq!(decrypt(&secret, &[4u8; 100]), Err(EciesError::TooShort));
         let ct = encrypt(&secret.public_key(), b"signal", None);
         assert_eq!(decrypt(&other, &ct), Err(EciesError::BadMac));

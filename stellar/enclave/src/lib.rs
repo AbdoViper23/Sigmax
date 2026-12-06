@@ -9,8 +9,11 @@
 //! with its keys in a local file. Tranche 2 moves the same code into a
 //! confidential VM with remote attestation and attestation-gated key release.
 
+pub mod access;
 pub mod api;
 pub mod auth;
+pub mod chain;
+pub mod deployment;
 pub mod ecies;
 pub mod keys;
 pub mod num;
