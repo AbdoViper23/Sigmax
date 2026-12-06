@@ -10,9 +10,12 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "align-pool": "tsx scripts/align-pool.ts",
+    "channels": "tsx scripts/channels.ts",
     "demo": "tsx scripts/demo-e2e.ts",
+    "load-test": "tsx scripts/load-test.ts",
     "agent": "pnpm --filter @sigmax/stellar-agent start",
-    "smoke:web": "tsx scripts/smoke-web.ts"
+    "smoke:web": "tsx scripts/smoke-web.ts",
+    "verify-deployment": "tsx scripts/verify-deployment.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

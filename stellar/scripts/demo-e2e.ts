@@ -3,11 +3,15 @@
  *
  *   follower  funds a fresh account, gets Circle Testnet USDC, creates a vault through the factory
  *             with a trading policy, deposits USDC
- *   leader    seals an entry signal to the enclave key read from the Enclave Registry, commits its
- *             hash to the Signal Registry and posts the ciphertext to the relay
- *   agent     waits for the commitment, the enclave decrypts and sizes, the relayer submits; the
- *             vault's __check_auth checks everything on-chain and the Aquarius pool settles
- *   leader    then closes: a close signal sells the position back to USDC
+ *   leader    seals an entry signal to the enclave key read from the Enclave Registry, posts the
+ *             ciphertext to the relay and commits the signal's hash and the ciphertext's hash to
+ *             the Signal Registry
+ *   agent     waits for the commitment, checks the ciphertext against it, the enclave decrypts and
+ *             sizes, the relayer submits; the vault's __check_auth checks everything on-chain and
+ *             the Aquarius pool settles
+ *   leader    then closes: a close signal sells the whole position back to USDC (an exit, which the
+ *             vault's share-of-balance cap does not limit)
+ *   follower  hands the vault over to a second account, which accepts and withdraws from it
  *
  * Needs the enclave (`stellar/enclave`) and the agent (`stellar/agent`) running. Testnet only.
  *
@@ -19,6 +23,7 @@
 import {
   Chain,
   keypairSigner,
+  MAX_SLIPPAGE_BPS,
   withRetry,
   policyToScVal,
   prepareSignal,
@@ -53,7 +58,7 @@ async function agent<T>(path: string, body?: unknown): Promise<T> {
 async function waitForJob(commitment: string): Promise<Job> {
   for (let i = 0; i < 120; i++) {
     const job = await agent<Job>(`/signals/${commitment}`);
-    if (job.status === "done" || job.status === "failed") return job;
+    if (job.status === "done" || job.status === "partial" || job.status === "failed") return job;
     await sleep(3_000);
   }
   throw new Error("signal still running after 6 minutes");
@@ -100,15 +105,17 @@ async function main() {
       { token: xlm.token, symbol: "XLM", decimals: xlm.decimals },
     ],
     venues: [{ pool: venue.pool, tokens: venue.tokens }],
-    // Each trade may use the whole balance (so a close sells the whole position); the USD caps
-    // below are what bound the size.
-    maxTradeBps: 10_000,
+    // A swap into USDC is an exit: none of the size, count or volume caps below apply to it, so
+    // the close sells the whole position although an entry may use at most half the balance.
+    fundingAsset: usdc.token,
+    maxTradeBps: 5_000,
     maxTradeUsd: 50n * USD,
     maxDailyUsd: 500n * USD,
     maxDailyTrades: 10,
     // The demo pool charges 1% and Testnet pools drift from the oracle between alignments, so
-    // the oracle band leaves room for fee, price impact and drift. Still a hard on-chain bound.
-    maxSlippageBps: 500,
+    // the oracle band leaves room for fee, price impact and drift: the widest band a vault accepts
+    // (5%). Still a hard on-chain bound.
+    maxSlippageBps: MAX_SLIPPAGE_BPS,
     maxSignalAgeSecs: 3_600n,
     maxOracleAgeSecs: 900n,
     expiresAt: now + 7n * 86_400n,
@@ -134,15 +141,13 @@ async function main() {
   const send = async (label: string, input: Parameters<typeof prepareSignal>[0]) => {
     const sealed = prepareSignal(input, encryptionKey);
     await agent("/signals", { commitment: sealed.commitmentHex, ciphertext: sealed.ciphertextHex });
-    const committed = await chain.invoke(leader.publicKey(), keypairSigner(leader), deployment.contracts.signalRegistry, "commit", [
-      new Address(leader.publicKey()).toScVal(),
-      xdr.ScVal.scvBytes(Buffer.from(sealed.commitment)),
-    ]);
+    const committed = await chain.commitSignal(leader.publicKey(), keypairSigner(leader), sealed);
     console.log(`\n${label}: committed ${sealed.commitmentHex.slice(0, 16)}…  (${EXPLORER}${committed.hash})`);
     let job = await waitForJob(sealed.commitmentHex);
-    for (let retry = 1; job.status === "failed" && retry <= 2; retry++) {
-      // Re-posting a failed commitment makes the agent run it again (Testnet RPC drops happen).
-      console.log(`  ${label} failed (${job.error}); asking the agent to retry`);
+    for (let retry = 1; job.status !== "done" && retry <= 2; retry++) {
+      // Re-posting a failed or partial commitment makes the agent run it again, only for vaults
+      // that have not traded it (Testnet RPC drops happen).
+      console.log(`  ${label} ${job.status} (${job.error ?? "some vaults did not trade"}); asking the agent to retry`);
       await agent("/signals", { commitment: sealed.commitmentHex, ciphertext: sealed.ciphertextHex });
       job = await waitForJob(sealed.commitmentHex);
     }
@@ -154,6 +159,10 @@ async function main() {
           : `  vault ${r.vault.slice(0, 8)}… ${r.status}: ${r.reason}`,
       );
     }
+    // Other vaults in the factory index may be skipped or fail for their own reasons. This run is
+    // about the vault created above.
+    const own = job.results.find((r) => r.vault === vault);
+    if (own?.status !== "submitted") throw new Error(`${label}: the demo vault did not trade (${own?.reason ?? "not in the job"})`);
     return sealed.commitmentHex;
   };
   const balances = async () => {
@@ -183,6 +192,25 @@ async function main() {
     sizeBps: 10_000,
     entryRef: entry,
   });
+  await balances();
+
+  // Owner handover: the follower proposes a second account, which accepts and withdraws.
+  const heir = await newFundedAccount(chain, "new owner");
+  const proposed = await chain.proposeOwner(follower.publicKey(), signer, vault, heir.publicKey());
+  if ((await chain.pendingOwner(vault)) !== heir.publicKey()) throw new Error("the vault does not show the proposed owner");
+  console.log(`
+proposed ${heir.publicKey().slice(0, 8)}… as owner  (${EXPLORER}${proposed.hash})`);
+  const accepted = await chain.acceptOwner(heir.publicKey(), keypairSigner(heir), vault);
+  const owner = (await chain.vaultState(vault)).owner;
+  if (owner !== heir.publicKey() || (await chain.pendingOwner(vault)) !== null) throw new Error("the handover did not complete");
+  console.log(`new owner accepted  (${EXPLORER}${accepted.hash})`);
+  const amount = 1n * 10_000_000n;
+  const withdrawn = await chain.invoke(heir.publicKey(), keypairSigner(heir), vault, "withdraw", [
+    new Address(usdc.token).toScVal(),
+    nativeToScVal(amount, { type: "i128" }),
+    new Address(heir.publicKey()).toScVal(),
+  ]);
+  console.log(`new owner withdrew ${fmt(amount)} USDC  (${EXPLORER}${withdrawn.hash})`);
   await balances();
 }
 

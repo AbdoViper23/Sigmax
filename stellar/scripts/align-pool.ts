@@ -5,19 +5,22 @@
  * Reflector feed (on 2026-11-19 the XLM/USDC pools sat at 0.56-0.69 USDC per XLM while Reflector
  * quoted 0.137). Every vault bounds `min_amount_out` by the oracle, so against such a pool vaults
  * correctly refuse one side of every trade. This script trades the pool back to the oracle price
- * from throwaway friendbot accounts. It is never needed on Mainnet, where arbitrage does this.
+ * from throwaway friendbot accounts, selling XLM into it or, when it needs USDC, first buying USDC in
+ * the busy Testnet pool. It is never needed on Mainnet, where arbitrage does this.
  *
  *   pnpm align-pool            dry run: print the trade that would align the pool
  *   pnpm align-pool --execute  do it
  */
 
 import { Chain, symbolOf } from "@sigmax/stellar-client";
-import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { keypairSigner } from "@sigmax/stellar-client";
 
 import { fmt, loadDeployment, newFundedAccount } from "./lib.js";
 
 const BPS = 10_000n;
+/** Busy Testnet XLM/USDC pool where funders buy USDC when the demo pool needs USDC in. */
+const SOURCE_POOL = process.env.USDC_SOURCE_POOL ?? "CAYBMZYJCOMMOHOGOGBK7ANIKF3JPZAL4D7SWAPVPHC4WBMOUT5DJN5B";
 
 function isqrt(n: bigint): bigint {
   if (n < 2n) return n;
@@ -70,22 +73,44 @@ async function main() {
     console.log("dry run; pass --execute to trade");
     return;
   }
-  if (symbols[inIdx] !== "XLM") throw new Error("this script only sells friendbot XLM; the pool needs USDC in");
-
   // Each friendbot account brings 10,000 XLM; keep 20 for reserves and fees.
-  let remaining = amountIn;
-  for (let i = 1; remaining > 0n; i++) {
-    const funder = await newFundedAccount(chain, `funder ${i}`);
-    const chunk = remaining < 9_980n * 10_000_000n ? remaining : 9_980n * 10_000_000n;
-    const sent = await chain.invoke(funder.publicKey(), keypairSigner(funder), venue.pool, "swap", [
-      new Address(funder.publicKey()).toScVal(),
-      xdr.ScVal.scvU32(inIdx),
-      xdr.ScVal.scvU32(1 - inIdx),
-      nativeToScVal(chunk, { type: "u128" }),
+  const XLM_PER_FUNDER = 9_980n * 10_000_000n;
+  const swap = (who: Keypair, pool: string, from: number, to: number, amount: bigint) =>
+    chain.invoke(who.publicKey(), keypairSigner(who), pool, "swap", [
+      new Address(who.publicKey()).toScVal(),
+      xdr.ScVal.scvU32(from),
+      xdr.ScVal.scvU32(to),
+      nativeToScVal(amount, { type: "u128" }),
       nativeToScVal(1n, { type: "u128" }),
     ]);
-    remaining -= chunk;
-    console.log(`  swapped ${fmt(chunk)} XLM, tx ${sent.hash}`);
+
+  let remaining = amountIn;
+  if (symbols[inIdx] === "XLM") {
+    for (let i = 1; remaining > 0n; i++) {
+      const funder = await newFundedAccount(chain, `funder ${i}`);
+      const chunk = remaining < XLM_PER_FUNDER ? remaining : XLM_PER_FUNDER;
+      const sent = await swap(funder, venue.pool, inIdx, 1 - inIdx, chunk);
+      remaining -= chunk;
+      console.log(`  swapped ${fmt(chunk)} XLM, tx ${sent.hash}`);
+    }
+  } else {
+    // The pool needs the other token in (USDC). Friendbot gives XLM only, so each funder first buys
+    // that token in the busy Testnet pool, then sells it into the demo pool.
+    const source = await chain.poolState(SOURCE_POOL);
+    const fromIdx = source.tokens.indexOf(pool.tokens[1 - inIdx]!);
+    const toIdx = source.tokens.indexOf(pool.tokens[inIdx]!);
+    if (fromIdx < 0 || toIdx < 0) throw new Error(`${SOURCE_POOL} does not trade this pair`);
+    const token = pool.tokens[inIdx]!;
+    for (let i = 1; remaining > 0n; i++) {
+      const funder = await newFundedAccount(chain, `funder ${i}`);
+      await swap(funder, SOURCE_POOL, fromIdx, toIdx, XLM_PER_FUNDER);
+      const held = await chain.tokenBalance(token, funder.publicKey());
+      const chunk = remaining < held ? remaining : held;
+      if (chunk <= 0n) throw new Error(`funder ${i} bought no ${symbols[inIdx]}`);
+      const sent = await swap(funder, venue.pool, inIdx, 1 - inIdx, chunk);
+      remaining -= chunk;
+      console.log(`  swapped ${fmt(chunk)} ${symbols[inIdx]}, tx ${sent.hash}`);
+    }
   }
   const after = await chain.poolState(venue.pool);
   console.log(`after: ${fmt(after.reserves[0]!)} ${s0} / ${fmt(after.reserves[1]!)} ${s1}, price ${fmtPrice(after.reserves[0]!, after.reserves[1]!)}`);
