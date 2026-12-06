@@ -1,0 +1,124 @@
+# CI for the Stellar build (stellar/). The Story and Flare prototypes elsewhere in the repo are
+# history and are not built here.
+name: stellar
+
+on:
+  push:
+    paths:
+      - "stellar/**"
+      - ".github/workflows/stellar.yml"
+  pull_request:
+    paths:
+      - "stellar/**"
+      - ".github/workflows/stellar.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stellar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: Contracts (build, test, lint)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stellar/contracts
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the compiler, the wasm32v1-none target, rustfmt and clippy.
+      - run: rustup show
+      # soroban-sdk 29 contracts must be built with stellar-cli (docs/stellar/decisions.md, D18).
+      - uses: stellar/stellar-cli@v30.0.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: stellar/contracts
+      - run: cargo fmt --check
+      - run: stellar contract build
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: Wasm hashes of this build
+        run: sha256sum target/wasm32v1-none/release/*.wasm
+      # A tagged release must be the code that is deployed: the deployment file records the hashes.
+      - name: Tagged builds match the deployment file
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, sys
+          names = {
+              "signalRegistry": "sigmax_signal_registry",
+              "enclaveRegistry": "sigmax_enclave_registry",
+              "vault": "sigmax_vault",
+              "vaultFactory": "sigmax_vault_factory",
+          }
+          recorded = json.load(open("../deployments/testnet.json"))["wasm"]
+          bad = 0
+          for key, crate in names.items():
+              built = hashlib.sha256(open(f"target/wasm32v1-none/release/{crate}.wasm", "rb").read()).hexdigest()
+              ok = built == recorded.get(key)
+              bad += not ok
+              print(f"{key}: {built} {'matches' if ok else 'DIFFERS from ' + str(recorded.get(key))}")
+          sys.exit(1 if bad else 0)
+          PY
+
+  enclave:
+    name: Enclave (test in both profiles, lint)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stellar/enclave
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: stellar/enclave
+      - run: cargo fmt --check
+      - run: cargo test
+      # The release profile is the one that runs. It has overflow checks on, and the tests must
+      # hold there too.
+      - run: cargo test --release
+      - run: cargo clippy --all-targets -- -D warnings
+
+  typescript:
+    name: Client, agent and web (typecheck, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stellar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: stellar/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: stellar/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @sigmax/stellar-web build
+      - run: pnpm audit --prod
+
+  advisories:
+    name: Rust dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --locked
+      # Ignored, with the reason (re-check both when soroban-sdk or ed25519-dalek is upgraded):
+      # - RUSTSEC-2026-0387 (crypto-bigint 0.5 timing): only reached through k256 0.13 inside the Soroban
+      #   test host (soroban-sdk `testutils`). Contracts run on the network's host, and the enclave itself
+      #   uses k256 0.14.
+      # - RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend): that backend is compiled only on nightly
+      #   (4.1.x) or with the avx512ifma target feature (5.0.x); both builds here use stable and the
+      #   default target, and 5.0.x is again test-host only.
+      - name: cargo audit
+        run: |
+          IGNORE="--ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620"
+          cargo audit $IGNORE --file stellar/contracts/Cargo.lock
+          cargo audit $IGNORE --file stellar/enclave/Cargo.lock
