@@ -25,7 +25,7 @@ export function Section({
   children: ReactNode;
   className?: string;
   id?: string;
-  /** Folds the content behind the header; `summary` stays visible at the right of the header. */
+  /** Folds the content behind the header; `summary` shows at the right and `description` stays visible when folded. Do not combine with `action`. */
   collapsible?: { defaultOpen: boolean; summary?: ReactNode };
 } & { "data-testid"?: string }) {
   const headingId = id ? `${id}-title` : undefined;
@@ -33,18 +33,18 @@ export function Section({
     return (
       <Collapsible defaultOpen={collapsible.defaultOpen} render={<Card id={id} aria-labelledby={headingId} role={id ? "region" : undefined} className={cn("gap-4", className)} data-testid={rest["data-testid"]} />}>
         <CardHeader>
-          <CollapsibleTrigger
-            data-testid={id ? `${id}-toggle` : undefined}
-            className="group col-span-full flex w-full items-center justify-between gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <h2 id={headingId} className="text-base leading-normal font-semibold">
-              {title}
-            </h2>
-            <span className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
-              {collapsible.summary}
-              <ChevronDownIcon className="size-4 transition-transform group-data-[panel-open]:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
-            </span>
-          </CollapsibleTrigger>
+          <h2 id={headingId} className="col-span-full text-base leading-normal font-semibold">
+            <CollapsibleTrigger
+              data-testid={id ? `${id}-toggle` : undefined}
+              className="group flex w-full items-center justify-between gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span>{title}</span>
+              <span className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
+                {collapsible.summary}
+                <ChevronDownIcon className="size-4 transition-transform group-data-[panel-open]:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+              </span>
+            </CollapsibleTrigger>
+          </h2>
           {description && <CardDescription>{description}</CardDescription>}
           {action && <CardAction>{action}</CardAction>}
         </CardHeader>
