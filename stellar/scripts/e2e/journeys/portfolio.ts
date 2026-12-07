@@ -1,13 +1,18 @@
 /**
  * The follower's home and vault management, live on Testnet, signed by the test wallet bridge
- * (`E2E_WALLET_SECRET`, a funded Testnet account with USDC; skipped without it).
+ * (`E2E_WALLET_SECRET`, a funded Testnet account with USDC and some XLM; skipped without it).
+ * `E2E_VAULT` picks the vault to use when the wallet owns it.
  *
  * Setup (Node, through the client, not the UI): find a vault the wallet owns on-chain, or create one
  * that follows the e2e leader and deposit 20 USDC; then clear leftovers of an earlier run (pause,
  * pending owner). Then, in the UI: portfolio -> vault -> deposit 5 USDC (net deposited follows) ->
  * pause -> resume -> edit limits (max per trade) -> renew (old and new end shown, new end = chain) ->
  * withdraw 5 USDC -> propose a new owner (confirmation dialog: full address and scam warning;
- * cancelled once with nothing sent, then confirmed) -> cancel the proposal. Then the same vault as a
+ * cancelled once with nothing sent, then confirmed) -> cancel the proposal -> Exit now: 5 XLM are
+ * deposited in Node (no enclave runs, so no trade can buy any), shown first beside a mocked open
+ * position (`page.route`; the portfolio row's "1 open trade" and the card's figures), then withdrawn
+ * and sold through the UI with "Also pause copying" (three signatures); the vault's XLM must be 0 and
+ * the wallet's USDC must grow by at least the minimum shown. Then the same vault as a
  * guest: one callout and a read-only summary, no controls. Each write is asserted on-chain through
  * the client, and each step is screenshot at 1280 and 390.
  */
@@ -53,7 +58,10 @@ export const portfolioJourney: Journey = {
     const other = PROPOSAL_CANDIDATES.find((a) => a !== me)!;
 
     // -- setup, in Node --------------------------------------------------------------------------
-    const vault = (await ownedVault(chain, me)) ?? (await createVault(chain, me, signer, deployment));
+    // E2E_VAULT picks the vault when the wallet owns it (for example follower2's); else the newest owned, else a new one.
+    const pinned = process.env.E2E_VAULT;
+    const pinnedOwned = pinned ? await chain.read(pinned, "owner").then((o) => scValToNative(o) === me, () => false) : false;
+    const vault = (pinnedOwned ? pinned! : null) ?? (await ownedVault(chain, me)) ?? (await createVault(chain, me, signer, deployment));
     console.log(`  vault ${vault} (owner ${short(me)})`);
     if (scValToNative(await chain.read(vault, "paused"))) await chain.invoke(me, signer, vault, "unpause");
     if (await chain.pendingOwner(vault)) await chain.cancelOwner(me, signer, vault);
@@ -139,8 +147,13 @@ export const portfolioJourney: Journey = {
         const figure = ((await page.locator('[data-testid="net-figure"]').textContent()) ?? "").trim();
         expect(/USDC/.test(figure) && !figure.startsWith("$"), `the vault's net deposited reads "${figure}", not an amount in USDC`);
       }
-      await page.locator('[data-testid="activity"], #activity').first().waitFor();
-      await page.waitForFunction(() => !document.querySelector('#activity [role="status"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
+      // Open trades and History have answered (cards, a table or their empty states).
+      await page.locator("#open-trades").waitFor();
+      await page.locator("#history").waitFor();
+      await page
+        .waitForFunction(() => !document.querySelector('#open-trades [role="status"] [data-slot="skeleton"], #history [role="status"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 })
+        .catch(() => h.fail(where, "open trades or history did not load"));
+      expect((await page.locator('#activity [data-testid="activity-table"]').count()) === 0, "the copied-trades list is still shown beside the positions");
       await step("vault");
 
       // 3. Deposit 5 USDC.
@@ -262,7 +275,12 @@ export const portfolioJourney: Journey = {
       await page.locator('[data-testid="pending-owner"]', { hasText: "None" }).waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the page still shows a pending owner"));
       await step("cancelled");
 
-      // 11. The same vault as a guest: one callout, a read-only summary, no controls.
+      // 11. Exit now, for real: a holding made in Node (a vault deposit of XLM, since no enclave runs
+      // here), first shown beside a mocked open position (card visuals), then withdrawn and sold
+      // through the UI. On-chain: the vault's XLM is 0 and the wallet got at least the minimum shown.
+      await exitNow(h, page, chain, signer, vault, step, (w) => (where = w));
+
+      // 12. The same vault as a guest: one callout, a read-only summary, no controls.
       const guestCtx = await h.context(1280, { wallet: false });
       try {
         let gwhere = "portfolio 1280px guest vault";
@@ -297,6 +315,151 @@ export const portfolioJourney: Journey = {
     }
   },
 };
+
+const XLM_DEPOSIT = 5n * UNIT;
+
+/** An open XLM position as the relay serves it (`GET /vaults/:vault/positions?state=open`), for the card's visuals. */
+function mockOpenPosition(vault: string, deployment: ReturnType<typeof loadDeployment>, held: bigint) {
+  const at = (minsAgo: number) => new Date(Date.now() - minsAgo * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+  return {
+    vault,
+    state: "open",
+    positions: [
+      {
+        id: "e2e-mock-open-xlm",
+        vault,
+        leader: E2E_LEADER,
+        asset: deployment.assets.XLM!.token,
+        fundingAsset: deployment.assets.USDC!.token,
+        assetDecimals: 7,
+        fundingDecimals: 7,
+        state: "open",
+        openedAt: at(95),
+        complete: true,
+        priced: true,
+        entries: [
+          { signalSeq: 41, tx: "a1".repeat(32), at: at(95), spent: "3540000", bought: "30000000", exact: true },
+          { signalSeq: 43, tx: "b2".repeat(32), at: at(40), spent: "2352000", bought: "20000000", exact: true },
+        ],
+        exits: [],
+        deposited: "0",
+        withdrawn: "0",
+        spent: "5892000",
+        bought: String(held),
+        sold: "0",
+        received: "0",
+        avgEntryPrice: "0.1178400",
+        avgExitPrice: null,
+        holding: String(held),
+        currentPrice: "0.1201000",
+        currentValue: "6005000",
+        resultPct: "1.92",
+      },
+    ],
+  };
+}
+
+async function exitNow(
+  h: Parameters<Journey["run"]>[0],
+  page: Page,
+  chain: Chain,
+  signer: ReturnType<typeof keypairSigner>,
+  vault: string,
+  step: (name: string) => Promise<void>,
+  setWhere: (w: string) => void,
+) {
+  const deployment = loadDeployment();
+  const me = h.wallet.publicKey();
+  const xlm = deployment.assets.XLM!.token;
+  const usdc = deployment.assets.USDC!.token;
+  let where = "portfolio 1280px exit setup";
+  setWhere(where);
+  const fail = (what: string) => h.fail(where, what);
+
+  // A holding: deposit 5 XLM from the wallet into the vault (Node, not the UI).
+  const dep = await chain.invoke(me, signer, vault, "deposit", [new Address(me).toScVal(), new Address(xlm).toScVal(), nativeToScVal(XLM_DEPOSIT, { type: "i128" })]);
+  const held = await chain.tokenBalance(xlm, vault);
+  console.log(`  exit setup: deposited 5 XLM into the vault (${dep.hash}); it holds ${held} stroops of XLM`);
+
+  // Card visuals: the relay's open positions mocked with an XLM trade (the portfolio row counts it).
+  const openRe = new RegExp(`/vaults/${vault}/positions\\?state=open$`);
+  await page.route(openRe, (route) => route.fulfill({ status: 200, json: mockOpenPosition(vault, deployment, held) }));
+  where = "portfolio 1280px open trade (mocked)";
+  setWhere(where);
+  await page.goto(`${h.baseUrl}/portfolio`, { waitUntil: "domcontentloaded" });
+  const badge = page.locator(`[data-testid="vault-row"][data-vault="${vault}"] [data-testid="row-open-trades"]`);
+  await badge.waitFor({ timeout: 30_000 }).catch(() => fail('the portfolio row does not say "1 open trade"'));
+  if ((await badge.count()) && (await badge.innerText()).trim() !== "1 open trade") fail(`the row's badge reads "${await badge.innerText()}"`);
+  await page.goto(`${h.baseUrl}/portfolio/${vault}`, { waitUntil: "domcontentloaded" });
+  const card = page.locator('[data-testid="vault-position"][data-asset="XLM"]');
+  await card.waitFor({ timeout: 60_000 }).catch(() => fail("the mocked open trade has no card"));
+  await page.waitForFunction(() => !document.querySelector('main [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
+  const cardText = (await card.innerText()).replace(/\s+/g, " ");
+  for (const want of ["Signal 41", "Signal 43", "Average entry", "0.1178 USDC per XLM", "Current price", "0.1201 USDC per XLM", "+1.92%", "Value now", "Exit now"]) {
+    if (!cardText.includes(want)) fail(`the open trade card lacks "${want}": ${cardText.slice(0, 300)}`);
+  }
+  await card.scrollIntoViewIfNeeded();
+  await step("open-trade-mocked");
+  await page.unroute(openRe);
+
+  // The real page: no open position on the relay, so the XLM shows as held outside a trade, with Exit now.
+  where = "portfolio 1280px exit";
+  setWhere(where);
+  await page.goto(`${h.baseUrl}/portfolio/${vault}`, { waitUntil: "domcontentloaded" });
+  const exitButton = page.locator('#open-trades [data-testid="exit-now"][data-asset="XLM"]');
+  await exitButton.waitFor({ timeout: 60_000 });
+  await exitButton.click();
+  const dialog = page.locator('[data-testid="exit-dialog"]');
+  await dialog.waitFor();
+  const dtext = (await dialog.innerText()).replace(/\s+/g, " ");
+  if (!/Copying keeps running after the exit/.test(dtext)) fail("the dialog does not say copying keeps running");
+  if (!/Turn this off to keep the XLM in your wallet/.test(dtext)) fail("the dialog does not say the sale can be skipped");
+  if (!/Withdraw all of the vault's XLM \(5\.00 XLM\)/.test(dtext)) fail(`the dialog does not name the full holding: ${dtext.slice(0, 200)}`);
+  // Wait for the minimum and the pool's quote; widen the slippage while the pool pays less than the minimum.
+  const minLine = page.locator('[data-testid="exit-min-out"]');
+  await page.waitForFunction(() => !!document.querySelector('[data-testid="exit-min-out"]')?.getAttribute("data-min-out"), undefined, { timeout: 30_000 });
+  await page.locator('[data-testid="exit-quote"]').waitFor({ timeout: 30_000 });
+  const minAt = async () => BigInt((await minLine.getAttribute("data-min-out")) || "0");
+  const minDefault = await minAt();
+  for (const bps of [200, 300]) {
+    if (!(await page.locator('[data-testid="exit-quote-short"]').count())) break;
+    console.log(`  exit: the pool quotes under the minimum at ${bps === 200 ? "1%" : "2%"}; choosing ${bps / 100}%`);
+    if (bps === 200) await step("exit-dialog-quote-short");
+    await page.locator(`[data-testid="exit-slippage-${bps}"]`).click();
+    await page.waitForFunction((d) => document.querySelector('[data-testid="exit-min-out"]')?.getAttribute("data-min-out") !== d, String(minDefault), { timeout: 10_000 });
+  }
+  if (await page.locator('[data-testid="exit-quote-short"]').count()) throw new Error("the pool quotes under the minimum even at 3% slippage; not selling");
+  await page.locator('[data-testid="exit-pause"]').click();
+  const shownMin = await minAt();
+  const shownText = ((await minLine.innerText()) ?? "").replace(/\s+/g, " ");
+  if (!/You receive at least [\d,.]+ USDC/.test(shownText)) fail(`the minimum reads "${shownText}"`);
+  await step("exit-dialog");
+
+  const usdcBefore = await chain.tokenBalance(usdc, me);
+  await page.locator('[data-testid="exit-start"]').click();
+  const done = page.locator('[data-testid="exit-done"]');
+  await page.locator('[data-testid="exit-done"], [data-testid="exit-steps"] [data-testid="tx-failure"]').first().waitFor({ timeout: 4 * TX_TIMEOUT });
+  if (!(await done.count())) throw new Error(`exit failed in the UI: ${(await dialog.innerText()).replace(/\s+/g, " ").slice(0, 400)}`);
+  for (const s of ["withdraw", "sell", "pause"]) {
+    const hash = (await dialog.locator(`[data-testid="tx-${s}"] a[href*="/tx/"]`).first().getAttribute("title").catch(() => null)) ?? "?";
+    console.log(`  exit ${s}: confirmed ${hash}`);
+  }
+  const received = BigInt((await done.getAttribute("data-received")) || "0");
+  const minSent = BigInt((await done.getAttribute("data-min-sent")) || "0");
+  const vaultXlm = await chain.tokenBalance(xlm, vault);
+  const usdcAfter = await chain.tokenBalance(usdc, me);
+  console.log(`  exit: vault XLM ${vaultXlm}; wallet USDC +${usdcAfter - usdcBefore} (pool said ${received}; minimum shown ${shownMin}, sent ${minSent})`);
+  if (vaultXlm !== 0n) fail(`the vault still holds ${vaultXlm} stroops of XLM`);
+  if (usdcAfter - usdcBefore < shownMin) fail(`the wallet received ${usdcAfter - usdcBefore} USDC base units, under the minimum shown (${shownMin})`);
+  if (minSent !== shownMin) fail(`the sale asked for ${minSent}, not the minimum shown (${shownMin})`);
+  if (received !== usdcAfter - usdcBefore) fail(`the dialog says ${received}, the wallet moved ${usdcAfter - usdcBefore}`);
+  if (!(scValToNative(await chain.read(vault, "paused")) as boolean)) fail("the vault is not paused after 'Also pause copying'");
+  await step("exit-done");
+  await page.locator('[data-testid="exit-close"]').click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.locator('#open-trades [data-testid="exit-now"]').waitFor({ state: "detached", timeout: 30_000 }).catch(() => fail("Exit now is still offered after the exit"));
+  await chain.invoke(me, signer, vault, "unpause");
+}
 
 /**
  * Wait until net deposited has settled (not "Updating…") and its figure has `changed` from, or is

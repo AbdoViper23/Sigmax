@@ -12,7 +12,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COPY_TERMS } from "@/lib/copy";
 import { symbolFor } from "@/lib/deployment";
-import { formatDateTime, formatRelative, shortAddress, toDate } from "@/lib/format";
+import { formatDateTime, formatRelative, plural, shortAddress, toDate } from "@/lib/format";
 import { formatDateOnly, formatDateTimeZone, netDeposited, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices, type VaultSummary } from "@/lib/portfolio";
 import type { CopiedTrade } from "@/lib/relay";
 import { cn } from "@/lib/utils";
@@ -30,6 +30,7 @@ export function VaultRow({
   view,
   check,
   activity,
+  openTrades,
   prices,
 }: {
   vault: string;
@@ -42,6 +43,8 @@ export function VaultRow({
   view: UseQueryResult<VaultView>;
   check: UseQueryResult<VaultCheck>;
   activity: UseQueryResult<CopiedTrade[]>;
+  /** Open trades the relay counts for this vault; shown as "N open trades" when above 0. */
+  openTrades?: number;
   prices: Prices | undefined;
 }) {
   const v = view.data;
@@ -76,6 +79,11 @@ export function VaultRow({
                   <Skeleton className="h-5 w-40" />
                 )}
                 {status && <StatusBadge tone={statusTone[status]}>{statusLabel[status]}</StatusBadge>}
+                {openTrades !== undefined && openTrades > 0 && (
+                  <span data-testid="row-open-trades" className="inline-flex">
+                    <StatusBadge tone="info">{plural(openTrades, "open trade")}</StatusBadge>
+                  </span>
+                )}
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
                 Vault{" "}

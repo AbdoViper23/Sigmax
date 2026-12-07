@@ -18,7 +18,9 @@ import { ActivityCard } from "@/components/vault/ActivityCard";
 import { BalancesCard } from "@/components/vault/BalancesCard";
 import { CopyingCard } from "@/components/vault/CopyingCard";
 import { FundsCard } from "@/components/vault/FundsCard";
+import { HistoryCard } from "@/components/vault/HistoryCard";
 import { LimitsCard } from "@/components/vault/LimitsCard";
+import { OpenTradesCard } from "@/components/vault/OpenTradesCard";
 import { OwnershipCard } from "@/components/vault/OwnershipCard";
 import { ReadOnlySummary } from "@/components/vault/ReadOnlySummary";
 import { isContractAddress } from "@/lib/address";
@@ -140,11 +142,11 @@ function VaultBody({ view }: { view: VaultView }) {
   return (
     <div className="flex flex-col gap-6">
       <Notices view={view} viewer={viewer} me={me} pending={pending} verified={verified} checkReason={check.data && !check.data.ok ? check.data.reason : undefined} tx={tx} />
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_auto_auto_1fr]">
         <div className="lg:col-start-1 lg:row-start-1">
           <BalancesCard view={view} />
         </div>
-        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-4 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
+        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-6 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
           {manage ? (
             <>
               <FundsCard view={view} me={me} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
@@ -155,7 +157,13 @@ function VaultBody({ view }: { view: VaultView }) {
           )}
         </aside>
         <div className="lg:col-start-1">
-          <ActivityCard vault={view.vault} leader={view.state?.policy.leader ?? null} />
+          <OpenTradesCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} />
+        </div>
+        <div className="lg:col-start-1">
+          <HistoryCard vault={view.vault} />
+        </div>
+        <div className="empty:hidden lg:col-start-1">
+          <ActivityCard vault={view.vault} />
         </div>
         <div className="lg:col-start-1">
           <LimitsCard view={view} manage={manage} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />

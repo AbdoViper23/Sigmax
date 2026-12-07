@@ -3,7 +3,6 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 import { COMPARE_NET, formatDateOnly, netDeposited, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
@@ -14,9 +13,12 @@ import { Section } from "@/components/sigmax/Section";
  * What the vault holds, per asset and in total, valued at the Reflector price (the same price the
  * vault checks every trade against). An asset without a price is shown without a value and the
  * total says it is partial. Beside it, what the owner put in (deposits minus withdrawals, from the
- * relay's index) when the relay reports it, and the one sentence about results: no gain or loss
- * figure is computed.
+ * relay's index) when the relay reports it, and where each trade's result is: per trade, under
+ * Open trades and History, never one return figure for the whole vault.
  */
+/** Where results are: per trade, from the pool's fills. No single return figure for the vault. */
+const TRADE_RESULTS_WHERE = "Each trade's entry price and result are under Open trades and History, from the pool's own fills.";
+
 export function BalancesCard({ view }: { view: VaultView }) {
   const prices = useOraclePrices();
   const assets = viewAssets(view);
@@ -56,7 +58,7 @@ export function BalancesCard({ view }: { view: VaultView }) {
         {(net || netPending || netIndexing) && <NetDeposited summary={net} pending={netPending} indexing={netIndexing} updating={updating} assets={assets} funding={funding} />}
       </div>
       <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
-        {RESULTS_NOT_SHOWN}
+        {TRADE_RESULTS_WHERE}
         {comparable && ` ${COMPARE_NET}`}
       </p>
       <Table data-testid="balances-table">

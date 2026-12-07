@@ -4,7 +4,8 @@
  * owner validation that never clamps. Failed writes are described by `lib/tx.ts`.
  */
 
-import type { AssetConfig, TradeMark, VaultCheck } from "@sigmax/stellar-client";
+import { swapArgs, type AssetConfig, type TradeMark, type VaultCheck } from "@sigmax/stellar-client";
+import { Address, nativeToScVal, type xdr } from "@stellar/stellar-sdk";
 import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -12,7 +13,7 @@ import type { Tone } from "@/components/sigmax/StatusBadge";
 
 import { isAccountAddress } from "./address";
 import { COPY_TERMS, reasonText } from "./copy";
-import { chain, deploymentAssets, RELAY_URL, symbolFor } from "./deployment";
+import { chain, deployment, deploymentAssets, RELAY_URL, symbolFor } from "./deployment";
 import { DAY_SECS, delegationState, nowSecs } from "./policy";
 import { qk, useOwnedVaults } from "./queries";
 import { RelayError, relay, type OutcomeReason, type OwnedVault } from "./relay";
@@ -564,3 +565,80 @@ export function vaultViewer(owner: string, me: string | null, networkOk: boolean
 
 /** The owner's layout, controls included (off while the wallet is on another network). */
 export const managesVault = (v: Viewer): boolean => v === "owner" || v === "owner-wrong-network";
+
+// -- exit now -----------------------------------------------------------------------------------
+//
+// The deployed vault cannot swap for its owner (only enclave-signed swaps pass its `__check_auth`),
+// so "Exit now" is two signatures from the owner's wallet: withdraw the asset's whole holding from
+// the vault, then sell exactly that amount for the funding asset through the same allowlisted pool
+// the vault trades on, with a minimum output from the Reflector price less a slippage the owner
+// sees. A spot swap between two whitelisted tokens, nothing else (hard rule 1).
+
+/** Slippage choices the owner picks from (basis points, on top of the pool's fee). */
+export const EXIT_SLIPPAGE_BPS = [50, 100, 200, 300] as const;
+/** The default: 1% on top of the pool's fee. */
+export const DEFAULT_EXIT_SLIPPAGE_BPS = 100;
+
+/** Where the sell goes: an allowlisted pool holding both tokens, and their indices in it. */
+export interface ExitRoute {
+  pool: string;
+  /** Index of the asset sold in the pool's token list. */
+  inIdx: number;
+  /** Index of the funding asset. */
+  outIdx: number;
+  /** The pool's fee in basis points, from the deployment; null when not listed there. */
+  feeBps: number | null;
+}
+
+/**
+ * The vault's own allowlisted pool for selling `asset` into `funding` (the first venue of its
+ * policy that holds both), with the token indices the pool uses. Null when no venue holds both:
+ * then only the withdrawal is offered.
+ */
+export function exitRoute(venues: readonly { pool: string; tokens: readonly string[] }[], asset: string, funding: string): ExitRoute | null {
+  for (const v of venues) {
+    const inIdx = v.tokens.indexOf(asset);
+    const outIdx = v.tokens.indexOf(funding);
+    if (inIdx < 0 || outIdx < 0 || inIdx === outIdx) continue;
+    const listed = deployment.venues.find((d) => d.pool === v.pool);
+    return { pool: v.pool, inIdx, outIdx, feeBps: listed?.feeBps ?? null };
+  }
+  return null;
+}
+
+/**
+ * The least the sale may return: what `amountIn` is worth at the Reflector prices (`priceIn` for
+ * the asset sold, `priceOut` for the funding asset, both in the oracle's decimals, which cancel
+ * out), less `feeBps` (the pool's fee) and `slippageBps`. Base units of the funding asset, cut
+ * toward zero. 0 when a price is missing or the cuts reach 100%.
+ */
+export function exitMinOut(o: { amountIn: bigint; priceIn: bigint; priceOut: bigint; decimalsIn: number; decimalsOut: number; slippageBps: number; feeBps: number }): bigint {
+  const cut = o.slippageBps + o.feeBps;
+  if (o.amountIn <= 0n || o.priceIn <= 0n || o.priceOut <= 0n || cut >= 10_000 || cut < 0) return 0n;
+  const fair = (o.amountIn * o.priceIn * 10n ** BigInt(o.decimalsOut)) / (o.priceOut * 10n ** BigInt(o.decimalsIn));
+  return (fair * BigInt(10_000 - cut)) / 10_000n;
+}
+
+/** One contract call the owner signs: `contract.method(args)`. */
+export interface ExitCall {
+  contract: string;
+  method: string;
+  args: xdr.ScVal[];
+}
+
+/** Step 1: `vault.withdraw(token, amount, to)`, owner-authorized. */
+export function withdrawCall(vault: string, token: string, amount: bigint, to: string): ExitCall {
+  return { contract: vault, method: "withdraw", args: [new Address(token).toScVal(), nativeToScVal(amount, { type: "i128" }), new Address(to).toScVal()] };
+}
+
+/**
+ * Step 2: `pool.swap(account, in_idx, out_idx, amount_in: u128, min_out: u128)` from the owner's
+ * own wallet, the call the vault itself makes (`client/src/swap.ts`); the pool pulls `amountIn` of
+ * the asset from the account and pays at least `minOut` of the funding asset, or fails.
+ */
+export function sellCall(account: string, route: ExitRoute, tokenIn: string, tokenOut: string, amountIn: bigint, minOut: bigint): ExitCall {
+  return { contract: route.pool, method: "swap", args: swapArgs(account, { pool: route.pool, tokenIn, tokenOut, inIdx: route.inIdx, outIdx: route.outIdx, amountIn, minOut }) };
+}
+
+/** Step 3 (optional): `vault.pause()`. */
+export const pauseCall = (vault: string): ExitCall => ({ contract: vault, method: "pause", args: [] });

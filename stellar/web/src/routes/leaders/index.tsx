@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 import { filterLeaders, isIndexing, isLeaderSort, LEADER_SORTS, sortLeaders, type LeaderSort } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
 import { useLeaders } from "@/lib/queries";
@@ -164,7 +163,7 @@ function Explainer() {
         ))}
       </dl>
       <p className="mt-6 max-w-[70ch] text-sm text-muted-foreground">
-        {RESULTS_NOT_SHOWN} Open a leader to see each signal and the trades it caused.
+        Sigmax ranks no one and computes no average return. Open a leader to see each signal and their finished trades, each with its result from the pool&apos;s own fills.
       </p>
     </section>
   );

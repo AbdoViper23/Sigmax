@@ -89,7 +89,9 @@ const ROUTES: RouteCase[] = [
     heading: /Vault/,
     ready: async (page) => {
       await page.locator('[data-testid="balances-table"]').waitFor({ timeout: DATA_TIMEOUT });
-      await page.locator('#activity [data-testid="activity-table"], #activity [data-slot="empty"], #activity [data-testid="activity-missed"]').first().waitFor({ timeout: DATA_TIMEOUT });
+      // Open trades and History: cards, a table, or their empty states.
+      await page.locator('#open-trades [data-testid="vault-position"], #open-trades [data-testid="held-asset"], #open-trades [data-slot="empty"]').first().waitFor({ timeout: DATA_TIMEOUT });
+      await page.locator('#history [data-testid="vault-history"], #history [data-slot="empty"]').first().waitFor({ timeout: DATA_TIMEOUT });
     },
   },
   { slug: "studio", path: "/studio", title: "Studio – Sigmax", heading: /Studio/ },
@@ -538,9 +540,9 @@ const STUB_OUTCOMES = [
 ];
 
 /**
- * A vault's Activity lists the signals it did not copy, each with its reason in words, beside its
- * trades; copies are not listed twice. Without the route (an older relay) the list is absent, which
- * the main routes pass covers.
+ * A vault's "Signals not copied" lists the signals it did not copy, each with its reason in words;
+ * copies are in its positions, not listed twice. Without the route (an older relay) the list is
+ * absent, which the main routes pass covers.
  */
 async function vaultOutcomes(h: Harness) {
   for (const width of WIDTHS) {

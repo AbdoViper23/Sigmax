@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { Amount, Usd } from "@/components/sigmax/Amount";
 import { Skeleton } from "@/components/ui/skeleton";
-import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 import { COMPARE_NET, type NetDeposited } from "@/lib/portfolio";
 import { cn } from "@/lib/utils";
 
@@ -80,7 +79,7 @@ export function PortfolioSummary({
         </Stat>
       </dl>
       <p className="mt-3 max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
-        {RESULTS_NOT_SHOWN}
+        Each trade&apos;s entry price and result are on its vault&apos;s page, under Open trades and History.
         {net?.complete && ` ${COMPARE_NET}`}
       </p>
     </section>

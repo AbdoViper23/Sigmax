@@ -1,8 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRightIcon, SproutIcon } from "lucide-react";
-import { Fragment, useCallback, useMemo } from "react";
+import { Fragment, useCallback } from "react";
 
 import { IndexingState } from "@/components/leaders/IndexingState";
+import { FinishedTradesTable } from "@/components/positions/FinishedTradesTable";
+import { PositionsBoundary } from "@/components/positions/PositionStates";
 import { ShareActions } from "@/components/leaders/ShareActions";
 import { SignalList } from "@/components/leaders/SignalList";
 import { TrustPanel } from "@/components/leaders/TrustPanel";
@@ -13,16 +15,17 @@ import { Usd } from "@/components/sigmax/Amount";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { CopyButton } from "@/components/sigmax/CopyButton";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
-import { NoResultsYet } from "@/components/sigmax/RiskList";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
-import { TradeTable } from "@/components/sigmax/TradeTable";
 import { cardClass } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { isAccountAddress } from "@/lib/address";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { isIndexing } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
+import { POSITIONS_LIMIT, useLeaderPositions } from "@/lib/positions";
 import { useLeader, useOwnedVaults } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
+import { cn } from "@/lib/utils";
 import { useWallet } from "@/lib/wallet/context";
 
 import { InvalidAddress } from "./-invalid";
@@ -121,8 +124,7 @@ function Intro({ address }: { address: string }) {
 
 function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode }) {
   const isNew = leader.signals === 0 && leader.recentSignals.length === 0;
-  const seqs = useMemo(() => new Map(leader.recentSignals.map((s) => [s.commitment, s.seq])), [leader.recentSignals]);
-  const signalLabel = useCallback((c: string) => (seqs.has(c) ? `Signal ${seqs.get(c)}` : undefined), [seqs]);
+  const closed = useLeaderPositions(leader.address, "closed", { enabled: !isNew });
 
   const main = (
     <div className="flex min-w-0 flex-col gap-10 lg:col-start-1 lg:row-start-1">
@@ -145,16 +147,7 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
       ) : (
         <>
           {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} total={leader.signalsTotal ?? leader.signals} />}
-          <TradeTable
-            trades={leader.recentTrades}
-            perspective="leader"
-            total={leader.copiedTrades}
-            initial={{ wide: 10, narrow: 3 }}
-            signalLabel={signalLabel}
-            description="Each is a swap a follower vault made on one of these signals, filled by the pool on-chain."
-            empty={<p className="text-sm text-muted-foreground">No vault has copied a trade from this leader yet.</p>}
-            data-testid="trade-list"
-          />
+          <FinishedTrades closed={closed} />
         </>
       )}
     </div>
@@ -181,8 +174,13 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
     <div className="flex flex-col gap-10">
       {!isNew && (
         <div>
-          <StatRow leader={leader} />
-          <NoResultsYet className="mt-3" />
+          <StatRow leader={leader} finished={closed.isError ? null : closed.data === undefined ? undefined : (closed.data?.positions.length ?? null)} />
+          <p className="mt-3 max-w-[75ch] text-sm text-muted-foreground" data-testid="results-note">
+            Each finished trade below shows its result, from the pool&apos;s own fills on-chain. Sigmax computes no average return and no ranking.{" "}
+            <Link to="/network" className="font-medium text-foreground underline underline-offset-4">
+              What the chain proves
+            </Link>
+          </p>
         </div>
       )}
 
@@ -203,12 +201,31 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
   );
 }
 
-function StatRow({ leader }: { leader: LeaderDetail }) {
+/**
+ * The leader's counts. `finished`: finished trades from the relay's closed positions (undefined
+ * while loading, null when this relay does not serve them: the tile is left out).
+ */
+function StatRow({ leader, finished }: { leader: LeaderDetail; finished: number | null | undefined }) {
   const stats: { term: string; value: React.ReactNode }[] = [
     { term: "Signals committed", value: <span className="tabular-nums">{leader.signals}</span> },
     { term: "Vaults following", value: <span className="tabular-nums">{leader.followers}</span> },
     { term: "Funds in following vaults", value: <Usd value={leader.delegatedUsd} /> },
     { term: "Copied trades", value: <span className="tabular-nums">{leader.copiedTrades}</span> },
+    ...(finished === null
+      ? []
+      : [
+          {
+            term: "Finished trades",
+            value:
+              finished === undefined ? (
+                <Skeleton className="mt-1 h-7 w-10" />
+              ) : (
+                <span className="tabular-nums" data-testid="finished-count">
+                  {finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : finished}
+                </span>
+              ),
+          },
+        ]),
     {
       term: "Last signal",
       value: leader.lastSignalAt ? (
@@ -221,13 +238,54 @@ function StatRow({ leader }: { leader: LeaderDetail }) {
     },
   ];
   return (
-    <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-3 lg:grid-cols-5" data-testid="leader-stats">
+    <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-3", stats.length === 6 ? "lg:grid-cols-6" : "lg:grid-cols-5")} data-testid="leader-stats">
       {stats.map((s, i) => (
-        <div key={s.term} className={i === stats.length - 1 ? "col-span-2 bg-card p-4 sm:col-span-1 md:p-5" : "bg-card p-4 md:p-5"}>
+        <div key={s.term} className={stats.length % 2 === 1 && i === stats.length - 1 ? "col-span-2 bg-card p-4 sm:col-span-1 md:p-5" : "bg-card p-4 md:p-5"}>
           <dt className="text-sm text-muted-foreground">{s.term}</dt>
           <dd className="mt-1 text-xl font-semibold tracking-tight md:text-2xl">{s.value}</dd>
         </div>
       ))}
     </dl>
+  );
+}
+
+/**
+ * The leader's finished trades only (opened on their signals, then fully sold in follower vaults),
+ * with chain-proven entry and exit prices and each trade's result. Open trades are never listed on
+ * the public profile; the note says plainly that the swaps themselves are public on-chain.
+ */
+function FinishedTrades({ closed }: { closed: ReturnType<typeof useLeaderPositions> }) {
+  const note = (
+    <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="open-trades-note">
+      Open trades are not listed here. Every copied swap is public on Stellar, so a determined viewer can still find them on an explorer.
+    </p>
+  );
+  return (
+    <div className="flex min-w-0 flex-col gap-4" data-testid="trade-list">
+      <PositionsBoundary
+        query={closed}
+        loadingLabel="Loading finished trades…"
+        errorTitle="Finished trades could not be loaded"
+        unavailable={
+          <section aria-labelledby="finished-unavailable" className="flex flex-col gap-2">
+            <h2 id="finished-unavailable" className="text-xl font-semibold tracking-tight">
+              Finished trades
+            </h2>
+            <p className="text-sm text-muted-foreground">This relay does not list finished trades yet.</p>
+          </section>
+        }
+      >
+        {(data) => (
+          <FinishedTradesTable
+            positions={data.positions}
+            perspective="leader"
+            initial={{ wide: 10, narrow: 3 }}
+            description="Trades this leader's signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool's fills, on-chain."
+            empty={<p className="text-sm text-muted-foreground">No finished trade yet. A trade is listed here once the vaults have fully sold it.</p>}
+          />
+        )}
+      </PositionsBoundary>
+      {note}
+    </div>
   );
 }

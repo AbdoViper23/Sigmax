@@ -27,7 +27,15 @@ import {
   valueUsd,
   vaultStatus,
   vaultViewer,
+  DEFAULT_EXIT_SLIPPAGE_BPS,
+  exitMinOut,
+  exitRoute,
+  pauseCall,
+  sellCall,
+  withdrawCall,
 } from "@/lib/portfolio";
+import { describeTxError, TX_VERB } from "@/lib/tx";
+import { scValToNative } from "@stellar/stellar-sdk";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
 
@@ -291,5 +299,69 @@ describe("who is looking", () => {
     expect(vaultViewer(OWNER, LEADER, true, null)).toBe("other");
     expect(managesVault("owner-wrong-network")).toBe(true);
     expect(managesVault("pending-owner")).toBe(false);
+  });
+});
+
+/** An ScVal's arm name ("scvU128"), across the SDK's union representations. */
+const scType = (v: unknown): string => {
+  const o = v as { type?: string; switch?: () => { name: string } };
+  return typeof o.switch === "function" ? o.switch().name : String(o.type);
+};
+
+describe("exit now: transaction builders", () => {
+  const USDC = deployment.assets.USDC!.token;
+  const XLM = deployment.assets.XLM!.token;
+  const venue = deployment.venues[0]!;
+  const VAULT = "CA4V3EHSYANKQZ5X54WSHZVCTAATUHQPA2OIHLU4U3GGZG6ZJM7OYI64";
+  const OWNER = "GDZXIGLZRIHW5OEHHLYKKLLJ6XRFIHRMNSKEOFRUSWMBERXQRCFJYZYT";
+
+  it("routes XLM to USDC through the vault's own allowlisted pool, indices from its token list", () => {
+    const r = exitRoute([{ pool: venue.pool, tokens: venue.tokens }], XLM, USDC);
+    expect(r).toEqual({ pool: venue.pool, inIdx: venue.tokens.indexOf(XLM), outIdx: venue.tokens.indexOf(USDC), feeBps: venue.feeBps });
+    // The Testnet pool lists USDC first: selling XLM is 1 -> 0.
+    expect([r!.inIdx, r!.outIdx]).toEqual([1, 0]);
+    expect(exitRoute([{ pool: venue.pool, tokens: [USDC] }], XLM, USDC)).toBeNull();
+    expect(exitRoute([], XLM, USDC)).toBeNull();
+    expect(exitRoute([{ pool: "CPOOL", tokens: [XLM, USDC] }], XLM, USDC)?.feeBps).toBeNull();
+  });
+
+  it("minimum output: the oracle value less the pool fee and the slippage, cut toward zero", () => {
+    // 5 XLM at 0.12 USD, USDC at 1.0 USD (14-decimal oracle): fair 0.6 USDC; less 2% = 0.588.
+    const priceIn = 12_000_000_000_000n;
+    const priceOut = 100_000_000_000_000n;
+    const min = exitMinOut({ amountIn: 50_000_000n, priceIn, priceOut, decimalsIn: 7, decimalsOut: 7, slippageBps: DEFAULT_EXIT_SLIPPAGE_BPS, feeBps: 100 });
+    expect(min).toBe(5_880_000n);
+    expect(exitMinOut({ amountIn: 50_000_000n, priceIn, priceOut, decimalsIn: 7, decimalsOut: 6, slippageBps: 0, feeBps: 0 })).toBe(600_000n);
+    expect(exitMinOut({ amountIn: 0n, priceIn, priceOut, decimalsIn: 7, decimalsOut: 7, slippageBps: 100, feeBps: 100 })).toBe(0n);
+    expect(exitMinOut({ amountIn: 1n, priceIn: 0n, priceOut, decimalsIn: 7, decimalsOut: 7, slippageBps: 100, feeBps: 100 })).toBe(0n);
+    expect(exitMinOut({ amountIn: 1n, priceIn, priceOut, decimalsIn: 7, decimalsOut: 7, slippageBps: 9_950, feeBps: 100 })).toBe(0n);
+  });
+
+  it("step 1 withdraws the whole holding to the owner (i128)", () => {
+    const c = withdrawCall(VAULT, XLM, 50_000_000n, OWNER);
+    expect(c.contract).toBe(VAULT);
+    expect(c.method).toBe("withdraw");
+    expect(c.args.map((a) => scValToNative(a))).toEqual([XLM, 50_000_000n, OWNER]);
+    expect(scType(c.args[1]!)).toBe("scvI128");
+  });
+
+  it("step 2 is the pool's swap from the owner's wallet: owner first, u32 indices, u128 amounts", () => {
+    const r = exitRoute([{ pool: venue.pool, tokens: venue.tokens }], XLM, USDC)!;
+    const c = sellCall(OWNER, r, XLM, USDC, 50_000_000n, 5_880_000n);
+    expect(c.contract).toBe(venue.pool);
+    expect(c.method).toBe("swap");
+    expect(c.args.map((a) => scValToNative(a))).toEqual([OWNER, 1, 0, 50_000_000n, 5_880_000n]);
+    expect(c.args.map(scType)).toEqual(["scvAddress", "scvU32", "scvU32", "scvU128", "scvU128"]);
+  });
+
+  it("step 3 pauses the vault", () => {
+    expect(pauseCall(VAULT)).toEqual({ contract: VAULT, method: "pause", args: [] });
+  });
+
+  it("a sale the pool refuses is said plainly", () => {
+    expect(TX_VERB.sell).toBe("sell the asset");
+    expect(describeTxError(new Error("HostError: Error(Contract, #2006)"), "sell").message).toMatch(/pay less than your minimum/);
+    expect(describeTxError(new Error("HostError: Error(Contract, #13)"), "sell").message).toMatch(/no trustline/);
+    expect(describeTxError(new Error("HostError: Error(Contract, #10)"), "sell").message).toMatch(/holds less of this asset/);
   });
 });

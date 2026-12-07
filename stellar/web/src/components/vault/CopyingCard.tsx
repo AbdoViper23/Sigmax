@@ -163,7 +163,7 @@ function GettingBack({ view, status }: { view: VaultView; status: VaultStatusKin
       <h3 className="text-sm font-semibold">Getting back to {funding}</h3>
       <p className="text-xs text-muted-foreground">
         When the leader closes, your vault sells its {otherNames} back into {funding}. {COPY_TERMS.sellBack}, even when your buy limits are used up. A close is
-        not copied while copying is paused or over; you can always withdraw {otherNames} and sell it in your wallet.
+        not copied while copying is paused or over; you can always use Exit now under Open trades: withdraw the {otherNames} and sell it from your wallet.
       </p>
     </div>
   );

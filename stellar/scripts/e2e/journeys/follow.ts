@@ -383,9 +383,19 @@ async function checkProfile(h: Harness, page: Page, where: string) {
     if (bars) h.fail(where, `${bars} empty bar(s) on 0-copy signal rows`);
   }
   for (const label of ["Commitment", "Commit transaction"]) if (!list.includes(label)) h.fail(where, `signal rows lack "${label}"`);
-  const heading = (await page.locator('[data-testid="trade-list-heading"]').innerText().catch(() => "")).trim();
-  if (heading && !/^(Latest \d[\d,]* of \d[\d,]* copied trades|\d[\d,]* copied trades?)$/.test(heading)) h.fail(where, `copied trades heading reads "${heading}"`);
-  if (/Show all \d+ trades/.test(await page.locator('[data-testid="trade-list"]').innerText().catch(() => ""))) h.fail(where, 'the trade list still offers "Show all" for a partial list');
+  // Finished trades only: no open trade on the public profile, and the note says why a viewer could still find them.
+  await page.locator('[data-testid="finished-trades"], [data-testid="trade-list"] h2').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
+  const heading = (await page.locator('[data-testid="finished-trades-heading"]').innerText().catch(() => "")).trim();
+  if (heading && !/^(Latest \d[\d,]* finished trades|\d[\d,]* finished trades?|Finished trades)$/.test(heading)) h.fail(where, `finished trades heading reads "${heading}"`);
+  const note = await page.locator('[data-testid="open-trades-note"]').innerText().catch(() => "");
+  if (!/Open trades are not listed here\. Every copied swap is public on Stellar/.test(note)) h.fail(where, "the profile does not say open trades are left out");
+  if (await page.locator('[data-testid="vault-position"][data-state="open"], [data-testid="leader-position"][data-state="open"]').count()) h.fail(where, "an open trade is shown on the public profile");
+  if (await page.locator('[data-testid="trade-row"], [data-testid="trade-item"]').count()) h.fail(where, "the copied-trades list is still on the profile");
+  const finishedTile = await page.locator('[data-testid="finished-count"]').innerText().catch(() => "");
+  const rows = await page.locator('[data-testid="finished-row"]').count();
+  if (finishedTile && /^(\d|Latest)/.test(heading) && !heading.includes(finishedTile.replace("+", ""))) h.fail(where, `the Finished trades tile (${finishedTile}) and the heading ("${heading}") disagree`);
+  if (/^\d/.test(heading) && rows === 0 && (await page.locator('[data-testid="finished-item"]').count()) === 0) h.fail(where, "a finished trades count with no rows");
+  if (/average return:|ranked #\d|win rate/i.test(await page.locator("main").innerText())) h.fail(where, "the profile shows an average return, a ranking or a win rate");
   if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]').innerText().catch(() => ""))) h.fail(where, "the trust panel does not state the fees");
 }
 

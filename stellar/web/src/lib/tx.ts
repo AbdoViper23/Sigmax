@@ -62,7 +62,7 @@ export interface TxProblem {
 }
 
 /** Every write the app signs. Contract errors are read in the light of the action. */
-export type TxAction = "create" | "deposit" | "withdraw" | "pause" | "resume" | "limits" | "renew" | "propose" | "cancel" | "accept" | "commit" | "trust";
+export type TxAction = "create" | "deposit" | "withdraw" | "pause" | "resume" | "limits" | "renew" | "propose" | "cancel" | "accept" | "commit" | "trust" | "sell";
 
 /** What each action does, as the end of "Could not …" and "Try again to …". */
 export const TX_VERB: Record<TxAction, string> = {
@@ -78,6 +78,7 @@ export const TX_VERB: Record<TxAction, string> = {
   accept: "accept ownership",
   commit: "commit the signal",
   trust: "add the asset to your wallet",
+  sell: "sell the asset",
 };
 
 const VAULT_OWNER_ACTIONS: TxAction[] = ["deposit", "withdraw", "pause", "resume", "limits", "renew", "propose", "cancel"];
@@ -121,6 +122,13 @@ export function describeTxError(e: unknown, action: TxAction): TxProblem {
   if (/error\(contract, #10\)/.test(d)) {
     if (action === "deposit") return say("Your wallet holds less of this asset than that amount. Lower the amount, then try again.");
     if (action === "withdraw") return say("The vault holds less of this asset than that amount. Lower the amount, then try again.");
+  }
+  if (action === "sell") {
+    // The pool's own checks (Aquarius): #2006 is its minimum output not met.
+    if (/error\(contract, #2006\)|min out|out_?min/.test(d)) {
+      return say("The pool would pay less than your minimum, so nothing was sold and the asset is still in your wallet. Wait a moment, or allow more slippage, then try again.");
+    }
+    if (/error\(contract, #10\)/.test(d)) return say("Your wallet holds less of this asset than that amount, so nothing was sold. Reload the page, then try again.");
   }
   if (/error\(contract, #13\)/.test(d) || /trustline/.test(d)) {
     return say("Your account has no trustline for this asset, so it cannot hold or send it. Add the asset in your wallet first.");

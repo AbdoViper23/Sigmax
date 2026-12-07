@@ -15,6 +15,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { titled } from "@/lib/meta";
+import { openTradeCount, useVaultsPositions } from "@/lib/positions";
 import { combinedNetDeposited, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultSummaries, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
 import { cn } from "@/lib/utils";
 import { useWallet } from "@/lib/wallet/context";
@@ -65,6 +66,7 @@ function MyVaults({ owner }: { owner: string }) {
   const checks = useVaultChecks(views.map((q) => q.data));
   const activities = useActivities(addresses);
   const summaries = useVaultSummaries(addresses);
+  const openPositions = useVaultsPositions(addresses, "open");
   const prices = useOraclePrices();
 
   if (mine.isPending) {
@@ -141,6 +143,7 @@ function MyVaults({ owner }: { owner: string }) {
               view={views[i]!}
               check={checks[i]!}
               activity={activities[i]!}
+              openTrades={openPositions[i]?.data ? openTradeCount(openPositions[i]!.data) : undefined}
               prices={prices.data}
             />
           ))}
