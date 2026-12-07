@@ -9,6 +9,12 @@ export interface WalletAdapter {
   networkPassphrase(): Promise<string | null>;
   /** Sign a transaction envelope (base64 XDR) for `address`. Throws a `WalletError` on rejection. */
   sign(txXdr: string, networkPassphrase: string, address: string): Promise<string>;
+  /**
+   * Sign `message` for `address` as SEP-53 (`ed25519(sha256("Stellar Signed Message:\n" + message))`).
+   * Resolves to the 64-byte signature as standard base64 (`signatureBase64`). Throws a `WalletError`
+   * on rejection, on a wallet that cannot sign messages, or on a signature of another account.
+   */
+  signMessage(message: string, networkPassphrase: string, address: string): Promise<string>;
 }
 
 /** A wallet failure whose message is written for the user. */

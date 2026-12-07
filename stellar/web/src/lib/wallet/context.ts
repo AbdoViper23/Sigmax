@@ -27,6 +27,11 @@ export interface WalletState {
   disconnect: () => void;
   /** Signs for `address` through the wallet. Throws when no wallet is connected. */
   signer: Signer;
+  /**
+   * SEP-53 signature of `message` by `address`, as standard base64 of the 64 bytes, checked against
+   * the address. Throws a `WalletError` when no wallet is connected, or the wallet refuses or fails.
+   */
+  signMessage: (message: string) => Promise<string>;
 }
 
 export const WalletContext = createContext<WalletState | null>(null);

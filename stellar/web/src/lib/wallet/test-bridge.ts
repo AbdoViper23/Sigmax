@@ -9,10 +9,13 @@
  */
 
 import { WalletError, type WalletAdapter } from "./adapter";
+import { checkedSignature } from "./signature";
 
 export interface TestWallet {
   address(): Promise<string>;
   signTransaction(txXdr: string, networkPassphrase: string): Promise<string>;
+  /** Optional: SEP-53 signature of `message`, base64. Without it the bridge cannot sign messages. */
+  signMessage?(message: string): Promise<string>;
   /** Optional: the network the test wallet claims to be on, to test the wrong-network warning. */
   networkPassphrase?(): Promise<string>;
 }
@@ -44,6 +47,18 @@ export function testBridgeAdapter(): WalletAdapter | null {
       } catch (e) {
         throw new WalletError(`The test wallet could not sign: ${e instanceof Error ? e.message : String(e)}`, "failed");
       }
+    },
+    signMessage: async (message, _networkPassphrase, address) => {
+      if (!bridge.signMessage) throw new WalletError("The test wallet bridge cannot sign messages.", "failed");
+      let raw: string;
+      try {
+        raw = await bridge.signMessage(message);
+      } catch (e) {
+        const text = e instanceof Error ? e.message : String(e);
+        // A bridge that answers "declined" stands for a user who refused in the wallet.
+        throw new WalletError(`The test wallet could not sign: ${text}`, /declined/i.test(text) ? "rejected" : "failed");
+      }
+      return checkedSignature(raw, message, address);
     },
   };
 }

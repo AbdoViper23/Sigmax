@@ -209,6 +209,14 @@ describe("record view", () => {
     expect(v.rows[0]).toMatchObject({ kind: "entry", indexed: true });
   });
 
+  it("knows the copies are indexed from the signal's own count, not from public trades (which leave out open trades)", () => {
+    // The relay's public record lists no swap of an open trade: the signal's count is what tells.
+    const v = recordView({ ...base, recentSignals: [sig("s1", 1, "relay")], recentTrades: [] }, [sent], now);
+    expect(v.tradesUpdating).toBe(false);
+    const behind = recordView({ ...base, recentSignals: [sig("s1", 0, "chain")], recentTrades: [] }, [sent], now);
+    expect(behind.tradesUpdating).toBe(true);
+  });
+
   it("carries the relay's reason codes onto the row", () => {
     const v = recordView({ ...base, recentSignals: [{ ...sig("s9", 0, "relay"), reasons: { below_min_size: 2 } }] }, [], now);
     expect(v.rows[0]!.reasons).toEqual({ below_min_size: 2 });

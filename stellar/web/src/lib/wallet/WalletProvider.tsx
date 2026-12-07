@@ -104,12 +104,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(() => {
     epoch.current++;
+    // The leader's private session and notebook key end with the connection (`lib/session.ts`).
+    if (address) window.dispatchEvent(new CustomEvent("sigmax:wallet-disconnect", { detail: address }));
     writeFlag(storageKeys.walletDisconnected, true);
     setAddress(null);
     setStatus("disconnected");
     setError(null);
     setNetworkOk(true);
-  }, []);
+  }, [address]);
 
   const signer = useMemo<Signer>(
     () => async (txXdr, networkPassphrase) => {
@@ -120,9 +122,18 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [address],
   );
 
+  const signMessage = useCallback(
+    async (message: string) => {
+      const adapter = adapterRef.current;
+      if (!adapter || !address) throw new WalletError("Connect your wallet first.", "failed");
+      return adapter.signMessage(message, deployment.networkPassphrase, address);
+    },
+    [address],
+  );
+
   const value = useMemo<WalletState>(
-    () => ({ address, status, networkOk, error, unavailable, kind, connect, disconnect, signer }),
-    [address, status, networkOk, error, unavailable, kind, connect, disconnect, signer],
+    () => ({ address, status, networkOk, error, unavailable, kind, connect, disconnect, signer, signMessage }),
+    [address, status, networkOk, error, unavailable, kind, connect, disconnect, signer, signMessage],
   );
 
   return <WalletContext.Provider value={value}>{children}</WalletContext.Provider>;

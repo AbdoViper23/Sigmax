@@ -6,20 +6,26 @@
  *   1. seal the signal in this browser to the encryption key read from the Enclave Registry now,
  *   2. post the ciphertext to the relay under the leader-bound commitment,
  *   3. commit `inner` and the ciphertext hash from the leader's wallet (`chain.commitSignal`),
- *   4. follow the relay's job (`useSignalJob`) until it is final.
+ *   4. follow the relay's job (`useOwnJob`) until it is final.
  * When the job ends unfinished (`partial`, `failed`, or the relay no longer knows it), the sealed
  * signal is posted again, at most `MAX_REPOSTS` times, while it is still held in memory. It is held
  * in a ref only, never in state, the query cache, storage or a log, and dropped once the run settles.
+ *
+ * The leader's own reads go with the session token when the leader unlocked it (`lib/session.ts`):
+ * the job then keeps each vault's amounts, and the record its `holdings`. Without it they are the
+ * public answers, and the page shows what those carry. Once the commit is on-chain, the signal's
+ * full details go to `onCommitted` (the studio keeps them in the leader's notebook, `lib/notebook.ts`).
  */
 
 import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { reasonText } from "./copy";
 import { chain, deployment, SHARE_ORIGIN } from "./deployment";
 import { errorMessage, plural } from "./format";
-import { qk, useLeader, useSignalJob } from "./queries";
+import type { SignalNote } from "./notebook";
+import { qk } from "./queries";
 import { FINAL_JOB_STATUSES, relay, RelayError, type LeaderDetail, type LeaderSignal, type SignalJob, type VaultResult } from "./relay";
 import { loadList, saveList, storageKeys } from "./storage";
 import { describeTxError, trackSigner, type TxProblem } from "./tx";
@@ -156,6 +162,59 @@ export function closeEntryRef(pair: string, sessionEntries: ReadonlyMap<string, 
   return latest && HEX32.test(latest) ? latest : NO_ENTRY_REF;
 }
 
+// -- the leader's own reads ------------------------------------------------------------------------
+
+/**
+ * Query keys of the studio's own reads. Never under `qk.leader(address)` or `qk.job(commitment)`:
+ * an answer made with the leader's token must not land in a cache the public pages read.
+ */
+export const studioKeys = {
+  leader: (address: string) => ["studio", "leader", address] as const,
+  job: (commitment: string, own: boolean) => ["studio", "job", commitment, own ? "own" : "public"] as const,
+  openPositions: (address: string) => ["studio", "positions", address, "open"] as const,
+};
+
+/**
+ * A relay job, polled every 3 s until it is final. With the leader's `token` (read at fetch time)
+ * it keeps each vault's amounts; once the leader unlocks, the key changes and it is read again.
+ */
+export function useOwnJob(commitment: string | null, token: string | null) {
+  const own = !!token;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  return useQuery({
+    queryKey: studioKeys.job(commitment ?? "", own),
+    queryFn: ({ signal }) => relay.job(commitment!, { signal, token: own ? tokenRef.current : null }),
+    // Unlocking mid-run switches keys: keep showing the same job's public answer until the own one arrives.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === commitment ? prev : undefined),
+    enabled: !!commitment,
+    refetchInterval: (q) => (q.state.data && FINAL_JOB_STATUSES.includes((q.state.data as SignalJob).status) ? false : 3000),
+    staleTime: 0,
+  });
+}
+
+/**
+ * The leader's record for the studio. With the session `token`: the leader's own answer (adds
+ * `holdings`, and its open trades' swaps), under the studio's own key. Without it: the public
+ * answer, shared with the profile page.
+ */
+export function useStudioLeader(address: string, token: string | null) {
+  const own = !!token;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  return useQuery({
+    queryKey: own ? studioKeys.leader(address) : qk.leader(address),
+    queryFn: ({ signal }) => relay.leader(address, { signal, token: own ? tokenRef.current : null }),
+    staleTime: 30_000,
+  });
+}
+
+/** Read the leader's record again, the public and the studio's own. */
+export function invalidateLeader(queryClient: ReturnType<typeof useQueryClient>, address: string) {
+  void queryClient.invalidateQueries({ queryKey: qk.leader(address) });
+  void queryClient.invalidateQueries({ queryKey: studioKeys.leader(address) });
+}
+
 // -- the publish run -----------------------------------------------------------------------------
 
 /** How often a sealed signal is posted again when the relay did not finish it. */
@@ -207,11 +266,34 @@ const IDLE: Omit<PublishRun, "job"> = {
   closeBps: null,
 };
 
+/** The details a published signal had, for the leader's notebook. */
+export function signalNote(v: PublishInput, sizeBps: number, commitment: string, at: number, entryRef?: string, commitTx?: string): SignalNote {
+  const note: SignalNote = { commitment, kind: v.kind, base: v.base, quote: v.quote, sizeBps, at };
+  if (v.kind === "entry") {
+    const tp = v.takeProfit.trim();
+    const sl = v.stopLoss.trim();
+    if (tp) note.takeProfit = tp;
+    if (sl) note.stopLoss = sl;
+  } else if (entryRef) note.entryRef = entryRef;
+  if (commitTx) note.commitTx = commitTx;
+  return note;
+}
+
+export interface PublishOptions {
+  /** The leader's session token, when unlocked: the job then keeps each vault's amounts. */
+  token?: string | null;
+  /** The commit is on-chain: the signal's full details, for the leader's own notebook. Never logged or sent in the clear. */
+  onCommitted?: (note: SignalNote) => void;
+}
+
 /**
  * One leader's publishing. Mount it under a component keyed by the leader's address: another
  * account then starts from its own history and nothing of the previous account's run.
  */
-export function usePublish(leader: string | null, signer: Parameters<typeof chain.commitSignal>[1]) {
+export function usePublish(leader: string | null, signer: Parameters<typeof chain.commitSignal>[1], opts: PublishOptions = {}) {
+  const token = opts.token ?? null;
+  const onCommitted = useRef(opts.onCommitted);
+  onCommitted.current = opts.onCommitted;
   const queryClient = useQueryClient();
   const [run, setRun] = useState(IDLE);
   const [history, setHistory] = useState<SentSignal[]>(() => (leader ? loadHistory(leader) : []));
@@ -222,7 +304,8 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   const sessionEntries = useRef(new Map<string, string>());
 
   // Polled while copying; kept (final, so no longer polled) once settled, unless the relay lost it.
-  const job = useSignalJob(run.step === "copying" || (run.step === "settled" && !run.jobLost) ? run.commitment : null);
+  const job = useOwnJob(run.step === "copying" || (run.step === "settled" && !run.jobLost) ? run.commitment : null, token);
+  const jobKey = useCallback((commitment: string) => studioKeys.job(commitment, !!token), [token]);
 
   const settle = useCallback((lost = false) => {
     sealed.current = null;
@@ -243,20 +326,20 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
     reposting.current = true;
     const commitment = run.commitment;
     void relay
-      .postSignal(held.commitmentHex, held.ciphertextHex)
+      .postSignal(held.commitmentHex, held.ciphertextHex, { token })
       .then((fresh) => {
         // Seed the cache with the re-opened job, so polling resumes from a non-final status.
-        queryClient.setQueryData(qk.job(commitment), fresh);
+        queryClient.setQueryData(jobKey(commitment), fresh);
         setRun((r) => (r.commitment === commitment ? { ...r, reposts: r.reposts + 1 } : r));
       })
       .catch(() => {
         setRun((r) => (r.commitment === commitment ? { ...r, reposts: r.reposts + 1 } : r));
-        void queryClient.invalidateQueries({ queryKey: qk.job(commitment) });
+        void queryClient.invalidateQueries({ queryKey: jobKey(commitment) });
       })
       .finally(() => {
         reposting.current = false;
       });
-  }, [run.step, run.commitment, run.reposts, job.data?.status, job.isError, job.dataUpdatedAt, job.errorUpdatedAt, queryClient, settle]);
+  }, [run.step, run.commitment, run.reposts, job.data?.status, job.isError, job.dataUpdatedAt, job.errorUpdatedAt, queryClient, settle, token, jobKey]);
 
   /** `latestCommitment`: the leader's latest signal on the relay, the close's fallback reference. */
   const publish = useCallback(
@@ -268,6 +351,7 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
       sealed.current = null;
       const pair = pairKey(v.base, v.quote);
       setRun({ ...IDLE, step: "sealing", kind: v.kind, base: v.base, quote: v.quote, closeBps: isClose ? sizeBps : null });
+      const entryRef = isClose ? closeEntryRef(pair, sessionEntries.current, latestCommitment) : undefined;
       try {
         const input: SignalInput = {
           kind: v.kind,
@@ -277,7 +361,7 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
           sizeBps,
           takeProfit: isClose ? undefined : v.takeProfit.trim() || undefined,
           stopLoss: isClose ? undefined : v.stopLoss.trim() || undefined,
-          entryRef: isClose ? closeEntryRef(pair, sessionEntries.current, latestCommitment) : undefined,
+          entryRef,
         };
         // Read fresh, not from the cache: a key rotated a minute ago must not get this signal.
         const key = await chain.enclaveEncryptionKey();
@@ -286,8 +370,8 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
         sealed.current = { commitmentHex: prepared.commitmentHex, ciphertextHex: prepared.ciphertextHex };
 
         setRun((r) => ({ ...r, step: "sending" }));
-        const first = await relay.postSignal(prepared.commitmentHex, prepared.ciphertextHex);
-        queryClient.setQueryData(qk.job(prepared.commitmentHex), first);
+        const first = await relay.postSignal(prepared.commitmentHex, prepared.ciphertextHex, { token });
+        queryClient.setQueryData(jobKey(prepared.commitmentHex), first);
         setRun((r) => ({ ...r, commitment: prepared.commitmentHex }));
 
         // The wallet commits sha256(plaintext) and sha256(ciphertext); the registry stores the
@@ -298,15 +382,18 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
         });
         const sent = await chain.commitSignal(leader, tracked, prepared);
         if (!isClose) sessionEntries.current.set(pair, prepared.commitmentHex);
-        setHistory(rememberSignal(leader, { commitment: prepared.commitmentHex, kind: v.kind, at: Date.now(), commitTx: sent.hash }));
+        const at = Date.now();
+        setHistory(rememberSignal(leader, { commitment: prepared.commitmentHex, kind: v.kind, at, commitTx: sent.hash }));
         setRun((r) => ({ ...r, step: "copying", commitTx: sent.hash }));
-        void queryClient.invalidateQueries({ queryKey: qk.leader(leader) });
+        invalidateLeader(queryClient, leader);
+        // The commit is on-chain: now, not before, the details go to the leader's notebook.
+        onCommitted.current?.(signalNote(v, sizeBps, prepared.commitmentHex, at, entryRef, sent.hash));
       } catch (e) {
         sealed.current = null;
         setRun((r) => ({ ...r, step: "error", failedStep: r.step, error: publishProblem(e, r.step) }));
       }
     },
-    [leader, signer, queryClient],
+    [leader, signer, queryClient, token, jobKey],
   );
 
   // A finished run keeps its outcome in this browser's history (the last close's outcome, the
@@ -315,7 +402,7 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   useEffect(() => {
     if (run.step !== "settled" || !leader) return;
     if (run.commitment && settledResults) setHistory(rememberOutcome(leader, run.commitment, settledResults));
-    void queryClient.invalidateQueries({ queryKey: qk.leader(leader) });
+    invalidateLeader(queryClient, leader);
   }, [run.step, run.commitment, settledResults, leader, queryClient]);
 
   const reset = useCallback(() => {
@@ -497,7 +584,6 @@ export interface RecordView {
 export function recordView(data: LeaderDetail, history: SentSignal[], now = Date.now()): RecordView {
   const sent = new Map(history.map((h) => [h.commitment, h]));
   const indexedCopies = new Map(data.recentSignals.map((s) => [s.commitment, s.vaults.submitted]));
-  const tradesOf = (c: string) => data.recentTrades.filter((t) => t.signal === c).length;
   const fresh = (h: SentSignal) => now - h.at < INDEX_GRACE_MS;
 
   const fromBrowser = (h: SentSignal | undefined): Copies | null =>
@@ -520,8 +606,9 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
   rows.sort((a, b) => time(b) - time(a));
 
   const signalsUpdating = history.some((h) => h.commitTx && fresh(h) && !indexedCopies.has(h.commitment));
-  // The index lists the latest 50 trades: a signal copied into more vaults is checked against 20.
-  const tradesUpdating = history.some((h) => h.copied && h.copied.length > 0 && fresh(h) && tradesOf(h.commitment) < Math.min(h.copied.length, 20));
+  // Copies the index has counted for the signal itself (`recentTrades` leaves out the swaps of open
+  // trades for anyone but the leader, so it cannot tell whether the index caught up).
+  const tradesUpdating = history.some((h) => h.copied && h.copied.length > 0 && fresh(h) && (indexedCopies.get(h.commitment) ?? 0) < h.copied.length);
   return { rows, signalsUpdating, tradesUpdating };
 }
 
@@ -529,8 +616,8 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
  * The leader's record for the studio: the relay's index merged with this browser's history. While
  * the index lags behind a publish, it is read again every few seconds (for `INDEX_GRACE_MS` at most).
  */
-export function useStudioRecord(address: string, history: SentSignal[]) {
-  const leader = useLeader(address);
+export function useStudioRecord(address: string, history: SentSignal[], token: string | null = null) {
+  const leader = useStudioLeader(address, token);
   const view = leader.data ? recordView(leader.data, history) : null;
   const lagging = !!view && (view.signalsUpdating || view.tradesUpdating);
   const { refetch } = leader;

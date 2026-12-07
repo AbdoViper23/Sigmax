@@ -12,11 +12,13 @@ import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 import { formatDateTime, formatRelative, plural, shortAddress } from "@/lib/format";
 import { signalScale } from "@/lib/leaders";
 import { RelayError, type LeaderDetail, type LeaderSignal } from "@/lib/relay";
+import type { SignalNote } from "@/lib/notebook";
 import { signalsTotal, type Copies, type RecordRow, type RecordView } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 import { SignalRow } from "@/components/leaders/SignalList";
 
 import { FirstSignalSteps } from "./FirstSignalSteps";
+import { NoteLine } from "./PrivateNotes";
 
 /** Rows shown before "Show all": phones (below 768 px) and wider screens, as on the profile. */
 const FIRST = { narrow: 3, wide: 10 } as const;
@@ -28,7 +30,21 @@ const FIRST = { narrow: 3, wide: 10 } as const;
  * never contradicts the result shown above it. The list shows 3 rows on phones and 10 on wider
  * screens until "Show all", and says "Latest N of M" whenever the relay lists fewer than all.
  */
-export function LeaderRecord({ leader, view, className }: { leader: UseQueryResult<LeaderDetail>; view: RecordView | null; className?: string }) {
+export function LeaderRecord({
+  leader,
+  view,
+  notes,
+  notebook,
+  className,
+}: {
+  leader: UseQueryResult<LeaderDetail>;
+  view: RecordView | null;
+  /** The leader's private signal details by commitment, shown under each signal (studio only). */
+  notes?: ReadonlyMap<string, SignalNote>;
+  /** Where those details stand, above the list (the notebook's state and its unlock button). */
+  notebook?: ReactNode;
+  className?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   if (leader.isPending) return <RecordShell className={className}><LoadingState label="Reading your record…" rows={4} /></RecordShell>;
   if (leader.isError) {
@@ -83,6 +99,7 @@ export function LeaderRecord({ leader, view, className }: { leader: UseQueryResu
       </p>
 
       <div className="flex flex-col gap-2">
+        {notebook}
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <h3 className="font-semibold" id="recent-signals-title">
             Recent signals
@@ -96,10 +113,18 @@ export function LeaderRecord({ leader, view, className }: { leader: UseQueryResu
         <ol className="flex flex-col divide-y rounded-xl border bg-card" aria-labelledby="recent-signals-title" data-testid="recent-signals">
           {rows.map((r, i) => {
             const hide = cn(!expanded && i >= FIRST.narrow && "max-md:hidden", !expanded && i >= FIRST.wide && "md:hidden");
+            const note = notes?.get(r.commitment);
             return r.indexed && r.seq !== undefined && r.tx && r.copies ? (
-              <SignalRow key={r.commitment} signal={asSignal(r, r.copies)} scale={scale} kind={r.kind} className={hide} />
+              <SignalRow
+                key={r.commitment}
+                signal={asSignal(r, r.copies)}
+                scale={scale}
+                kind={r.kind ?? note?.kind}
+                status={note ? <NoteLine note={note} /> : undefined}
+                className={hide}
+              />
             ) : (
-              <PendingRow key={r.commitment} r={r} className={hide} />
+              <PendingRow key={r.commitment} r={r} note={note} className={hide} />
             );
           })}
         </ol>
@@ -123,7 +148,7 @@ export function LeaderRecord({ leader, view, className }: { leader: UseQueryResu
         )}
         <p className="max-w-[65ch] text-xs text-muted-foreground">
           {fromChainOnly && "Skipped and failed copies, with each vault's reason, are known only for signals Sigmax copied since its index began. "}
-          Entry or close is known for signals sent from this browser; the chain stores only hashes.
+          Entry or close, and each signal&apos;s details, are known from this browser and your private notebook; the chain stores only hashes.
         </p>
       </div>
     </RecordShell>
@@ -176,18 +201,19 @@ function asSignal(r: RecordRow, copies: Copies): LeaderSignal {
 }
 
 /** A signal sent from this browser that the relay's index has not listed yet: same layout as `SignalRow`. */
-function PendingRow({ r, className }: { r: RecordRow; className?: string }) {
+function PendingRow({ r, note, className }: { r: RecordRow; note?: SignalNote; className?: string }) {
   const at = typeof r.at === "number" ? new Date(r.at).toISOString() : r.at;
   return (
     <li className={cn("grid gap-x-6 gap-y-2 px-4 py-3.5 sm:grid-cols-[12.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5", className)} data-testid="signal-row" data-pending="">
       <div>
         <div className="flex items-center gap-2 font-medium">
           New signal
-          {r.kind && <Badge variant="outline">{r.kind === "entry" ? "Entry" : "Close"}</Badge>}
+          {(r.kind ?? note?.kind) && <Badge variant="outline">{(r.kind ?? note?.kind) === "entry" ? "Entry" : "Close"}</Badge>}
         </div>
         <time dateTime={at} title={formatDateTime(at)} className="block text-sm whitespace-nowrap text-muted-foreground">
           Committed {formatRelative(at)}
         </time>
+        {note && <NoteLine note={note} className="mt-1" />}
       </div>
       <div className="min-w-0 text-sm text-muted-foreground">
         {r.copies ? <CopiesText copies={r.copies} /> : "Waiting for the relay's index…"}

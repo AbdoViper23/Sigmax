@@ -1,5 +1,5 @@
 import { CircleAlertIcon, CircleCheckIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { Address } from "@/components/sigmax/Address";
 import { Amount } from "@/components/sigmax/Amount";
@@ -102,9 +102,12 @@ export function PublishProgress({
   run,
   onReset,
   onStartClose,
+  notes,
   className,
 }: {
   run: PublishRun;
+  /** Where the signal's private details went (the leader's notebook, or this browser). */
+  notes?: ReactNode;
   /** After an error: back to the form. */
   onReset: () => void;
   /** Prefill a full close of the run's asset (after a copied entry, or a close that left vaults holding). */
@@ -220,6 +223,8 @@ export function PublishProgress({
       {results.length > 0 && (
         <VaultResults results={results} holdingSymbol={isClose ? run.base : run.quote} isClose={isClose} closeNote={closeNote(run.closeBps)} />
       )}
+
+      {notes}
 
       {(run.commitment || run.commitTx) && (
         <dl className="grid gap-1.5 border-t pt-4 text-sm" data-testid="run-ids">
@@ -384,6 +389,10 @@ function ResultBadge({ status }: { status: VaultResult["status"] }) {
 }
 
 function ResultDetail({ r, closeNote }: { r: VaultResult; closeNote?: string }) {
+  // Without the leader's session the relay leaves out each vault's amounts and transaction.
+  if (r.status === "submitted" && !r.amountIn && !r.tx) {
+    return <span data-testid="result-redacted">Traded. Unlock your trades to see the amounts.</span>;
+  }
   if (r.status === "submitted") {
     return (
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">

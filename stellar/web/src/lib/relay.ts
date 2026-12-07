@@ -4,6 +4,9 @@
  * Existing API: `GET /health`, `POST /signals`, `GET /signals`, `GET /signals/:commitment`.
  * Read API (read-only, built from chain data; shapes from `.claude/web-redesign/SPEC.md`):
  * `GET /leaders`, `GET /leaders/:address`, `GET /vaults?owner=G...`, `GET /vaults/:vault/activity`.
+ * Leader session (`lib/session.ts`): `POST /leaders/:address/session/challenge`,
+ * `POST /leaders/:address/session`, then the token on the leader's own routes, such as
+ * `GET|PUT /leaders/:address/notebook` (`lib/notebook.ts`).
  *
  * Amounts on the wire are decimal strings of base units (7 decimals), never floats. Job times are
  * milliseconds; read-API times are ISO-8601 strings. `toDate` in `format.ts` reads all of them.
@@ -186,18 +189,36 @@ export class RelayError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The answer's JSON body, when there was one (a notebook 409 carries the current `etag`). */
+    readonly body?: unknown,
   ) {
     super(message);
     this.name = "RelayError";
   }
 }
 
-export async function request<T>(path: string, init?: { body?: unknown; signal?: AbortSignal }): Promise<T> {
+export interface RelayRequestInit {
+  /** Sent as JSON. Without `method`, a body makes the request a POST. */
+  body?: unknown;
+  /** Default: GET, or POST when there is a body. */
+  method?: "GET" | "POST" | "PUT";
+  signal?: AbortSignal;
+  /**
+   * A leader session token (`lib/session.ts`), sent as `Authorization: Bearer <token>`. Only for
+   * the leader's own reads and writes; public reads go without it, so they stay cacheable for all.
+   */
+  token?: string | null;
+}
+
+export async function request<T>(path: string, init?: RelayRequestInit): Promise<T> {
   let res: Response;
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) headers["content-type"] = "application/json";
+  if (init?.token) headers.authorization = `Bearer ${init.token}`;
   try {
     res = await fetch(`${RELAY_URL}${path}`, {
-      method: init?.body === undefined ? "GET" : "POST",
-      headers: init?.body === undefined ? undefined : { "content-type": "application/json" },
+      method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),
+      headers: Object.keys(headers).length ? headers : undefined,
       body: init?.body === undefined ? undefined : JSON.stringify(init.body),
       signal: init?.signal,
     });
@@ -206,23 +227,66 @@ export async function request<T>(path: string, init?: { body?: unknown; signal?:
     throw new RelayError("The Sigmax relay did not answer. Check your connection, then try again.", 0);
   }
   const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (!res.ok) throw new RelayError(json?.error ?? `The relay answered HTTP ${res.status}.`, res.status);
+  if (!res.ok) throw new RelayError(json?.error ?? `The relay answered HTTP ${res.status}.`, res.status, json ?? undefined);
   if (json === null) throw new RelayError("The relay sent an empty or unreadable answer.", res.status);
   return json;
 }
 
-type Opts = { signal?: AbortSignal };
+/** `token`: the leader's session token, on routes whose answer depends on it (see `RelayRequestInit.token`). */
+type Opts = { signal?: AbortSignal; token?: string | null };
+
+/** `POST /leaders/:address/session/challenge`: a message to sign; it starts with `Sigmax leader session`. */
+export interface SessionChallenge {
+  message: string;
+  expiresAt: string;
+}
+
+/** `POST /leaders/:address/session`: a bearer token for the leader's own routes (12 hours; a relay restart ends it). */
+export interface SessionToken {
+  token: string;
+  expiresAt: string;
+}
+
+/** `GET /leaders/:address/notebook`: the leader's encrypted notebook; every field null when there is none. */
+export interface NotebookBlob {
+  /** Standard base64 of bytes the relay cannot read. */
+  ciphertext: string | null;
+  /** Hex sha256 of those bytes; send it back as `expect` to write over exactly this version. */
+  etag: string | null;
+  updatedAt: string | null;
+}
+
+const leaderPath = (address: string) => `/leaders/${encodeURIComponent(address)}`;
 
 export const relay = {
   health: (o?: Opts) => request<RelayHealth>("/health", o),
 
-  /** Hand the relay a sealed signal. Idempotent: posting the same commitment again re-runs unfinished vaults. */
-  postSignal: (commitment: string, ciphertext: string) => request<SignalJob>("/signals", { body: { commitment, ciphertext } }),
+  /**
+   * Hand the relay a sealed signal. Idempotent: posting the same commitment again re-runs unfinished
+   * vaults. With the leader's token the answer keeps each vault's amounts.
+   */
+  postSignal: (commitment: string, ciphertext: string, o?: Opts) => request<SignalJob>("/signals", { body: { commitment, ciphertext }, ...o }),
   jobs: (o?: Opts) => request<SignalJob[]>("/signals", o),
+  /** Without the job's leader's token, each vault's tokens, amounts and transaction are left out. */
   job: (commitment: string, o?: Opts) => request<SignalJob>(`/signals/${commitment}`, o),
 
   leaders: (o?: Opts) => request<LeaderSummary[]>("/leaders", o),
-  leader: (address: string, o?: Opts) => request<LeaderDetail>(`/leaders/${encodeURIComponent(address)}`, o),
+  /** With the leader's own token the answer adds `holdings` and the trades of its open positions. */
+  leader: (address: string, o?: Opts) => request<LeaderDetail>(leaderPath(address), o),
+
+  /** A challenge for `address` to sign with its wallet (the relay requires a JSON body, even empty). */
+  sessionChallenge: (address: string, o?: Opts) => request<SessionChallenge>(`${leaderPath(address)}/session/challenge`, { body: {}, ...o }),
+  /** Trade a signed challenge (`signature`: 64 bytes, base64) for a session token. */
+  openSession: (address: string, message: string, signature: string, o?: Opts) =>
+    request<SessionToken>(`${leaderPath(address)}/session`, { body: { message, signature }, ...o }),
+  /** The leader's encrypted notebook (needs its token). */
+  notebook: (address: string, o: Opts & { token: string }) => request<NotebookBlob>(`${leaderPath(address)}/notebook`, o),
+  /**
+   * Store the notebook. `expect`: the etag last read (null: there was none). 409 when it changed
+   * meanwhile (`RelayError.body.etag` is the current one); 403 until the chain knows the leader.
+   */
+  putNotebook: (address: string, ciphertext: string, expect: string | null, o: Opts & { token: string }) =>
+    request<{ etag: string; updatedAt: string }>(`${leaderPath(address)}/notebook`, { method: "PUT", body: { ciphertext, expect }, ...o }),
   vaultsOf: (owner: string, o?: Opts) => request<OwnedVault[]>(`/vaults?owner=${encodeURIComponent(owner)}`, o),
   indexStatus: (o?: Opts) => request<IndexStatus>("/index/status", o),
   vaultActivity: (vault: string, o?: Opts) => request<CopiedTrade[]>(`/vaults/${encodeURIComponent(vault)}/activity`, o),

@@ -5,7 +5,8 @@
  * The bridge: in development builds the app uses `window.__sigmaxTestWallet` when it exists
  * (stellar/web/src/lib/wallet/test-bridge.ts). The harness exposes two Node functions with
  * `exposeFunction` and assembles the bridge from them in an init script, so the secret key never
- * enters the page: the page hands Node an unsigned envelope and gets a signed one back.
+ * enters the page: the page hands Node an unsigned envelope and gets a signed one back. Messages
+ * (the leader's session challenge and notebook key) are signed the same way, as SEP-53.
  */
 
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
@@ -126,17 +127,22 @@ export class Harness {
 /**
  * Install `window.__sigmaxTestWallet` in every page of `ctx`. Signing happens here, in Node, with
  * the client's own `keypairSigner`; the page only ever sees the public key and signed envelopes.
+ * Messages are signed as SEP-53 (`ed25519(sha256("Stellar Signed Message:\n" + message))`, the
+ * SDK's `Keypair.signMessage`, what the relay checks with `Keypair.verifyMessage`) and handed back
+ * as base64, as Freighter's `signMessage` does.
  */
 export async function installWalletBridge(ctx: BrowserContext, wallet: Keypair, network?: string): Promise<void> {
   const sign = keypairSigner(wallet);
   await ctx.exposeFunction("__sigmaxE2eAddress", () => wallet.publicKey());
   await ctx.exposeFunction("__sigmaxE2eSign", (xdr: string, passphrase: string) => sign(xdr, passphrase));
+  await ctx.exposeFunction("__sigmaxE2eSignMessage", (message: string) => Buffer.from(wallet.signMessage(message)).toString("base64"));
   if (network) await ctx.exposeFunction("__sigmaxE2eNetwork", () => network);
   // A string, not a function: tsx compiles functions with `__name` helpers that do not exist in the page.
   await ctx.addInitScript({
     content: `window.__sigmaxTestWallet = {
       address: () => window.__sigmaxE2eAddress(),
       signTransaction: (xdr, passphrase) => window.__sigmaxE2eSign(xdr, passphrase),
+      signMessage: (message) => window.__sigmaxE2eSignMessage(message),
       ${network ? "networkPassphrase: () => window.__sigmaxE2eNetwork()," : ""}
     };`,
   });
