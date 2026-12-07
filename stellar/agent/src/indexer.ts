@@ -49,7 +49,8 @@ import { rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { Deployment } from "@sigmax/stellar-client";
 
 import { mapLimit } from "./concurrency.js";
-import type { IndexStore, RunCounts, StoredTransfer } from "./index-store.js";
+import type { IndexStore, RunCounts, StoredOutcome, StoredTransfer } from "./index-store.js";
+import { outcomeOf } from "./outcomes.js";
 import type { Relay } from "./relay.js";
 import type { VaultSnapshot } from "./vault-snapshot.js";
 
@@ -283,6 +284,7 @@ export class Indexer {
       new Promise<void>((r) => (timer = setTimeout(r, waitMs))),
     ]);
     clearTimeout(timer);
+    this.keepRuns();
     await this.store.save();
   }
 
@@ -590,14 +592,23 @@ export class Indexer {
     });
   }
 
-  /** Copy the per-vault outcome of every run the relay finished into the store. */
+  /**
+   * Copy the per-vault counts and outcomes (status and reason code, never the reason's text) of
+   * every run the relay finished into the store.
+   */
   private keepRuns(): void {
     if (!this.relay) return;
     for (const job of this.relay.list(1_000)) {
       if (job.status !== "done" && job.status !== "partial") continue;
       const counts: RunCounts = { submitted: 0, skipped: 0, failed: 0 };
-      for (const r of job.results) counts[r.status]++;
+      const outcomes: Record<string, StoredOutcome> = {};
+      const fallback = new Date(job.finishedAt ?? job.receivedAt).toISOString();
+      for (const r of job.results) {
+        counts[r.status]++;
+        outcomes[r.vault] = { ...outcomeOf(r), at: r.at === undefined ? fallback : new Date(r.at).toISOString() };
+      }
       this.store.setRun(job.commitment, counts);
+      this.store.setOutcomes(job.commitment, outcomes);
     }
   }
 

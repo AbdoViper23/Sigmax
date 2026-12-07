@@ -106,6 +106,8 @@ export interface VaultResult {
   order?: number;
   /** Channel account that submitted the swap; absent when the relayer's own account did. */
   channel?: string;
+  /** When the relay recorded this result (ms since the epoch). */
+  at?: number;
 }
 
 /** How a signal's last run reached its vaults. */
@@ -477,6 +479,7 @@ export class Relay {
 
   /** Add a vault's result to its job and log it. */
   private record(job: SignalJob, result: VaultResult): void {
+    result.at ??= Date.now();
     job.results.push(result);
     const { vault } = result;
     this.log(

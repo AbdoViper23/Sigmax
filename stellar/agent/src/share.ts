@@ -16,8 +16,13 @@
  *   with `no-store`, so a crawler never keeps zeros that were never counted.
  * - The page has no script, style or image of its own: its CSP is `default-src 'none'`.
  * - A per-leader PNG is rendered only for a leader the read API knows, and cached in memory per
- *   leader, keyed by that leader's current counts. The `?v=` on the `og:image` URL only busts
- *   crawler caches; it is never read here, so a client cannot force a render.
+ *   leader, keyed by that leader's current counts and verified domain. The `?v=` on the `og:image`
+ *   URL only busts crawler caches; it is never read here, so a client cannot force a render.
+ * - A leader whose `home_domain`'s stellar.toml lists the address (`identity.ts`) gets
+ *   "<domain> (verified)" in the title, description, image alt text and image, the domain in full.
+ *   For a leader the read API knows, both routes wait for that check (cached, never rejects), so the
+ *   first crawler after a restart does not keep a card without it, but at most `identityWaitMs`:
+ *   past that the answer shows no domain and is served `no-store`, so no crawler keeps it.
  */
 
 import { createHash } from "node:crypto";
@@ -35,6 +40,7 @@ import {
   renderPng,
   shortAddress,
 } from "./og-image.js";
+import type { IdentityVerifier } from "./identity.js";
 import type { LeaderSummary, ReadApi } from "./read-api.js";
 
 export interface ShareResult {
@@ -51,6 +57,10 @@ export interface ShareOptions {
   publicOrigin: string;
   /** The deployment's network, for example `testnet`. */
   network: string;
+  /** Domain identity checks; absent, no domain is shown. */
+  identity?: Pick<IdentityVerifier, "check">;
+  /** Longest wait for a domain check before answering without it, in ms (default 2 s). */
+  identityWaitMs?: number;
   /** SVG to PNG (default: resvg, `renderPng`). Injectable so tests can count renders. */
   render?: (svg: string) => Buffer;
   now?: () => Date;
@@ -99,7 +109,7 @@ export class SharePages {
    * The handler for `path`, or undefined when it is not under `/l/`. Returning a thunk lets the
    * HTTP layer apply the crawler rate limit before any work is done.
    */
-  route(path: string, ifNoneMatch?: string): (() => ShareResult) | undefined {
+  route(path: string, ifNoneMatch?: string): (() => ShareResult | Promise<ShareResult>) | undefined {
     if (!path.startsWith("/l/")) return undefined;
     const m = /^\/l\/([^/]+)(\/og\.png)?$/.exec(path);
     const address = m ? decode(m[1]!) : undefined;
@@ -107,16 +117,36 @@ export class SharePages {
       return () => html(404, "no-store", notFoundPage());
     }
     const image = m[2] !== undefined;
-    return () => {
+    return async () => {
       if (!this.o.read.ready) return html(503, "no-store", pendingPage(), { "retry-after": "30" });
       const summary = this.o.read.summaryOf(address);
-      return image ? this.image(address, summary, ifNoneMatch) : html(200, PAGE_CACHE, this.page(address, summary));
+      const { domain, known } = summary ? await this.verifiedDomain(address) : { domain: null, known: true };
+      const out = image ? this.image(address, summary, domain, ifNoneMatch) : html(200, PAGE_CACHE, this.page(address, summary, domain));
+      if (!known) out.headers["cache-control"] = "no-store";
+      return out;
     };
+  }
+
+  /**
+   * The leader's home domain when its stellar.toml lists the address, else null. `known` is false
+   * when the check took longer than `identityWaitMs`: the answer goes out without a domain then.
+   */
+  private async verifiedDomain(address: string): Promise<{ domain: string | null; known: boolean }> {
+    if (!this.o.identity) return { domain: null, known: true };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((ok) => (timer = setTimeout(() => ok(undefined), this.o.identityWaitMs ?? 2_000)));
+    try {
+      const id = await Promise.race([this.o.identity.check(address), late]);
+      if (!id) return { domain: null, known: false };
+      return { domain: id.verified && id.homeDomain ? id.homeDomain : null, known: true };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // -- page --------------------------------------------------------------------------------
 
-  private page(address: string, s: LeaderSummary | undefined): string {
+  private page(address: string, s: LeaderSummary | undefined, domain: string | null): string {
     const short = shortAddress(address);
     const net = networkName(this.o.network);
     const asOf = dateFormat.format(this.now());
@@ -130,10 +160,13 @@ export class SharePages {
     if (s) {
       const l = countLabels(s);
       const counts = `${formatCount(s.signals)} ${l.signals}, ${formatCount(s.followers)} ${l.followers}, ${formatCount(s.copiedTrades)} ${l.copiedTrades}`;
-      title = `Leader ${short} on Sigmax`;
+      const verified = domain ? `${domain} (verified)` : null;
+      title = verified ? `Leader ${short}, ${verified}, on Sigmax` : `Leader ${short} on Sigmax`;
       heading = `Leader ${short}`;
-      description = `As of ${asOf} on ${net}: ${counts}. Copy from a vault you own, inside limits only you can change.`;
-      alt = `Sigmax leader ${short}: ${counts}.`;
+      description = verified
+        ? `${verified}. As of ${asOf} on ${net}: ${counts}. Copy from a vault you own, inside limits only you can change.`
+        : `As of ${asOf} on ${net}: ${counts}. Copy from a vault you own, inside limits only you can change.`;
+      alt = verified ? `Sigmax leader ${short}, ${verified}: ${counts}.` : `Sigmax leader ${short}: ${counts}.`;
       version = `${s.signals}-${s.followers}-${s.copiedTrades}`;
     } else {
       title = `New leader ${short} on Sigmax`;
@@ -179,15 +212,15 @@ export class SharePages {
 
   // -- image -------------------------------------------------------------------------------
 
-  private image(address: string, s: LeaderSummary | undefined, ifNoneMatch: string | undefined): ShareResult {
-    const img = s ? this.leaderImage(address, s) : (this.generic ??= this.make("generic", genericCardSvg()));
+  private image(address: string, s: LeaderSummary | undefined, domain: string | null, ifNoneMatch: string | undefined): ShareResult {
+    const img = s ? this.leaderImage(address, s, domain) : (this.generic ??= this.make("generic", genericCardSvg()));
     const headers = { "cache-control": IMAGE_CACHE, etag: img.etag, "x-content-type-options": "nosniff" };
     if (ifNoneMatch !== undefined && matches(ifNoneMatch, img.etag)) return { status: 304, headers, body: "" };
     return { status: 200, headers: { "content-type": "image/png", "content-length": String(img.png.length), ...headers }, body: img.png };
   }
 
-  private leaderImage(address: string, s: LeaderSummary): CachedImage {
-    const key = `${s.signals}:${s.followers}:${s.copiedTrades}:${this.o.network}`;
+  private leaderImage(address: string, s: LeaderSummary, domain: string | null): CachedImage {
+    const key = `${s.signals}:${s.followers}:${s.copiedTrades}:${this.o.network}:${domain ?? ""}`;
     let img = this.images.get(address);
     if (img?.key !== key) {
       img = this.make(
@@ -198,6 +231,7 @@ export class SharePages {
           followers: s.followers,
           copiedTrades: s.copiedTrades,
           networkLine: `Live on ${networkName(this.o.network)}`,
+          verifiedDomain: domain,
         }),
       );
     }

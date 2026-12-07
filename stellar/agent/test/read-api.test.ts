@@ -192,8 +192,10 @@ describe("read API", () => {
       copiedTrades: 0,
       homeDomain: null,
       verified: false,
+      signalsTotal: 0,
       recentSignals: [],
       recentTrades: [],
+      holdings: {},
     });
     expect((await get("/leaders/not-an-address")).status).toBe(400);
   });
@@ -419,5 +421,167 @@ describe("read API", () => {
     });
     const res = await handler({ method: "GET", url: "/leaders", ip: "x", body: async () => "" });
     expect(res.status).toBe(404);
+  });
+});
+
+describe("read API: outcomes, reasons and completeness", () => {
+  const T1 = Date.parse("2026-12-01T10:00:00Z");
+  const T2 = Date.parse("2026-12-02T10:00:00Z");
+  const jobs = (): SignalJob[] => [
+    {
+      commitment: SIG_A,
+      receivedAt: 1,
+      status: "done",
+      finishedAt: T1 + 5_000,
+      results: [
+        { vault: V1, status: "submitted", attempts: 1, tx: "t1", at: T1 },
+        { vault: V2, status: "submitted", attempts: 1, tx: "t2", at: T1 + 1_000 },
+      ],
+    },
+    {
+      commitment: SIG_B,
+      receivedAt: 2,
+      status: "partial",
+      finishedAt: T2 + 5_000,
+      results: [
+        { vault: V1, status: "submitted", attempts: 1, tx: "t3", at: T2 },
+        { vault: V2, status: "skipped", attempts: 1, reason: "asset XLM is not in the vault policy", at: T2 + 1_000 },
+        { vault: V3, status: "failed", attempts: 3, reason: "simulation failed: trapped at 0.1234", at: T2 + 2_000 },
+      ],
+    },
+  ];
+
+  it("counts a relay-run signal's vaults that were not copied by reason code, and leaves reasons out where it kept none", async () => {
+    const w = world({ jobs: jobs().slice(1) });
+    await w.sync();
+    const body = (await api(w.read)(`/leaders/${LEADER}`)).body as LeaderDetail;
+    const [b, a] = body.recentSignals;
+    expect(b).toMatchObject({ commitment: SIG_B, vaults: { submitted: 1, skipped: 1, failed: 1, source: "relay" }, reasons: { unsupported: 1, other: 1 } });
+    // Seen on-chain only: no outcomes, no reasons.
+    expect(a!.vaults.source).toBe("chain");
+    expect(a).not.toHaveProperty("reasons");
+  });
+
+  it("serves reasons {} for a run where every vault copied", async () => {
+    const w = world({ jobs: jobs().slice(0, 1) });
+    await w.sync();
+    expect(w.read.leader(LEADER).recentSignals.find((s) => s.commitment === SIG_A)!.reasons).toEqual({});
+  });
+
+  it("serves a vault's outcomes newest first, from the kept data once the relay forgot the job", async () => {
+    const w = world({ jobs: jobs() });
+    await w.sync();
+    w.jobs.clear();
+    const get = api(w.read);
+    expect((await get(`/vaults/${V2}/outcomes`)).body).toEqual([
+      { signal: SIG_B, signalSeq: 2, status: "skipped", reason: "unsupported", at: new Date(T2 + 1_000).toISOString() },
+      { signal: SIG_A, signalSeq: 1, status: "copied", reason: null, at: new Date(T1 + 1_000).toISOString() },
+    ]);
+    expect((await get(`/vaults/${V3}/outcomes`)).body).toEqual([
+      { signal: SIG_B, signalSeq: 2, status: "failed", reason: "other", at: new Date(T2 + 2_000).toISOString() },
+    ]);
+    // The signal summary reads the same kept outcomes.
+    expect(w.read.leader(LEADER).recentSignals[0]!.reasons).toEqual({ unsupported: 1, other: 1 });
+    // Never the relay's or the enclave's text.
+    const all = JSON.stringify([(await get(`/leaders/${LEADER}`)).body, (await get(`/vaults/${V2}/outcomes`)).body, (await get(`/vaults/${V3}/outcomes`)).body]);
+    expect(all).not.toMatch(/vault policy|XLM is|trapped|0\.1234/);
+  });
+
+  it("caps a vault's outcomes, and answers [] for a vault with none, 404 for a non-vault and 400 for a bad address", async () => {
+    const w = world({ jobs: jobs() });
+    await w.sync();
+    const capped = new ReadApi({ store: w.store, snapshot: w.snapshot, indexer: w.indexer, vaultOutcomes: 1 });
+    expect(capped.outcomes(V1).map((o) => o.signal)).toEqual([SIG_B]);
+    const get = api(w.read);
+    expect((await get(`/vaults/${LATE}/outcomes`)).status).toBe(404);
+    expect((await get("/vaults/nope/outcomes")).status).toBe(400);
+    const fresh = world();
+    await fresh.sync();
+    expect((await api(fresh.read)(`/vaults/${V1}/outcomes`)).body).toEqual([]);
+  });
+
+  it("gives every trade its signal's seq, null for a signal outside the indexed history", async () => {
+    const outside = "dd".repeat(32);
+    const w = world({ extra: [swapEvent({ ledger: 600, vault: V2, signal: outside, leader: LEADER, tx: "t9" })] });
+    await w.sync();
+    const body = w.read.leader(LEADER);
+    expect(body.recentTrades.map((t) => [t.tx, t.signalSeq])).toEqual([
+      ["t9", null],
+      ["t3", 2],
+      ["t2", 1],
+      ["t1", 1],
+    ]);
+    expect(w.read.activity(V1).map((t) => [t.tx, t.signalSeq])).toEqual([
+      ["t3", 2],
+      ["t1", 1],
+    ]);
+  });
+
+  it("counts follower vaults holding each token, from the snapshot", async () => {
+    const w = world();
+    await w.sync();
+    // V1 holds USDC and XLM, V2 USDC only; V3 follows another leader.
+    expect(w.read.leader(LEADER).holdings).toEqual({ [USDC]: { vaults: 2 }, [XLM]: { vaults: 1 } });
+    expect(w.read.leader(OTHER_LEADER).holdings).toEqual({ [USDC]: { vaults: 1 }, [XLM]: { vaults: 0 } });
+    expect(w.read.leader(LONER).holdings).toEqual({});
+    w.vaults[V1]!.xlm = 0n;
+    await w.snapshot.refresh();
+    expect(w.read.leader(LEADER).holdings[XLM]).toEqual({ vaults: 0 });
+  });
+
+  it("lists the newest 200 signals by default and gives the total beside them", async () => {
+    const extra = Array.from({ length: 204 }, (_, i) => signalEvent({ ledger: 700 + i, leader: LONER, commitment: (i + 1).toString(16).padStart(64, "0"), seq: i + 2 }));
+    const w = world({ extra });
+    await w.sync();
+    const loner = w.read.leader(LONER);
+    expect(loner.signalsTotal).toBe(205);
+    expect(loner.signalsTotal).toBe(loner.signals);
+    expect(loner.recentSignals).toHaveLength(200);
+    expect(loner.recentSignals[0]!.seq).toBe(205);
+    expect(w.read.leader(LEADER)).toMatchObject({ signals: 2, signalsTotal: 2 });
+  });
+});
+
+describe("read API: masking while a signal has no copy", () => {
+  const T = Date.parse("2026-12-03T10:00:00Z");
+  // SIG_C (LONER's) has no swap on-chain; V1 and V2 skip it for reasons that hint at its pair or side.
+  const zeroCopy = (): SignalJob => ({
+    commitment: SIG_C,
+    receivedAt: 1,
+    status: "done",
+    finishedAt: T + 5_000,
+    results: [
+      { vault: V1, status: "skipped", attempts: 1, reason: "vault holds none of the asset to sell", at: T },
+      { vault: V2, status: "skipped", attempts: 1, reason: "asset XLM is not in the vault policy", at: T },
+      { vault: V3, status: "skipped", attempts: 1, reason: "vault is paused", at: T },
+    ],
+  });
+
+  it("serves no_balance and unsupported as other in reasons and in a vault's outcomes, from the job and from the kept data", async () => {
+    const w = world({ jobs: [zeroCopy()] });
+    await w.sync();
+    const get = api(w.read);
+    const reasons = () => w.read.leader(LONER).recentSignals.find((s) => s.commitment === SIG_C)!.reasons;
+    expect(reasons()).toEqual({ other: 2, paused: 1 });
+    expect((await get(`/vaults/${V1}/outcomes`)).body).toEqual([{ signal: SIG_C, signalSeq: 1, status: "skipped", reason: "other", at: new Date(T).toISOString() }]);
+    expect(((await get(`/vaults/${V2}/outcomes`)).body as { reason: string }[])[0]!.reason).toBe("other");
+    expect(((await get(`/vaults/${V3}/outcomes`)).body as { reason: string }[])[0]!.reason).toBe("paused");
+    w.jobs.clear();
+    expect(reasons()).toEqual({ other: 2, paused: 1 });
+    // The true codes are what is kept.
+    expect(w.store.outcomesOf(SIG_C)).toMatchObject({ [V1]: { reason: "no_balance" }, [V2]: { reason: "unsupported" } });
+  });
+
+  it("serves the true codes once a copy of the signal is on-chain", async () => {
+    const w = world({ jobs: [zeroCopy()] });
+    await w.sync();
+    w.jobs.clear();
+    // Another relay's vault copies it later: the swap is public, so is its pair and side.
+    w.rpc.state.latest = 1_100;
+    w.rpc.state.events.push(swapEvent({ ledger: 1_050, vault: V3, signal: SIG_C, leader: LONER, tx: "t7" }));
+    while (await w.indexer.tick());
+    expect(w.read.leader(LONER).recentSignals[0]!.reasons).toEqual({ no_balance: 1, unsupported: 1, paused: 1 });
+    expect(w.read.outcomes(V1)[0]!.reason).toBe("no_balance");
+    expect(w.read.outcomes(V2)[0]!.reason).toBe("unsupported");
   });
 });

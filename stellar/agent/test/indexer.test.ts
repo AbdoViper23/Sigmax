@@ -104,7 +104,7 @@ describe("indexer", () => {
     rpc.state.events.push(swapEvent({ ledger: 1_100, vault: V1, signal: SIG_B, leader: LEADER }));
     rpc.events.mockClear();
     const second = setup(rpc, chain, { file });
-    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals; next ledger 1001$/);
+    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001$/);
     await catchUp(second.indexer);
 
     // One window: registry and factory, then the vaults' swaps.
@@ -409,7 +409,7 @@ describe("indexer", () => {
     rpc.state.events.push(transferEvent({ ledger: 1_050, vault: V2, kind: "withdraw", token: XLM, account: OWNER, amount: 10n }));
     rpc.events.mockClear();
     const next = setup(rpc, chain, { file, maxWindow: 300, maxRequestsPerTick: 1 });
-    expect(await next.store.load()).toMatch(/loaded 1 signals, 3 vaults, 2 swaps, 0 deposits and withdrawals; next ledger 1001; migrated from schema 1/);
+    expect(await next.store.load()).toMatch(/loaded 1 signals, 3 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001; migrated from schema 1, deposits and withdrawals to be back-filled; then from schema 2/);
     await next.snapshot.refresh();
 
     // The first tick reads one back-fill window and is not caught up: the read API keeps answering 503.
@@ -424,7 +424,7 @@ describe("indexer", () => {
     // A restart in the middle resumes the back-fill where it stopped.
     await next.indexer.stop();
     const resumed = setup(rpc, chain, { file, maxWindow: 300 });
-    expect(await resumed.store.load()).toMatch(/1 deposits and withdrawals; next ledger 1001$/);
+    expect(await resumed.store.load()).toMatch(/1 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001$/);
     expect(resumed.store.backfill).toMatchObject({ next: 462, until: 1_001 });
     await resumed.snapshot.refresh();
     await catchUp(resumed.indexer);
@@ -455,7 +455,7 @@ describe("indexer", () => {
 
     await resumed.indexer.stop();
     const saved = JSON.parse(await readFile(file, "utf-8")) as { schema: number; backfill: unknown; transfers: unknown[] };
-    expect(saved).toMatchObject({ schema: 2, backfill: null });
+    expect(saved).toMatchObject({ schema: 3, backfill: null, outcomes: {} });
     expect(saved.transfers).toHaveLength(4);
   });
 
@@ -473,6 +473,104 @@ describe("indexer", () => {
     await catchUp(indexer);
     expect(store.transfers).toHaveLength(1);
     expect(store.transfersFrom).toBe(112);
+  });
+
+  it("keeps each vault's outcome of a relay run as codes, and serves them after a restart without the job", async () => {
+    const file = join(dir, "index.json");
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const t = Date.parse("2026-12-05T08:00:00Z");
+    const job: SignalJob = {
+      commitment: SIG_A,
+      receivedAt: t - 9_000,
+      status: "done",
+      finishedAt: t + 9_000,
+      results: [
+        { vault: V1, status: "submitted", attempts: 1, tx: "x1", at: t },
+        { vault: V2, status: "skipped", attempts: 1, reason: "asset XLM is not in the vault policy" },
+      ],
+    };
+    const first = setup(rpc, chain, { file, relay: { list: () => [job] } });
+    await catchUp(first.indexer);
+    await first.indexer.stop();
+
+    const raw = await readFile(file, "utf-8");
+    expect(JSON.parse(raw)).toMatchObject({
+      schema: 3,
+      runs: { [SIG_A]: { submitted: 1, skipped: 1, failed: 0 } },
+      outcomes: {
+        [SIG_A]: {
+          [V1]: { status: "copied", reason: null, at: new Date(t).toISOString() },
+          // No time of its own: the job's finish.
+          [V2]: { status: "skipped", reason: "unsupported", at: new Date(t + 9_000).toISOString() },
+        },
+      },
+    });
+    expect(raw).not.toMatch(/vault policy|XLM is/);
+
+    // A restart: the relay has no jobs any more.
+    const second = setup(rpc, chain, { file });
+    expect(await second.store.load()).toMatch(/1 signals with per-vault outcomes/);
+    await catchUp(second.indexer);
+    await second.snapshot.refresh();
+    const read = new ReadApi({ store: second.store, snapshot: second.snapshot, indexer: second.indexer });
+    expect(read.outcomes(V2)).toEqual([{ signal: SIG_A, signalSeq: 1, status: "skipped", reason: "unsupported", at: new Date(t + 9_000).toISOString() }]);
+    expect(read.leader(LEADER).recentSignals[0]).toMatchObject({ vaults: { submitted: 1, skipped: 1, failed: 0, source: "relay" }, reasons: { unsupported: 1 } });
+  });
+
+  it("writes the outcome of a run that finished after the last poll when it stops", async () => {
+    const file = join(dir, "index.json");
+    const jobs: SignalJob[] = [];
+    const { indexer } = setup(fakeRpc({ events: history() }), snapshotChain({}), { file, relay: { list: () => jobs } });
+    await catchUp(indexer);
+    jobs.push({ commitment: SIG_A, receivedAt: 1, status: "partial", finishedAt: 2, results: [{ vault: V1, status: "failed", attempts: 3, reason: "boom", at: 2 }] });
+    await indexer.stop();
+    const saved = JSON.parse(await readFile(file, "utf-8")) as { outcomes: Record<string, unknown> };
+    expect(saved.outcomes[SIG_A]).toEqual({ [V1]: { status: "failed", reason: "other", at: new Date(2).toISOString() } });
+  });
+
+  it("replaces a signal's outcomes when a re-run finishes, and leaves the file alone when nothing changed", async () => {
+    const job: SignalJob = { commitment: SIG_A, receivedAt: 1, status: "partial", finishedAt: 5, results: [{ vault: V1, status: "failed", attempts: 3, at: 5 }] };
+    const { store, indexer } = setup(fakeRpc({ events: history() }), snapshotChain({}), { relay: { list: () => [job] } });
+    await catchUp(indexer);
+    expect(store.outcomesOf(SIG_A)).toEqual({ [V1]: { status: "failed", reason: "other", at: new Date(5).toISOString() } });
+    // Unchanged: not written again (the same object stays).
+    const kept = store.outcomesOf(SIG_A);
+    await indexer.tick();
+    expect(store.outcomesOf(SIG_A)).toBe(kept);
+
+    Object.assign(job, { status: "done", finishedAt: 9, results: [{ vault: V1, status: "submitted", attempts: 1, at: 9 }] });
+    await indexer.tick();
+    expect(store.outcomesOf(SIG_A)).toEqual({ [V1]: { status: "copied", reason: null, at: new Date(9).toISOString() } });
+  });
+
+  it("migrates a schema 2 file whole: runs before the migration keep their counts and have no outcomes", async () => {
+    const file = join(dir, "index.json");
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const job: SignalJob = { commitment: SIG_A, receivedAt: 1, status: "done", finishedAt: 2, results: [{ vault: V1, status: "submitted", attempts: 1 }] };
+    const first = setup(rpc, chain, { file, relay: { list: () => [job] } });
+    await catchUp(first.indexer);
+    await first.indexer.stop();
+    // The same file as the previous version wrote it: schema 2, no outcomes.
+    const v2 = JSON.parse(await readFile(file, "utf-8")) as Record<string, unknown>;
+    delete v2.outcomes;
+    await writeFile(file, JSON.stringify({ ...v2, schema: 2 }));
+
+    const next = setup(rpc, chain, { file });
+    expect(await next.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001; migrated from schema 2/);
+    expect(next.store.run(SIG_A)).toEqual({ submitted: 1, skipped: 0, failed: 0 });
+    expect(next.store.outcomesOf(SIG_A)).toBeUndefined();
+    await catchUp(next.indexer);
+    await next.snapshot.refresh();
+    const read = new ReadApi({ store: next.store, snapshot: next.snapshot, indexer: next.indexer });
+    const [signal] = read.leader(LEADER).recentSignals;
+    expect(signal!.vaults).toEqual({ submitted: 1, skipped: 0, failed: 0, source: "relay" });
+    expect(signal).not.toHaveProperty("reasons");
+    expect(read.outcomes(V1)).toEqual([]);
+    expect(read.leader(LEADER).recentTrades).toHaveLength(2);
+    await next.indexer.stop();
+    expect(JSON.parse(await readFile(file, "utf-8"))).toMatchObject({ schema: 3, outcomes: {}, runs: { [SIG_A]: { submitted: 1 } } });
   });
 
   it("keeps only the newest events when a list is full, without losing the totals", async () => {

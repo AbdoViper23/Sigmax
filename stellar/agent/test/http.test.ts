@@ -210,3 +210,59 @@ describe("node:http adapter", () => {
     }
   });
 });
+
+describe("jobs as served: reason codes only, masked until a vault copied", () => {
+  const V = (n: number) => `C${String(n).padStart(55, "A")}`;
+  const skips = [
+    { vault: V(1), status: "skipped" as const, attempts: 1, reason: "vault holds none of the asset to sell", order: 0 },
+    { vault: V(2), status: "skipped" as const, attempts: 1, reason: "asset XLM is not in the vault policy" },
+    { vault: V(3), status: "skipped" as const, attempts: 1, reason: "vault is paused" },
+    { vault: V(4), status: "failed" as const, attempts: 3, reason: "simulation failed: trapped at 0.1234" },
+  ];
+  const fanOut = {
+    planned: true,
+    budgets: [{ [V(9)]: "1234567" }],
+    planSkips: { "vault holds none of the asset to sell": 1, "vault is paused": 1, "asset XLM is not in the vault policy": 1 },
+    maxInFlight: 1,
+  };
+  function serve(job: SignalJob) {
+    const api = createApi({
+      relay: { accept: vi.fn(() => job), get: vi.fn(() => job), list: vi.fn(() => [job]) },
+      health: async () => ({ ok: true }),
+      corsOrigins: [],
+      rateLimit: new RateLimiter(30),
+    });
+    const call = (url: string, method = "GET") =>
+      api({ method, url, ip: "203.0.113.7", contentType: "application/json", body: async () => JSON.stringify({ commitment: COMMITMENT, ciphertext: CIPHERTEXT }) });
+    return call;
+  }
+
+  it("serves other for no_balance and unsupported while no vault copied, on every job route, and never a reason text", async () => {
+    const job: SignalJob = { commitment: COMMITMENT, receivedAt: 1, status: "partial", results: skips, fanOut };
+    const call = serve(job);
+    for (const res of [await call(`/signals/${COMMITMENT}`), { body: ((await call("/signals")).body as unknown[])[0] }, await call("/signals", "POST")]) {
+      const body = res.body as { results: { vault: string; reason: string | null; order?: number }[]; fanOut: Record<string, unknown> };
+      expect(body.results.map((r) => [r.vault, r.reason])).toEqual([
+        [V(1), "other"],
+        [V(2), "other"],
+        [V(3), "paused"],
+        [V(4), "other"],
+      ]);
+      // Nothing else is renamed or dropped from a result.
+      expect(body.results[0]).toEqual({ vault: V(1), status: "skipped", attempts: 1, reason: "other", order: 0 });
+      expect(body.fanOut).toEqual({ planned: true, budgets: [], planSkips: { other: 2, paused: 1 }, maxInFlight: 1 });
+      expect(JSON.stringify(body)).not.toMatch(/asset|policy|XLM|trapped|0\.1234|1234567/);
+    }
+    // The relay's own job keeps the texts, for its log.
+    expect(job.results[0]!.reason).toBe("vault holds none of the asset to sell");
+  });
+
+  it("serves the true codes and the budgets once a vault copied", async () => {
+    const copied = { vault: V(5), status: "submitted" as const, attempts: 1, tx: "tx", tokenIn: V(7), tokenOut: V(8), amountIn: "5", minOut: "4" };
+    const call = serve({ commitment: COMMITMENT, receivedAt: 1, status: "partial", results: [...skips, copied], fanOut });
+    const body = (await call(`/signals/${COMMITMENT}`)).body as { results: { reason: string | null }[]; fanOut: Record<string, unknown> };
+    expect(body.results.map((r) => r.reason)).toEqual(["no_balance", "unsupported", "paused", "other", null]);
+    expect(body.results[4]).toMatchObject({ status: "submitted", tx: "tx", amountIn: "5", reason: null });
+    expect(body.fanOut).toMatchObject({ budgets: fanOut.budgets, planSkips: { no_balance: 1, paused: 1, unsupported: 1 } });
+  });
+});

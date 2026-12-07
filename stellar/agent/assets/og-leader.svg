@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <!-- Per-leader share card, derived from og.svg (a copy of stellar/web/design/og.svg).
-       {{...}} placeholders are filled by src/og-image.ts with XML-escaped values. -->
+       {{...}} placeholders are filled by src/og-image.ts with XML-escaped values, and the
+       SUBLINE comment with an element it builds from escaped values. -->
   <defs>
     <radialGradient id="a1" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#2f9e78" stop-opacity="0.30"/><stop offset="1" stop-color="#2f9e78" stop-opacity="0"/></radialGradient>
     <radialGradient id="a2" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#4f86c6" stop-opacity="0.22"/><stop offset="1" stop-color="#4f86c6" stop-opacity="0"/></radialGradient>
@@ -25,7 +26,7 @@
   <!-- the leader -->
   <text x="72" y="196" font-family="IBM Plex Sans" font-weight="600" font-size="26" fill="#0a7f5c">Leader</text>
   <text x="72" y="280" font-family="IBM Plex Sans" font-weight="600" font-size="76" fill="#1a1f26" letter-spacing="-1.5">{{ADDRESS}}</text>
-  <text x="72" y="334" font-family="IBM Plex Sans" font-size="27" fill="#4a5361">Every signal is sealed on-chain before its trade.</text>
+  <!--SUBLINE: the leader's verified domain, or the tagline; filled by src/og-image.ts-->
 
   <!-- chain-proven counts -->
   <g font-family="IBM Plex Sans">

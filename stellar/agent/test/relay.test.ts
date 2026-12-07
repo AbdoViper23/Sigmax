@@ -383,7 +383,7 @@ describe("fan-out", () => {
     const job = await settle(relay);
 
     expect(job).toMatchObject({ status: "done" });
-    expect(job.results).toEqual([{ vault: FOLLOWER_VAULT, status: "skipped", reason: "vault already traded this signal", attempts: 1 }]);
+    expect(job.results).toEqual([{ vault: FOLLOWER_VAULT, status: "skipped", reason: "vault already traded this signal", attempts: 1, at: expect.any(Number) }]);
     expect(enclave.authorize).not.toHaveBeenCalled();
     expect(chain.submit).not.toHaveBeenCalled();
   });
@@ -463,7 +463,7 @@ describe("fan-out", () => {
     const job = await settle(relay);
 
     expect(job.status).toBe("done");
-    expect(job.results).toEqual([{ vault: FOLLOWER_VAULT, status: "skipped", reason: "signal already used", attempts: 1, order: 0 }]);
+    expect(job.results).toEqual([{ vault: FOLLOWER_VAULT, status: "skipped", reason: "signal already used", attempts: 1, order: 0, at: expect.any(Number) }]);
     expect(enclave.authorize).toHaveBeenCalledTimes(1);
   });
 

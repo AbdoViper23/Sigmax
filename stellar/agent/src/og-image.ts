@@ -58,6 +58,43 @@ export interface LeaderCard {
   copiedTrades: number;
   /** For example "Live on Stellar Testnet". */
   networkLine: string;
+  /** The leader's home domain, only when its stellar.toml lists the address; shown in full. */
+  verifiedDomain?: string | null;
+}
+
+const TAGLINE = "Every signal is sealed on-chain before its trade.";
+/** Room for the line under the address: from x = 72 to the sealed-signal card at x = 812, less a margin. */
+const SUBLINE_WIDTH = 716;
+const FONT_OPTIONS = { fontFiles: FONT_FILES, loadSystemFonts: false, defaultFontFamily: "IBM Plex Sans" };
+
+/** Width in px of `text` in IBM Plex Sans SemiBold at `size`, measured with the card's own fonts. */
+function semiboldWidth(text: string, size: number): number {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="${size * 2}">` +
+    `<text x="0" y="${size * 1.5}" font-family="IBM Plex Sans" font-weight="600" font-size="${size}">${escapeXml(text)}</text></svg>`;
+  // Should the measure fail, assume the widest glyphs (about 0.9 em).
+  return new Resvg(svg, { font: FONT_OPTIONS }).getBBox()?.width ?? text.length * size * 0.9;
+}
+
+/**
+ * The line under the address: "<domain> (verified)" after a check mark, in full (never cut short),
+ * its font made smaller when a long domain would reach the card on the right; else the tagline.
+ */
+function subline(domain: string | null | undefined): string {
+  if (!domain) return `<text x="72" y="334" font-family="IBM Plex Sans" font-size="27" fill="#4a5361">${escapeXml(TAGLINE)}</text>`;
+  const label = `${domain} (verified)`;
+  // The mark and its gap take about 1.5 em.
+  const width = semiboldWidth(label, 27);
+  const size = Math.max(12, Math.min(27, Math.floor((27 * SUBLINE_WIDTH) / (width + 27 * 1.5))));
+  const r = Math.round(size * 0.5);
+  const cy = 334 - Math.round(size * 0.36);
+  return (
+    `<g font-family="IBM Plex Sans" font-weight="600" font-size="${size}" fill="#0a7f5c">` +
+    `<circle cx="${72 + r}" cy="${cy}" r="${r}" fill="#0a7f5c"/>` +
+    `<path d="M${72 + r * 0.5} ${cy} l${r * 0.35} ${r * 0.35} l${r * 0.65} ${-r * 0.7}" fill="none" stroke="#ffffff" stroke-width="${Math.max(2, Math.round(size / 10))}" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<text x="${72 + 2 * r + 12}" y="334">${escapeXml(label)}</text>` +
+    `</g>`
+  );
 }
 
 /** The per-leader card's SVG: every value is XML-escaped before it goes into the template. */
@@ -73,7 +110,9 @@ export function leaderCardSvg(card: LeaderCard): string {
     TRADES_LABEL: labels.copiedTrades,
     NETWORK: card.networkLine,
   };
-  return load().leader.replace(/\{\{([A-Z_]+)\}\}/g, (_, key: string) => escapeXml(values[key] ?? ""));
+  return load()
+    .leader.replace(/\{\{([A-Z_]+)\}\}/g, (_, key: string) => escapeXml(values[key] ?? ""))
+    .replace(/<!--SUBLINE:[^>]*-->/, () => subline(card.verifiedDomain));
 }
 
 /** The generic Sigmax card's SVG, the same as the web app's static `og.png`. */
@@ -85,7 +124,7 @@ export function genericCardSvg(): string {
 export function renderPng(svg: string): Buffer {
   const resvg = new Resvg(svg, {
     fitTo: { mode: "original" },
-    font: { fontFiles: FONT_FILES, loadSystemFonts: false, defaultFontFamily: "IBM Plex Sans" },
+    font: FONT_OPTIONS,
   });
   return resvg.render().asPng();
 }

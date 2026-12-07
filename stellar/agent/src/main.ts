@@ -185,7 +185,7 @@ function main(): void {
     read,
     readRateLimit: new RateLimiter(readRatePerMinute),
     identity,
-    share: new SharePages({ read, webOrigin, publicOrigin, network: deployment.network }),
+    share: new SharePages({ read, webOrigin, publicOrigin, network: deployment.network, identity }),
     shareRateLimit: new RateLimiter(shareRatePerMinute),
   });
 

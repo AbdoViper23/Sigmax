@@ -18,13 +18,19 @@
  * are read once more for deposits and withdrawals only (the back-fill), from the oldest ledger the
  * RPC still keeps or the file's first ledger, whichever is later. `transfersFrom` is the first
  * ledger whose deposits and withdrawals are indexed; it can be later than `historyFrom`.
+ *
+ * Schema 3 added per-vault outcomes (`outcomes`): for each signal this relay ran, each vault's
+ * status and reason code (`outcomes.ts`), never the reason's text. A schema 1 or 2 file is kept
+ * whole and migrated with no outcomes: signals run before then simply have none.
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-/** Bumped when the file's shape changes. A schema 1 file is migrated; a file of any other version is ignored. */
-export const STORE_SCHEMA = 2;
+import type { OutcomeStatus, ReasonCode } from "./outcomes.js";
+
+/** Bumped when the file's shape changes. A schema 1 or 2 file is migrated; a file of any other version is ignored. */
+export const STORE_SCHEMA = 3;
 
 export interface StoredSignal {
   /** `getEvents` id: TOID and event index, fixed width, ascending in ledger order. */
@@ -117,6 +123,15 @@ export interface RunCounts {
   failed: number;
 }
 
+/** One vault's outcome of one signal this relay ran. */
+export interface StoredOutcome {
+  status: OutcomeStatus;
+  /** Null for `copied`. */
+  reason: ReasonCode | null;
+  /** When the relay recorded it, ISO-8601. */
+  at: string;
+}
+
 export interface StoreStamp {
   network: string;
   signalRegistry: string;
@@ -147,6 +162,8 @@ interface StoreFile extends StoreStamp {
   /** Signals ever stored per leader, trimmed ones included. */
   signalsByLeader: Record<string, number>;
   runs: Record<string, RunCounts>;
+  /** Commitment -> vault -> outcome, for signals in `signals` this relay ran (schema 3). */
+  outcomes: Record<string, Record<string, StoredOutcome>>;
   gaps: Gap[];
 }
 
@@ -204,7 +221,7 @@ export class IndexStore {
       return "data file is not JSON; starting fresh";
     }
     if (
-      (parsed.schema !== STORE_SCHEMA && parsed.schema !== 1) ||
+      (parsed.schema !== STORE_SCHEMA && parsed.schema !== 1 && parsed.schema !== 2) ||
       parsed.network !== this.stamp.network ||
       parsed.signalRegistry !== this.stamp.signalRegistry ||
       parsed.vaultFactory !== this.stamp.vaultFactory
@@ -217,7 +234,7 @@ export class IndexStore {
       // once more for those alone. Where the back-fill starts is settled at the first poll.
       parsed = {
         ...parsed,
-        schema: STORE_SCHEMA,
+        schema: 2,
         transfers: [],
         netByVault: {},
         transfersFrom: null,
@@ -226,13 +243,19 @@ export class IndexStore {
       };
       migrated = "; migrated from schema 1, deposits and withdrawals to be back-filled";
     }
+    if (parsed.schema === 2) {
+      // Schema 2 had no per-vault outcomes: keep everything; signals run before have none.
+      parsed = { ...parsed, schema: STORE_SCHEMA, outcomes: {} };
+      migrated += `${migrated ? "; then" : "; migrated"} from schema 2, per-vault outcomes kept from now on`;
+    }
     this.data = { ...empty(this.stamp), ...parsed };
     this.ids = new Set([...this.data.signals, ...this.data.vaults, ...this.data.swaps, ...this.data.transfers].map((e) => e.id));
     this.version++;
     if (migrated) this.dirty = true;
     return (
       `loaded ${this.data.signals.length} signals, ${this.data.vaults.length} vaults, ${this.data.swaps.length} swaps, ` +
-      `${this.data.transfers.length} deposits and withdrawals; next ledger ${this.data.nextLedger}${migrated}`
+      `${this.data.transfers.length} deposits and withdrawals, ${Object.keys(this.data.outcomes).length} signals with per-vault outcomes; ` +
+      `next ledger ${this.data.nextLedger}${migrated}`
     );
   }
 
@@ -367,7 +390,10 @@ export class IndexStore {
     this.data.signals.push(s);
     this.data.signalsByLeader[s.leader] = (this.data.signalsByLeader[s.leader] ?? 0) + 1;
     this.added(s.id);
-    this.trim(this.data.signals, this.maxSignals, (gone) => delete this.data.runs[gone.commitment]);
+    this.trim(this.data.signals, this.maxSignals, (gone) => {
+      delete this.data.runs[gone.commitment];
+      delete this.data.outcomes[gone.commitment];
+    });
     return true;
   }
 
@@ -445,6 +471,19 @@ export class IndexStore {
     this.touch();
   }
 
+  /**
+   * Keep each vault's outcome of a run the relay finished, for signals in the store. Replaces the
+   * signal's earlier outcomes whole (a re-run's job holds every vault's latest result). Writes
+   * nothing when they are unchanged.
+   */
+  setOutcomes(commitment: string, outcomes: Record<string, StoredOutcome>): void {
+    const old = this.data.outcomes[commitment];
+    if (old && sameOutcomes(old, outcomes)) return;
+    if (!this.data.signals.some((s) => s.commitment === commitment)) return;
+    this.data.outcomes[commitment] = outcomes;
+    this.touch();
+  }
+
   // -- reads -------------------------------------------------------------------------------
 
   get signals(): readonly StoredSignal[] {
@@ -470,6 +509,16 @@ export class IndexStore {
 
   run(commitment: string): RunCounts | undefined {
     return this.data.runs[commitment];
+  }
+
+  /** Each vault's outcome of a signal this relay ran; undefined when none is kept. */
+  outcomesOf(commitment: string): Readonly<Record<string, StoredOutcome>> | undefined {
+    return this.data.outcomes[commitment];
+  }
+
+  /** Every kept outcome, by commitment then vault. */
+  get outcomes(): Readonly<Record<string, Readonly<Record<string, StoredOutcome>>>> {
+    return this.data.outcomes;
   }
 
   swapsOf(leader: string): number {
@@ -520,6 +569,17 @@ function empty(stamp: StoreStamp): StoreFile {
     swapsByLeader: {},
     signalsByLeader: {},
     runs: {},
+    outcomes: {},
     gaps: [],
   };
+}
+
+function sameOutcomes(a: Record<string, StoredOutcome>, b: Record<string, StoredOutcome>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((k) => {
+    const x = a[k]!;
+    const y = b[k];
+    return y !== undefined && x.status === y.status && x.reason === y.reason && x.at === y.at;
+  });
 }

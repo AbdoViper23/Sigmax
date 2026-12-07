@@ -7,8 +7,10 @@
  *   POST /signals              { commitment, ciphertext } -> 202 job
  *   GET  /signals              recent jobs
  *   GET  /signals/:commitment  one job with per-vault results
+ *                              (jobs are served by `publicJob`: each vault's reason is a code from
+ *                              `outcomes.ts`, masked while no vault copied; never the reason text)
  *   GET  /leaders, /leaders/:address, /vaults?owner=, /vaults/:vault/activity,
- *        /vaults/:vault/summary, /index/status
+ *        /vaults/:vault/summary, /vaults/:vault/outcomes, /index/status
  *                              read-only chain data (see `read-api.ts`), when a read API is given
  *   GET  /leaders/:address/identity
  *                              the leader's domain verified by stellar.toml (see `identity.ts`)
@@ -29,6 +31,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { IdentityVerifier } from "./identity.js";
+import { publicJob } from "./outcomes.js";
 import type { ReadApi } from "./read-api.js";
 import { RelayBusyError, type Relay } from "./relay.js";
 import type { SharePages } from "./share.js";
@@ -157,7 +160,7 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
       const path = url.pathname;
       if (req.method === "OPTIONS") return reply(204);
       const share = req.method === "GET" || req.method === "HEAD" ? opts.share?.route(path, req.ifNoneMatch) : undefined;
-      if (share) return serveShare(share, req.method === "HEAD", opts.shareRateLimit?.take(req.ip) ?? true);
+      if (share) return await serveShare(share, req.method === "HEAD", opts.shareRateLimit?.take(req.ip) ?? true);
       if (req.method === "GET" && path === "/health") return reply(200, await opts.health());
       if (req.method === "POST" && path === "/signals") {
         if (!opts.rateLimit.take(req.ip)) return reply(429, { error: "too many requests from this address; try again in a minute" });
@@ -166,13 +169,13 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
         if (typeof body?.commitment !== "string" || typeof body.ciphertext !== "string" || !body.commitment || !body.ciphertext) {
           return reply(400, { error: "commitment and ciphertext are required" });
         }
-        return reply(202, opts.relay.accept(body.commitment, body.ciphertext));
+        return reply(202, publicJob(opts.relay.accept(body.commitment, body.ciphertext)));
       }
-      if (req.method === "GET" && path === "/signals") return reply(200, opts.relay.list());
+      if (req.method === "GET" && path === "/signals") return reply(200, opts.relay.list().map(publicJob));
       const m = /^\/signals\/([0-9a-fA-F]{64})$/.exec(path);
       if (req.method === "GET" && m) {
         const job = opts.relay.get(m[1]!);
-        return job ? reply(200, job) : reply(404, { error: "unknown signal" });
+        return job ? reply(200, publicJob(job)) : reply(404, { error: "unknown signal" });
       }
       const identity = req.method === "GET" ? opts.identity?.route(path) : undefined;
       if (identity) {
@@ -194,15 +197,21 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
   };
 }
 
+type ShareOut = { status: number; headers: Record<string, string>; body: string | Buffer };
+
 /** A share route's answer: its own headers (no CORS), the body raw, none for HEAD. */
-function serveShare(handler: () => { status: number; headers: Record<string, string>; body: string | Buffer }, head: boolean, allowed: boolean): ApiResponse {
+async function serveShare(
+  handler: () => ShareOut | Promise<ShareOut>,
+  head: boolean,
+  allowed: boolean,
+): Promise<ApiResponse> {
   let out;
   if (!allowed) {
     const text = "Too many requests from this address; try again in a minute.\n";
     out = { status: 429, headers: { "content-type": "text/plain; charset=utf-8", "content-length": String(text.length), "retry-after": "60" }, body: text };
   } else {
     try {
-      out = handler();
+      out = await handler();
     } catch {
       const text = "The preview could not be made.\n";
       out = { status: 500, headers: { "content-type": "text/plain; charset=utf-8", "content-length": String(text.length), "cache-control": "no-store" }, body: text };

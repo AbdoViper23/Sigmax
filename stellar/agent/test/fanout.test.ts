@@ -95,8 +95,8 @@ describe("plan", () => {
     expect(authorized(enclave)).toEqual([a, e]);
     expect(job.status).toBe("done");
     expect(job.results).toEqual([
-      { vault: rogue, status: "skipped", reason: "no supported venue", attempts: 1 },
-      { vault: used, status: "skipped", reason: "vault already traded this signal", attempts: 1 },
+      { vault: rogue, status: "skipped", reason: "no supported venue", attempts: 1, at: expect.any(Number) },
+      { vault: used, status: "skipped", reason: "vault already traded this signal", attempts: 1, at: expect.any(Number) },
       expect.objectContaining({ vault: a, status: "submitted", order: 0 }),
       expect.objectContaining({ vault: e, status: "submitted", order: 1 }),
     ]);
@@ -168,9 +168,9 @@ describe("plan", () => {
     expect(authorized(enclave)).toEqual([kept]);
     expect(job.status).toBe("partial");
     expect(job.results).toEqual([
-      { vault: small, status: "skipped", reason: "allocation below the minimum trade", attempts: 1 },
-      { vault: band, status: "skipped", reason: "pool price is outside the vault's oracle band", attempts: 1 },
-      { vault: unanswered, status: "failed", reason: "enclave /plan returned no allocation for this vault", attempts: 1 },
+      { vault: small, status: "skipped", reason: "allocation below the minimum trade", attempts: 1, at: expect.any(Number) },
+      { vault: band, status: "skipped", reason: "pool price is outside the vault's oracle band", attempts: 1, at: expect.any(Number) },
+      { vault: unanswered, status: "failed", reason: "enclave /plan returned no allocation for this vault", attempts: 1, at: expect.any(Number) },
       expect.objectContaining({ vault: kept, status: "submitted", order: 0 }),
     ]);
     expect(job.fanOut).toEqual({

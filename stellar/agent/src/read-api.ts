@@ -9,6 +9,8 @@
  *   GET /vaults?owner=G...        factory vaults the account owns now, with their net deposited in USD
  *   GET /vaults/:vault/activity   one vault's copied trades
  *   GET /vaults/:vault/summary    one vault's deposits, withdrawals and net deposited
+ *   GET /vaults/:vault/outcomes   one vault's outcome of each signal this relay ran: copied, skipped
+ *                                 or failed, with a fixed reason code (`outcomes.ts`)
  *   GET /index/status             how far the indexer has read (always served)
  *
  * Until the indexer has read up to the chain's tip once and the snapshot has been read once, every
@@ -34,14 +36,26 @@
  *   token with a non-zero net has no price;
  * - `historyComplete`: true when the indexed deposits and withdrawals cover the vault's whole life:
  *   its `VaultCreated` event is indexed at or after `transfersFrom` and no ledger after it was
- *   skipped. Otherwise the figures count only what happened since `since`.
+ *   skipped. Otherwise the figures count only what happened since `since`;
+ * - `signalsTotal`: the same number as `signals` (the registry's count, or the indexed signals when
+ *   higher), so it is never below `recentSignals.length`; signals before the indexed history count
+ *   in it but cannot be listed;
+ * - `holdings`: per token (contract id), how many factory vaults that follow the leader now held a
+ *   non-zero balance of it at the last snapshot. Every token any of those vaults' policies lists is
+ *   a key, with 0 when none holds it; a token no follower lists is absent (read it as 0);
+ * - outcomes and `reasons`: kept only for signals this relay ran itself, from the time it began
+ *   keeping them; a signal run elsewhere or before then has none. They are codes, never the relay's
+ *   or the enclave's text, and carry nothing of the sealed signal: while no vault has copied a
+ *   signal (no swap of it is indexed and no kept outcome is `copied`), `no_balance` and
+ *   `unsupported` are served as `other` (`maskCode` in `outcomes.ts`).
  */
 
 import { StrKey } from "@stellar/stellar-sdk";
 
 import type { IdentityVerifier } from "./identity.js";
-import type { IndexStore, StoredSwap } from "./index-store.js";
+import type { IndexStore, StoredOutcome, StoredSwap } from "./index-store.js";
 import type { Indexer } from "./indexer.js";
+import { maskCode, outcomeOf, type OutcomeStatus, type ReasonCode } from "./outcomes.js";
 import type { Relay } from "./relay.js";
 import type { VaultSnapshot } from "./vault-snapshot.js";
 
@@ -67,11 +81,19 @@ export interface SignalSummary {
    * `source: "chain"`: only swaps seen on-chain are known; `skipped` and `failed` are null.
    */
   vaults: { submitted: number; skipped: number | null; failed: number | null; source: "relay" | "chain" };
+  /**
+   * Vaults that were not copied (skipped or failed), by reason code; a code no vault had is absent,
+   * so `{}` means every vault was copied. Absent when this relay kept no per-vault outcomes of the
+   * signal (it ran elsewhere, or before outcomes were kept).
+   */
+  reasons?: Partial<Record<ReasonCode, number>>;
 }
 
 export interface Trade {
   vault: string;
   signal: string;
+  /** The signal's `seq` for its leader; null when the signal is not in the indexed history. */
+  signalSeq: number | null;
   leader: string;
   pool: string;
   tokenIn: string;
@@ -95,8 +117,26 @@ export interface LeaderDetail extends LeaderSummary {
   homeDomain: string | null;
   /** True when that domain's stellar.toml lists the address in `ACCOUNTS`. False until checked. */
   verified: boolean;
+  /** Every signal of the leader: the same as `signals`. `recentSignals` lists the newest of them. */
+  signalsTotal: number;
+  /** Newest first, at most `recentSignals` (default 200). */
   recentSignals: SignalSummary[];
   recentTrades: Trade[];
+  /** Token contract id -> follower vaults holding a non-zero balance of it (see the file comment). */
+  holdings: Record<string, { vaults: number }>;
+}
+
+/** One vault's outcome of one signal this relay ran. */
+export interface VaultOutcome {
+  /** Signal commitment, lowercase hex. */
+  signal: string;
+  /** The signal's `seq` for its leader. */
+  signalSeq: number;
+  status: OutcomeStatus;
+  /** Null for `copied`. */
+  reason: ReasonCode | null;
+  /** When the relay recorded the outcome, ISO-8601. */
+  at: string;
 }
 
 export interface OwnedVault {
@@ -159,12 +199,14 @@ export interface ReadApiOptions {
   relay?: Pick<Relay, "get">;
   /** Domain identity checks; absent, `homeDomain` is null and `verified` false. */
   identity?: Pick<IdentityVerifier, "peek">;
-  /** Signals in a leader's `recentSignals` (default 20). */
+  /** Signals in a leader's `recentSignals` (default 200). */
   recentSignals?: number;
   /** Trades in a leader's `recentTrades` (default 50). */
   recentTrades?: number;
   /** Trades in a vault's activity (default 200). */
   vaultActivity?: number;
+  /** Outcomes in a vault's outcomes (default 200). */
+  vaultOutcomes?: number;
   /** Deposits, and withdrawals, in a vault's summary (default 200 each). */
   vaultTransfers?: number;
 }
@@ -179,6 +221,8 @@ interface VaultView {
 
 export class ReadApi {
   private cache: { key: string; leaders: Map<string, LeaderSummary> } | undefined;
+  private seqCache: { version: number; seqs: Map<string, number> } | undefined;
+  private copiedCache: { version: number; copied: Set<string> } | undefined;
 
   constructor(private readonly o: ReadApiOptions) {}
 
@@ -203,14 +247,15 @@ export class ReadApi {
         return { status: 200, body: this.vaultsOf(owner) };
       });
     }
-    m = /^\/vaults\/([^/]+)\/(activity|summary)$/.exec(path);
+    m = /^\/vaults\/([^/]+)\/(activity|summary|outcomes)$/.exec(path);
     if (m) {
       const vault = decodeURIComponent(m[1]!);
-      const summary = m[2] === "summary";
+      const what = m[2];
       return this.gate(() => {
         if (!StrKey.isValidContract(vault)) return bad("not a C... contract address");
         if (!this.isVault(vault)) return { status: 404, body: { error: "not a vault of this deployment's factory" } };
-        return { status: 200, body: summary ? this.summary(vault) : this.activity(vault) };
+        const body = what === "summary" ? this.summary(vault) : what === "outcomes" ? this.outcomes(vault) : this.activity(vault);
+        return { status: 200, body };
       });
     }
     return undefined;
@@ -256,11 +301,14 @@ export class ReadApi {
   leader(address: string): LeaderDetail {
     const { store } = this.o;
     const summary = this.summaries().get(address) ?? zero(address);
-    const signals = store.signals.filter((s) => s.leader === address).slice(-(this.o.recentSignals ?? 20)).reverse();
+    const signals = store.signals.filter((s) => s.leader === address).slice(-(this.o.recentSignals ?? 200)).reverse();
     const recentSignals = signals.map((s): SignalSummary => {
       const base = { commitment: s.commitment, seq: s.seq, committedAt: s.at, ledger: s.ledger, tx: s.tx };
       const run = this.runCounts(s.commitment);
-      if (run) return { ...base, vaults: { ...run, source: "relay" } };
+      if (run) {
+        const reasons = this.reasonsOf(s.commitment);
+        return { ...base, vaults: { ...run, source: "relay" }, ...(reasons ? { reasons } : {}) };
+      }
       const vaults = new Set(store.swaps.filter((w) => w.signal === s.commitment).map((w) => w.vault));
       return { ...base, vaults: { submitted: vaults.size, skipped: null, failed: null, source: "chain" } };
     });
@@ -270,8 +318,10 @@ export class ReadApi {
       ...summary,
       homeDomain: identity?.homeDomain ?? null,
       verified: identity?.verified ?? false,
+      signalsTotal: summary.signals,
       recentSignals,
       recentTrades: trades.map((w) => this.trade(w)),
+      holdings: this.holdingsOf(address),
     };
   }
 
@@ -321,7 +371,84 @@ export class ReadApi {
       .map((w) => this.trade(w));
   }
 
+  /** One vault's outcome of each signal this relay ran, newest first, at most `vaultOutcomes`. */
+  outcomes(vault: string): VaultOutcome[] {
+    const seqs = this.seqs();
+    const copied = this.copied();
+    const out: VaultOutcome[] = [];
+    for (const [signal, byVault] of Object.entries(this.o.store.outcomes)) {
+      const o = byVault[vault];
+      const signalSeq = seqs.get(signal);
+      if (o && signalSeq !== undefined) {
+        out.push({ signal, signalSeq, status: o.status, reason: maskCode(o.reason, copied.has(signal)), at: o.at });
+      }
+    }
+    return out.sort((a, b) => b.at.localeCompare(a.at) || b.signalSeq - a.signalSeq).slice(0, this.o.vaultOutcomes ?? 200);
+  }
+
   // -- internals ---------------------------------------------------------------------------
+
+  /** Commitment -> seq of every indexed signal, cached until the store changes. */
+  private seqs(): Map<string, number> {
+    const { store } = this.o;
+    if (this.seqCache?.version !== store.version) {
+      this.seqCache = { version: store.version, seqs: new Map(store.signals.map((s) => [s.commitment, s.seq])) };
+    }
+    return this.seqCache.seqs;
+  }
+
+  /**
+   * Signals some vault has copied, cached until the store changes: an indexed swap names them, or
+   * a kept outcome is `copied`. Their pair and direction are public, so their codes go unmasked.
+   */
+  private copied(): Set<string> {
+    const { store } = this.o;
+    if (this.copiedCache?.version !== store.version) {
+      const copied = new Set(store.swaps.map((w) => w.signal));
+      for (const [signal, byVault] of Object.entries(store.outcomes)) {
+        if (Object.values(byVault).some((o) => o.status === "copied")) copied.add(signal);
+      }
+      this.copiedCache = { version: store.version, copied };
+    }
+    return this.copiedCache.copied;
+  }
+
+  /** Per token, the leader's follower vaults with a non-zero balance of it at the last snapshot. */
+  private holdingsOf(leader: string): Record<string, { vaults: number }> {
+    const out: Record<string, { vaults: number }> = {};
+    for (const e of this.o.snapshot.state.entries.values()) {
+      if (e.leader !== leader) continue;
+      for (const [token, balance] of Object.entries(e.balances)) {
+        const h = (out[token] ??= { vaults: 0 });
+        if (balance > 0n) h.vaults++;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Non-copied vaults of a signal by reason code, from the same source as `runCounts`: the relay's
+   * finished job while it has it, else the kept outcomes. Undefined when neither has outcomes.
+   */
+  private reasonsOf(commitment: string): Partial<Record<ReasonCode, number>> | undefined {
+    const job = this.o.relay?.get(commitment);
+    let outcomes: Iterable<{ status: OutcomeStatus; reason: ReasonCode | null }>;
+    if (job && (job.status === "done" || job.status === "partial")) outcomes = job.results.map((r) => outcomeOf(r));
+    else {
+      const kept: Readonly<Record<string, StoredOutcome>> | undefined = this.o.store.outcomesOf(commitment);
+      if (!kept) return undefined;
+      outcomes = Object.values(kept);
+    }
+    const list = [...outcomes];
+    const copied = this.copied().has(commitment) || list.some((o) => o.status === "copied");
+    const reasons: Partial<Record<ReasonCode, number>> = {};
+    for (const o of list) {
+      if (o.status === "copied" || o.reason === null) continue;
+      const code = maskCode(o.reason, copied);
+      reasons[code] = (reasons[code] ?? 0) + 1;
+    }
+    return reasons;
+  }
 
   /** Answer 503 until the indexer is ready. */
   private gate(f: () => ReadResult): () => ReadResult {
@@ -413,6 +540,7 @@ export class ReadApi {
     return {
       vault: w.vault,
       signal: w.signal,
+      signalSeq: this.seqs().get(w.signal) ?? null,
       leader: w.leader,
       pool: w.pool,
       tokenIn: w.tokenIn,

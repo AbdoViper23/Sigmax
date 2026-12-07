@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 
 import { createApi, nodeListener, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
+import type { Identity } from "../src/identity.js";
 import { escapeXml, leaderCardSvg, renderPng } from "../src/og-image.js";
 import type { LeaderSummary } from "../src/read-api.js";
 import { SHARE_PAGE_CSP, SharePages } from "../src/share.js";
@@ -25,14 +26,28 @@ const stats = (address: string, signals: number, followers: number, copiedTrades
   copiedTrades,
 });
 
-function setup(opts: { webOrigin?: string; sharePerMinute?: number; readPerMinute?: number } = {}) {
+/** An identity check that answers `identities[address]`, or "no home domain". */
+function fakeIdentity(identities: Record<string, Partial<Identity>>) {
+  return {
+    check: vi.fn(async (address: string): Promise<Identity> => ({
+      address,
+      homeDomain: null,
+      verified: false,
+      checkedAt: NOW.toISOString(),
+      reason: "no home domain",
+      ...identities[address],
+    })),
+  };
+}
+
+function setup(opts: { webOrigin?: string; sharePerMinute?: number; readPerMinute?: number; identity?: ReturnType<typeof fakeIdentity> } = {}) {
   const leaders = new Map<string, LeaderSummary>([
     [LEADER, stats(LEADER, 14, 3, 21)],
     [OTHER_LEADER, stats(OTHER_LEADER, 1, 1, 1)],
   ]);
   const read = { ready: true, summaryOf: (a: string) => leaders.get(a) };
   const render = vi.fn((svg: string) => renderPng(svg));
-  const share = new SharePages({ read, webOrigin: opts.webOrigin ?? WEB, publicOrigin: PUBLIC, network: "testnet", render, now: () => NOW });
+  const share = new SharePages({ read, webOrigin: opts.webOrigin ?? WEB, publicOrigin: PUBLIC, network: "testnet", render, now: () => NOW, identity: opts.identity });
   const reads = { route: vi.fn((path: string) => (path === "/index/status" ? () => ({ status: 200, body: { ready: true } }) : undefined)) };
   const handler = createApi({
     relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
@@ -117,6 +132,35 @@ describe("share page", () => {
     // No script, style or CORS: the page is static.
     expect(html).not.toMatch(/<script|<style|style=/);
     expect(Object.keys(res.headers).some((h) => h.startsWith("access-control-"))).toBe(false);
+  });
+
+  it("names a verified domain in full in the title, descriptions and alt text, and waits for the check", async () => {
+    const domain = "a-very-long-leader-domain.example";
+    const identity = fakeIdentity({ [LEADER]: { homeDomain: domain, verified: true, reason: undefined } });
+    const { get } = setup({ identity });
+    const html = text((await get(`/l/${LEADER}`)).raw);
+    const short = `${LEADER.slice(0, 4)}…${LEADER.slice(-4)}`;
+    const title = `Leader ${short}, ${domain} (verified), on Sigmax`;
+    const description = `${domain} (verified). As of 7 Dec 2026 on Stellar Testnet: 14 sealed signals, 3 vaults following, 21 copied trades. Copy from a vault you own, inside limits only you can change.`;
+    const alt = `Sigmax leader ${short}, ${domain} (verified): 14 sealed signals, 3 vaults following, 21 copied trades.`;
+    expect(html).toContain(`<title>${title}</title>`);
+    for (const key of ["og:title", "twitter:title"]) expect(meta(html, key)).toBe(title);
+    for (const key of ["description", "og:description", "twitter:description"]) expect(meta(html, key)).toBe(description);
+    for (const key of ["og:image:alt", "twitter:image:alt"]) expect(meta(html, key)).toBe(alt);
+    // The image URL's version is the counts alone, as the web app builds it.
+    expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=14-3-21`);
+    expect(identity.check).toHaveBeenCalledWith(LEADER);
+  });
+
+  it("shows no domain that is not verified, and checks none for an address no data names", async () => {
+    const identity = fakeIdentity({ [LEADER]: { homeDomain: "impostor.example", verified: false, reason: "address not in ACCOUNTS" } });
+    const { get } = setup({ identity });
+    const html = text((await get(`/l/${LEADER}`)).raw);
+    expect(html).not.toContain("impostor.example");
+    expect(html).not.toContain("(verified)");
+    await get(`/l/${NEWBIE}`);
+    await get(`/l/${NEWBIE}/og.png`);
+    expect(identity.check).toHaveBeenCalledTimes(1);
   });
 
   it("uses singular labels for counts of one", async () => {
@@ -232,14 +276,76 @@ describe("share image", () => {
     expect(Buffer.from(a.raw as Uint8Array).subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
   });
 
-  it("keeps at most the configured number of leader images", () => {
+  it("keeps at most the configured number of leader images", async () => {
     const leaders = new Map([LEADER, OTHER_LEADER].map((a) => [a, stats(a, 1, 1, 1)]));
     const render = vi.fn(() => Buffer.from("png"));
     const share = new SharePages({ read: { ready: true, summaryOf: (a) => leaders.get(a) }, webOrigin: WEB, publicOrigin: PUBLIC, network: "testnet", render, maxCachedImages: 1 });
-    share.route(`/l/${LEADER}/og.png`)!();
-    share.route(`/l/${OTHER_LEADER}/og.png`)!();
-    share.route(`/l/${LEADER}/og.png`)!();
+    await share.route(`/l/${LEADER}/og.png`)!();
+    await share.route(`/l/${OTHER_LEADER}/og.png`)!();
+    await share.route(`/l/${LEADER}/og.png`)!();
     expect(render).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("share image: verified domain", () => {
+  it("draws the verified domain in full on the card, in place of the tagline", () => {
+    const domain = "abcdefghijklmnopqrstuvwxyz012.io";
+    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: domain });
+    expect(svg).toContain(`>${domain} (verified)</text>`);
+    expect(svg).not.toContain("Every signal is sealed on-chain");
+    expect(svg).not.toContain("<!--SUBLINE:");
+    const plain = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x" });
+    expect(plain).toContain("Every signal is sealed on-chain before its trade.");
+    expect(plain).not.toContain("(verified)");
+  });
+
+  it("makes the domain's font smaller only when the longest home domain would reach the card on the right", () => {
+    const size = (domain: string) => Number(/font-size="(\d+)" fill="#0a7f5c"><circle/.exec(leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: domain }))![1]);
+    expect(size("sigmax.trade")).toBe(27);
+    // `home_domain` holds at most 32 bytes; "w" is the widest glyph.
+    const widest = size(`${"w".repeat(29)}.io`);
+    expect(widest).toBeLessThan(27);
+    expect(widest).toBeGreaterThanOrEqual(16);
+  });
+
+  it("escapes the domain on the card", () => {
+    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: "<b>&.example" });
+    expect(svg).toContain("&lt;b&gt;&amp;.example (verified)");
+  });
+
+  it("answers without a domain, and not to be kept, when the check takes too long", async () => {
+    const leaders = new Map([[LEADER, stats(LEADER, 14, 3, 21)]]);
+    const identity = { check: vi.fn(() => new Promise<Identity>(() => {})) };
+    const share = new SharePages({
+      read: { ready: true, summaryOf: (a) => leaders.get(a) },
+      webOrigin: WEB,
+      publicOrigin: PUBLIC,
+      network: "testnet",
+      render: vi.fn(() => Buffer.from("png")),
+      now: () => NOW,
+      identity,
+      identityWaitMs: 20,
+    });
+    const page = await share.route(`/l/${LEADER}`)!();
+    expect(page.status).toBe(200);
+    expect(page.headers["cache-control"]).toBe("no-store");
+    expect(String(page.body)).not.toContain("(verified)");
+    const image = await share.route(`/l/${LEADER}/og.png`)!();
+    expect(image.status).toBe(200);
+    expect(image.headers["cache-control"]).toBe("no-store");
+  });
+
+  it("renders the card again when the verified domain changes, and keys its cache by it", async () => {
+    const identity = fakeIdentity({});
+    const { get, render } = setup({ identity });
+    const first = await get(`/l/${LEADER}/og.png`);
+    expect((await get(`/l/${LEADER}/og.png`)).headers.etag).toBe(first.headers.etag);
+    expect(render).toHaveBeenCalledTimes(1);
+    identity.check.mockImplementation(async (address: string) => ({ address, homeDomain: "leader.example", verified: true, checkedAt: NOW.toISOString() }));
+    const verified = await get(`/l/${LEADER}/og.png`);
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(verified.headers.etag).not.toBe(first.headers.etag);
+    expect(render.mock.calls[1]![0]).toContain("leader.example (verified)");
   });
 });
 
