@@ -1,13 +1,30 @@
 import { describe, expect, it } from "vitest";
 
 import { formatDuration, proposalsOf, type Governance } from "@/lib/network";
-import { countResults, plainReason, publishErrors, sizeBpsOf, xIntentUrl, type PublishInput } from "@/lib/studio";
+import type { LeaderDetail, SignalJob } from "@/lib/relay";
+import {
+  countResults,
+  entryStatus,
+  plainReason,
+  publishErrors,
+  recordView,
+  runOutcome,
+  shareText,
+  signalSizeBps,
+  sizeBpsOf,
+  telegramShareUrl,
+  xIntentUrl,
+  type PublishInput,
+  type SentSignal,
+} from "@/lib/studio";
 
 const form = (over: Partial<PublishInput> = {}): PublishInput => ({
   kind: "entry",
   base: "XLM",
   quote: "USDC",
   sizePct: "10",
+  closeAll: true,
+  closePct: "50",
   takeProfit: "",
   stopLoss: "",
   entryRef: "",
@@ -36,6 +53,110 @@ describe("studio form", () => {
     expect(publishErrors(form({ kind: "close" })).entryRef).toBeDefined();
     expect(publishErrors(form({ kind: "close", entryRef: "ab".repeat(32) }))).toEqual({});
   });
+
+  it("closes all of it by default, and checks the share only for a partial close", () => {
+    const ref = "ab".repeat(32);
+    expect(signalSizeBps(form({ kind: "close", entryRef: ref, sizePct: "5" }))).toBe(10_000);
+    expect(signalSizeBps(form({ kind: "close", entryRef: ref, closeAll: false, closePct: "25" }))).toBe(2500);
+    expect(signalSizeBps(form({ sizePct: "5" }))).toBe(500);
+    expect(publishErrors(form({ kind: "close", entryRef: ref, closePct: "abc" }))).toEqual({});
+    expect(publishErrors(form({ kind: "close", entryRef: ref, closeAll: false, closePct: "abc" })).closePct).toBeDefined();
+    // A close carries no prices: stale ones in the form are not its problem.
+    expect(publishErrors(form({ kind: "close", entryRef: ref, takeProfit: "x" }))).toEqual({});
+  });
+});
+
+const job = (status: SignalJob["status"], statuses: ("submitted" | "skipped" | "failed")[]): SignalJob => ({
+  commitment: "c",
+  receivedAt: 0,
+  status,
+  results: statuses.map((s, i) => ({ vault: `C${i}`, status: s, attempts: 1 })),
+});
+
+describe("run outcome", () => {
+  const settled = (j: SignalJob | undefined) => runOutcome({ step: "settled", job: j, jobLost: !j });
+  it("names a run that reached no vault apart from one with no followers", () => {
+    expect(runOutcome({ step: "copying", job: job("executing", []), jobLost: false })).toBeNull();
+    expect(settled(job("done", ["submitted"]))).toBe("copied");
+    expect(settled(job("done", ["submitted", "skipped"]))).toBe("some");
+    expect(settled(job("done", ["skipped"]))).toBe("reached-none");
+    expect(settled(job("partial", ["failed", "skipped"]))).toBe("reached-none");
+    expect(settled(job("done", []))).toBe("no-followers");
+    expect(settled(job("failed", []))).toBe("relay-failed");
+    expect(settled(undefined)).toBe("lost");
+  });
+});
+
+describe("entry status", () => {
+  const E = "e".repeat(64);
+  const entry = (copied?: string[]): SentSignal => ({ commitment: E, kind: "entry", at: 1, copied });
+  const close = (c: string, copied: string[] | undefined, partial = false): SentSignal => ({ commitment: c, kind: "close", at: 2, entryRef: E, partial, copied });
+
+  it("is open until a close settles", () => {
+    const e = entry(["CA"]);
+    expect(entryStatus(e, [e]).state).toBe("open");
+    expect(entryStatus(e, [close("1", undefined), e]).state).toBe("open");
+  });
+
+  it("is closed once a full close reached every vault that copied it", () => {
+    const e = entry(["CA", "CB"]);
+    expect(entryStatus(e, [close("1", ["CA", "CB"]), e])).toMatchObject({ state: "closed", held: 0 });
+    expect(entryStatus(e, [close("2", ["CB"]), close("1", ["CA"]), e]).state).toBe("closed");
+  });
+
+  it("says the close was skipped, and how many vaults still hold it", () => {
+    const e = entry(["CA", "CB"]);
+    expect(entryStatus(e, [close("1", []), e])).toMatchObject({ state: "close-skipped", held: 2 });
+    expect(entryStatus(e, [close("1", ["CA"]), e])).toMatchObject({ state: "close-skipped", held: 1 });
+  });
+
+  it("never calls a partial close a close", () => {
+    const e = entry(["CA"]);
+    expect(entryStatus(e, [close("1", ["CA"], true), e])).toMatchObject({ state: "open", partlyClosed: true, held: 1 });
+  });
+
+  it("falls back to the index's copy count when this browser did not see the entry settle", () => {
+    const e = entry();
+    expect(entryStatus(e, [close("1", ["CA"]), e], new Map([[E, 2]]))).toMatchObject({ state: "close-skipped", held: 1 });
+    expect(entryStatus(e, [close("1", ["CA", "CB"]), e], new Map([[E, 2]])).state).toBe("closed");
+  });
+});
+
+describe("record view", () => {
+  const now = 1_800_000_000_000;
+  const base: LeaderDetail = { address: "G", signals: 1, lastSignalAt: null, followers: 1, delegatedUsd: "0", copiedTrades: 0, recentSignals: [], recentTrades: [] };
+  const sig = (commitment: string, submitted: number, source: "relay" | "chain" = "chain") => ({
+    commitment,
+    seq: 1,
+    committedAt: new Date(now - 60_000).toISOString(),
+    ledger: 1,
+    tx: "t",
+    vaults: { submitted, skipped: source === "relay" ? 0 : null, failed: source === "relay" ? 0 : null, source },
+  });
+  const trade = (signal: string) => ({ vault: "CA", signal, leader: "G", pool: "P", tokenIn: "a", tokenOut: "b", amountIn: "1", amountOut: "1", minOut: "1", usdValue: "1", tx: "x", ledger: 1, at: "" });
+  const sent: SentSignal = { commitment: "s1", kind: "entry", at: now - 30_000, commitTx: "t1", copied: ["CA"], skipped: 1, failed: 0 };
+
+  it("flags counts the index has not caught up with, and lists the signal from this browser meanwhile", () => {
+    const v = recordView(base, [sent], now);
+    expect(v.signalsUpdating).toBe(true);
+    expect(v.tradesUpdating).toBe(true);
+    expect(v.rows[0]).toMatchObject({ commitment: "s1", indexed: false, copies: { submitted: 1, skipped: 1, source: "relay" } });
+  });
+
+  it("stops flagging once the signal and its trades are indexed", () => {
+    const v = recordView({ ...base, copiedTrades: 1, recentSignals: [sig("s1", 1, "relay")], recentTrades: [trade("s1")] }, [sent], now);
+    expect(v.signalsUpdating).toBe(false);
+    expect(v.tradesUpdating).toBe(false);
+    expect(v.rows).toHaveLength(1);
+    expect(v.rows[0]!.status?.state).toBe("open");
+  });
+
+  it("keeps this browser's skips over a chain-only count, and gives up waiting after the grace period", () => {
+    const v = recordView({ ...base, recentSignals: [sig("s1", 1)], recentTrades: [trade("s1")] }, [sent], now);
+    expect(v.rows[0]!.copies).toMatchObject({ source: "relay", skipped: 1 });
+    const late = recordView(base, [sent], now + 60 * 60_000);
+    expect(late.signalsUpdating || late.tradesUpdating).toBe(false);
+  });
 });
 
 describe("outcomes", () => {
@@ -50,6 +171,18 @@ describe("outcomes", () => {
   it("counts results by status", () => {
     const r = (status: "submitted" | "skipped" | "failed") => ({ vault: "C", status, attempts: 1 });
     expect(countResults([r("submitted"), r("skipped"), r("submitted"), r("failed")])).toEqual({ submitted: 2, skipped: 1, failed: 1 });
+  });
+
+  it("puts the leader's real counts in the post, leaving zeros out", () => {
+    expect(shareText()).not.toMatch(/\d/);
+    expect(shareText({ signals: 7, followers: 0, copiedTrades: 1 })).toMatch(/7 signals on the record, 1 copied trade\./);
+    expect(shareText({ signals: 0, followers: 0, copiedTrades: 0 })).toBe(shareText());
+  });
+
+  it("builds the Telegram share link", () => {
+    const url = new URL(telegramShareUrl("hi", "https://example.org/leaders/GABC"));
+    expect(url.origin + url.pathname).toBe("https://t.me/share/url");
+    expect(url.searchParams.get("url")).toBe("https://example.org/leaders/GABC");
   });
 
   it("builds the X intent with the text and the profile URL", () => {

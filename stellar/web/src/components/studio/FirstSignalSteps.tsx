@@ -1,4 +1,4 @@
-import { LockKeyholeIcon, ScrollTextIcon, VaultIcon } from "lucide-react";
+import { CopyIcon, LockKeyholeIcon, ScrollTextIcon } from "lucide-react";
 
 const STEPS = [
   {
@@ -12,7 +12,7 @@ const STEPS = [
     body: "One signature stores its hash in the Signal Registry, under your address, before any trade happens.",
   },
   {
-    icon: VaultIcon,
+    icon: CopyIcon,
     title: "Vaults that follow you copy it",
     body: "Each follower's vault trades it within its owner's limits. You see every vault's result on this page.",
   },

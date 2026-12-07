@@ -1,4 +1,4 @@
-import { CircleAlertIcon, RotateCcwIcon } from "lucide-react";
+import { CircleAlertIcon, CircleCheckIcon, RotateCcwIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { Address } from "@/components/sigmax/Address";
@@ -9,9 +9,22 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
+import { deployment } from "@/lib/deployment";
 import { plural, shortAddress } from "@/lib/format";
+import { useTokenBalance } from "@/lib/queries";
 import type { VaultResult } from "@/lib/relay";
-import { countResults, MAX_REPOSTS, plainReason, type PublishRun, type PublishStep, type ResultCounts } from "@/lib/studio";
+import {
+  countResults,
+  MAX_REPOSTS,
+  plainReason,
+  runOutcome,
+  WARNING_OUTCOMES,
+  type PublishRun,
+  type PublishStep,
+  type ResultCounts,
+  type RunOutcome,
+} from "@/lib/studio";
 import type { TxPhase } from "@/lib/tx";
 import { cn } from "@/lib/utils";
 
@@ -20,8 +33,7 @@ const ORDER: Exclude<PublishStep, "idle" | "settled" | "error">[] = ["sealing", 
 type StepState = "done" | "current" | "todo" | "failed";
 
 function stepStates(run: PublishRun): StepState[] {
-  // Committed either way; the last step failed when the relay could not run the signal at all.
-  if (run.step === "settled") return ORDER.map((_, i) => (i === ORDER.length - 1 && run.job?.status === "failed" ? "failed" : "done"));
+  if (run.step === "settled") return ORDER.map(() => "done");
   if (run.step === "error") {
     const failedAt = Math.max(0, ORDER.indexOf(run.failedStep as (typeof ORDER)[number]));
     return ORDER.map((_, i) => (i < failedAt ? "done" : i === failedAt ? "failed" : "todo"));
@@ -33,7 +45,7 @@ function stepStates(run: PublishRun): StepState[] {
 const PHASE: Record<StepState, TxPhase> = { done: "confirmed", current: "preparing", todo: "idle", failed: "failed" };
 
 /** The four steps of a publish, in the app's one progress list (`TxSteps`). */
-function publishSteps(run: PublishRun): TxStep[] {
+function publishSteps(run: PublishRun, outcome: RunOutcome | null, counts: ResultCounts): TxStep[] {
   const [seal, send, sign, copy] = stepStates(run);
   const problem = run.step === "error" ? (run.error ?? undefined) : undefined;
   const signPhase: TxPhase = sign === "current" ? (run.signedTx ? "submitted" : "signing") : PHASE[sign!];
@@ -48,10 +60,10 @@ function publishSteps(run: PublishRun): TxStep[] {
     },
     {
       id: "send",
-      title: "Send to the relay",
+      title: "Upload the sealed signal",
       kind: "step",
       phase: PHASE[send!],
-      status: send === "current" ? "Handing over the sealed signal. The relay cannot read it." : send === "done" ? "With the relay, still sealed" : undefined,
+      status: send === "current" ? "Handing the sealed signal to the relay. It cannot read it." : send === "done" ? "With the relay, still sealed" : undefined,
       problem: send === "failed" ? problem : undefined,
     },
     {
@@ -59,7 +71,12 @@ function publishSteps(run: PublishRun): TxStep[] {
       title: "Sign the commit",
       phase: signPhase,
       hash: run.commitTx ?? run.signedTx ?? undefined,
-      status: signPhase === "signing" ? "Confirm in your wallet: the commit stores two hashes in the Signal Registry." : undefined,
+      status:
+        signPhase === "signing"
+          ? "Confirm in your wallet: the commit stores two hashes in the Signal Registry."
+          : signPhase === "confirmed"
+            ? "On the record in the Signal Registry"
+            : undefined,
       problem: sign === "failed" ? problem : undefined,
     },
     {
@@ -67,33 +84,42 @@ function publishSteps(run: PublishRun): TxStep[] {
       title: "Copy into vaults",
       kind: "step",
       phase: PHASE[copy!],
-      status: copy === "current" ? "Copying into the vaults that follow you…" : undefined,
+      status: copyStatus(run, outcome, counts),
+      tone: outcome && WARNING_OUTCOMES.includes(outcome) ? "warning" : undefined,
       problem: copy === "failed" ? problem : undefined,
     },
   ];
 }
 
 /**
- * One publish, as it happens: the four steps in the app's progress list, a status line read out
- * politely, then each vault's outcome as the relay reports it. Everything stays on the page until
- * the next publish.
+ * One publish, as it happens: the four steps in the app's progress list (a polite live region),
+ * then each vault's outcome as the relay reports it. A signal that reached no vault is amber, with
+ * each vault's reason and what it still holds. Everything stays on the page until the next publish.
  */
 export function PublishProgress({
   run,
   onReset,
   onCloseEntry,
+  onCloseAgain,
   className,
 }: {
   run: PublishRun;
   onReset: () => void;
+  /** Settled entry: prefill a full close of it. */
   onCloseEntry?: () => void;
+  /** Settled close that left vaults holding: prefill a full close of the same entry. */
+  onCloseAgain?: () => void;
   className?: string;
 }) {
   const ref = useRef<HTMLElement>(null);
   const job = run.job;
   const results = job?.results ?? [];
   const counts = countResults(results);
-  const noun = run.kind === "close" ? "close" : "entry";
+  const outcome = runOutcome(run);
+  const warn = !!outcome && WARNING_OUTCOMES.includes(outcome);
+  const isClose = run.kind === "close";
+  const noun = isClose ? "close" : "entry";
+  const leftHolding = isClose && (outcome === "reached-none" || outcome === "some");
 
   // On phones the panel sits below the form: bring it into view once a publish starts.
   useEffect(() => {
@@ -103,29 +129,58 @@ export function PublishProgress({
   }, [run.step]);
 
   const title =
-    run.step === "error" ? `The ${noun} was not published` : run.step === "settled" ? (job?.status === "failed" ? `Your ${noun} is committed, not copied` : `Your ${noun} is published`) : `Publishing your ${noun}`;
+    run.step === "error"
+      ? `The ${noun} was not published`
+      : outcome === "reached-none"
+        ? `Your ${noun} reached no vault`
+        : outcome === "relay-failed"
+          ? `Your ${noun} is committed, not copied`
+          : outcome === "lost"
+            ? `Your ${noun} is committed`
+            : outcome
+              ? `Your ${noun} is published`
+              : `Publishing your ${noun}`;
 
   return (
     <section
       ref={ref}
       aria-labelledby="publish-run-title"
-      className={cn(cardClass, "flex scroll-mt-20 flex-col gap-5", className)}
+      className={cn(cardClass, "flex scroll-mt-20 flex-col gap-5", warn && "border-warning/50", className)}
       data-testid="publish-run"
       data-state={run.step}
       data-job-status={job?.status ?? ""}
+      data-outcome={outcome ?? ""}
     >
-      <h2 id="publish-run-title" className="text-base font-semibold">
+      <h2 id="publish-run-title" className="flex items-center gap-2 text-base font-semibold">
+        {warn && <CircleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden="true" />}
+        {(outcome === "copied" || outcome === "some") && <CircleCheckIcon className="size-4 shrink-0 text-success" aria-hidden="true" />}
         {title}
       </h2>
 
       <TxSteps
-        steps={publishSteps(run)}
+        steps={publishSteps(run, outcome, counts)}
         failureTitle={run.commitTx ? "Your signal is committed, but copying did not start" : "Nothing was committed"}
       />
 
-      <p role="status" aria-live="polite" className="text-sm" data-testid="publish-status">
-        {statusLine(run, counts)}
-      </p>
+      {outcome === "reached-none" && (
+        <Alert variant="warning" data-testid="reached-none">
+          <CircleAlertIcon aria-hidden="true" />
+          <AlertTitle>{isClose ? `No follower sold ${run.base}` : `No follower bought ${run.base}`}</AlertTitle>
+          <AlertDescription>
+            {isClose
+              ? `Every vault that follows you skipped this close or failed it, so your followers are still in the position. Each row below says why, and what that vault holds now.`
+              : `Every vault that follows you skipped this entry or failed it. Each row below says why.`}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {outcome === "some" && isClose && (
+        <Alert variant="warning">
+          <CircleAlertIcon aria-hidden="true" />
+          <AlertTitle>{`${plural(counts.skipped + counts.failed, "vault")} did not sell`}</AlertTitle>
+          <AlertDescription>Those followers are still in the position. Each row says why, and what that vault holds now.</AlertDescription>
+        </Alert>
+      )}
 
       {job?.error && (
         <Alert variant={run.step === "settled" ? "warning" : "info"}>
@@ -140,7 +195,7 @@ export function PublishProgress({
         </Alert>
       )}
 
-      {job?.status === "partial" && (
+      {job?.status === "partial" && outcome !== "reached-none" && (
         <Alert variant="warning">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>Partly done</AlertTitle>
@@ -162,15 +217,15 @@ export function PublishProgress({
         </Alert>
       )}
 
-      {results.length > 0 && <VaultResults results={results} />}
+      {results.length > 0 && <VaultResults results={results} holdingSymbol={isClose ? run.base : run.quote} isClose={isClose} />}
 
       {(run.commitment || run.commitTx) && (
-        <dl className="grid gap-1.5 border-t pt-4 text-sm">
+        <dl className="grid gap-1.5 border-t pt-4 text-sm" data-testid="run-ids">
           {run.commitment && (
             <div className="flex flex-wrap justify-between gap-x-3">
               <dt className="text-muted-foreground">Commitment</dt>
-              <dd className="font-mono text-xs" translate="no" title={run.commitment}>
-                {shortAddress(run.commitment, 10)}
+              <dd className="font-mono text-[0.9em]" translate="no" title={run.commitment}>
+                {shortAddress(run.commitment, 6)}
               </dd>
             </div>
           )}
@@ -187,9 +242,14 @@ export function PublishProgress({
 
       {(run.step === "settled" || run.step === "error") && (
         <div className="flex flex-wrap gap-2">
-          {run.step === "settled" && run.kind === "entry" && onCloseEntry && (
+          {run.step === "settled" && !isClose && counts.submitted > 0 && onCloseEntry && (
             <Button onClick={onCloseEntry} data-testid="close-this-entry">
               Close this entry
+            </Button>
+          )}
+          {run.step === "settled" && leftHolding && onCloseAgain && (
+            <Button onClick={onCloseAgain} data-testid="close-again">
+              Close again: sell all
             </Button>
           )}
           <Button variant="outline" onClick={onReset} data-testid="publish-another">
@@ -211,41 +271,40 @@ function plainJobError(error: string): string {
   return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
 }
 
-function statusLine(run: PublishRun, c: ResultCounts): string {
-  switch (run.step) {
-    case "idle":
-      return "";
-    case "sealing":
-      return "Encrypting the signal in this browser to the enclave's key…";
-    case "sending":
-      return "Handing the sealed signal to the relay. It cannot read it.";
-    case "signing":
-      return "Approve the commit in your wallet. It stores two hashes in the Signal Registry.";
-    case "error":
-      return run.commitTx ? "Your signal is committed, but copying stopped." : "Publishing stopped before anything was committed.";
-    case "copying": {
-      const handled = c.submitted + c.skipped + c.failed;
-      if (!run.job || run.job.status === "waiting-for-commit") return "Committed. Waiting for the relay to see your commit on-chain…";
-      if (run.reposts > 0 && run.job.status !== "executing") return `Posting the sealed signal again (try ${run.reposts} of ${MAX_REPOSTS})…`;
-      return handled ? `Copying: ${plural(handled, "vault")} handled so far…` : "Copying into the vaults that follow you…";
-    }
-    case "settled": {
-      const job = run.job;
-      if (!job) return "Published. The relay no longer reports this signal.";
-      const total = c.submitted + c.skipped + c.failed;
-      if (job.status === "failed" && total === 0) return "Committed on-chain, but no vault was copied: the relay could not run the signal.";
-      if (total === 0) return "Committed. No vault follows you yet, so there was nothing to copy. Share your link to change that.";
-      const parts = [`Copied into ${plural(c.submitted, "vault")}`];
-      if (c.skipped) parts.push(`${c.skipped} skipped`);
-      if (c.failed) parts.push(`${c.failed} failed`);
-      return `${parts.join(", ")}.`;
-    }
+/** The copy step's line: progress while copying, the tally once settled. */
+function copyStatus(run: PublishRun, outcome: RunOutcome | null, c: ResultCounts): string | undefined {
+  if (run.step === "copying") {
+    const handled = c.submitted + c.skipped + c.failed;
+    if (!run.job || run.job.status === "waiting-for-commit") return "Waiting for the relay to see your commit on-chain…";
+    if (run.reposts > 0 && run.job.status !== "executing") return `Posting the sealed signal again (try ${run.reposts} of ${MAX_REPOSTS})…`;
+    return handled ? `Copying: ${plural(handled, "vault")} handled so far…` : "Copying into the vaults that follow you…";
+  }
+  if (run.step !== "settled") return undefined;
+  const tally = () => {
+    const parts = [`Copied into ${plural(c.submitted, "vault")}`];
+    if (c.skipped) parts.push(`${c.skipped} skipped`);
+    if (c.failed) parts.push(`${c.failed} failed`);
+    return `${parts.join(", ")}.`;
+  };
+  switch (outcome) {
+    case "lost":
+      return "The relay no longer reports this signal.";
+    case "relay-failed":
+      return "No vault was copied: the relay could not run the signal.";
+    case "no-followers":
+      return "No vault follows you yet, so there was nothing to copy. Share your link to change that.";
+    case "reached-none":
+      return `Reached no vault: ${tally().replace(/^Copied into 0 vaults, /, "").replace(/\.$/, "")}.`;
+    default:
+      return tally();
   }
 }
 
 /** Each vault's outcome: a table on wide screens, stacked rows on phones. */
-function VaultResults({ results }: { results: VaultResult[] }) {
+function VaultResults({ results, holdingSymbol, isClose }: { results: VaultResult[]; holdingSymbol: string; isClose: boolean }) {
   const sorted = [...results].sort((a, b) => order[a.status] - order[b.status]);
+  // What a vault that did not trade holds now: read for the first few only (one chain read each).
+  const holdingRows = new Set(sorted.filter((r) => r.status !== "submitted").slice(0, 10).map((r) => r.vault));
   return (
     <table className="w-full text-sm" data-testid="vault-results">
       <caption className="mb-2 text-left text-sm font-medium">Each vault that follows you</caption>
@@ -273,6 +332,7 @@ function VaultResults({ results }: { results: VaultResult[] }) {
             </td>
             <td className="py-2.5 align-top text-muted-foreground max-sm:py-0">
               <ResultDetail r={r} />
+              {holdingRows.has(r.vault) && <Holding vault={r.vault} symbol={holdingSymbol} isClose={isClose} />}
             </td>
           </tr>
         ))}
@@ -323,3 +383,32 @@ function ResultDetail({ r }: { r: VaultResult }) {
   );
 }
 
+/** What a vault that did not trade holds now, read from the chain. */
+function Holding({ vault, symbol, isClose }: { vault: string; symbol: string; isClose: boolean }) {
+  const token = deployment.assets[symbol]?.token ?? null;
+  const balance = useTokenBalance(token ?? "", token ? vault : null);
+  if (!token) return null;
+  return (
+    <span className="mt-1 block text-foreground" data-testid="vault-holding">
+      {balance.isPending ? (
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+          <Spinner className="size-3" aria-hidden="true" /> Reading what it holds…
+        </span>
+      ) : balance.isError ? (
+        <span className="text-muted-foreground">What it holds could not be read just now.</span>
+      ) : balance.data === 0n ? (
+        isClose ? (
+          `It holds no ${symbol}: nothing left to sell.`
+        ) : (
+          `It holds no ${symbol} to buy with.`
+        )
+      ) : (
+        <>
+          {isClose ? "Still holds " : "Holds "}
+          <Amount value={balance.data} symbol={symbol} />
+          {isClose ? "." : ", unchanged."}
+        </>
+      )}
+    </span>
+  );
+}

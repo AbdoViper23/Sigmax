@@ -1,8 +1,9 @@
 /**
  * The leader's journey on live Testnet, with the test wallet as the leader: open the studio,
  * publish an entry (XLM/USDC, 10%), sign the commit through the bridge, wait for the relay's job to
- * reach a final state with every vault's outcome shown, publish a close of that entry, copy the
- * share link, then open /network. One screenshot per step at 1280 and at 390 px.
+ * reach a final state with every vault's outcome shown (the form locks meanwhile), publish a close
+ * of that entry (selling all of it by default), copy the share link, then open /network. One
+ * screenshot per step at 1280 and at 390 px.
  *
  * It commits two real signals, so it is opt-in and needs a funded account:
  *
@@ -54,13 +55,33 @@ export const leaderJourney: Journey = {
     where = "leader entry run";
     await page.locator('[data-testid="publish-submit"]').click();
     const entry = await followRun(h, page, where, "leader-entry");
+    if (entry) {
+      // A published signal locks the form: one more click cannot publish it twice.
+      if (!(await page.locator('[data-testid="publish-form"][data-locked]').count())) h.fail(where, "the form is not locked after a publish");
+      if (await page.locator('[data-testid="publish-submit"]').count()) h.fail(where, "the publish button is still offered after a publish");
+    }
 
-    // 5. Close that entry from the run panel: the form switches to close with it chosen.
+    // 5. Close that entry: the form switches to close with it chosen.
     where = "leader close form";
-    await page.locator('[data-testid="close-this-entry"]').click();
-    await page.locator('[data-testid="entry-picker"]').waitFor();
+    // "Close this entry" is offered once a vault copied it; otherwise (no enclave, no follower) the
+    // close is started from the form, picking the entry by hand.
+    if (await page.locator('[data-testid="close-this-entry"]').count()) {
+      await page.locator('[data-testid="close-this-entry"]').click();
+      await page.locator('[data-testid="entry-picker"]').waitFor();
+    } else {
+      await page.locator('[data-testid="publish-unlock"]').click();
+      await page.locator('[data-testid="kind-close"]').click();
+      await page.locator('[data-testid="entry-picker"]').waitFor();
+      if (entry) await page.locator(`[data-testid="entry-picker"] input[value="${entry}"]`).check();
+    }
     const checked = await page.locator('[data-testid="entry-picker"] input[type=radio]:checked').getAttribute("value");
     if (!entry || checked !== entry) h.fail(where, `the close does not reference the entry just published (${checked ?? "none"} vs ${entry ?? "none"})`);
+    // A close sells all of each vault's position unless "Partial close" is chosen.
+    if ((await page.locator('[data-testid="close-all"]').getAttribute("aria-pressed")) !== "true") h.fail(where, "the close does not default to Close all");
+    if (await page.locator('[data-testid="close-pct"]').count()) h.fail(where, "the partial share is shown before Partial close is chosen");
+    await page.locator('[data-testid="close-partial"]').click();
+    if (!(await page.locator('[data-testid="close-pct"]').count())) h.fail(where, "Partial close does not reveal the share");
+    await page.locator('[data-testid="close-all"]').click();
     await both(h, page, where, "leader-close-form");
 
     where = "leader close run";
@@ -70,7 +91,7 @@ export const leaderJourney: Journey = {
     // The record lists both signals (from the relay's index, or from this browser while it catches up).
     where = "leader record";
     await page
-      .locator('[data-testid="recent-signals"] li')
+      .locator('[data-testid="recent-signals"] > li')
       .nth(1)
       .waitFor({ timeout: 30_000 })
       .catch(() => h.fail(where, "the record does not list the two signals"));
@@ -154,7 +175,7 @@ async function followRun(h: Harness, page: Page, where: string, name: string): P
   const job = await panel.getAttribute("data-job-status");
   const lost = await panel.getByText("The relay lost track of this signal").count();
   if (!["done", "partial", "failed"].includes(job ?? "") && !lost) h.fail(where, `the job settled with status "${job}"`);
-  const status = (await page.locator('[data-testid="publish-status"]').innerText()).trim();
+  const status = (await page.locator('[data-testid="tx-copy"]').innerText()).trim().replace(/\s+/g, " ");
   if (!status) h.fail(where, "no status line after the run");
   const rows = page.locator('[data-testid="vault-result"]');
   const n = await rows.count();
@@ -164,8 +185,10 @@ async function followRun(h: Harness, page: Page, where: string, name: string): P
     if (!["submitted", "skipped", "failed"].includes(s ?? "") || !/Copied|Skipped|Failed/.test(text)) h.fail(where, `vault row ${i} shows no outcome`);
   }
   if (!(await panel.getByRole("link", { name: /^[0-9a-f]{6}…[0-9a-f]{6}/ }).count())) h.fail(where, "no link to the commit transaction");
-  console.log(`  ${where}: job ${job ?? "lost"}, ${n} vault row(s); "${status}"`);
+  const outcome = await panel.getAttribute("data-outcome");
+  if (outcome === "reached-none" && !(await panel.locator('[data-testid="reached-none"]').count())) h.fail(where, "a signal that reached no vault is not called out");
+  console.log(`  ${where}: job ${job ?? "lost"}, outcome ${outcome}, ${n} vault row(s); "${status}"`);
   await both(h, page, where, `${name}-settled`);
-  const commitment = await panel.locator("dd[title]").first().getAttribute("title");
+  const commitment = await panel.locator('[data-testid="run-ids"] dd[title]').first().getAttribute("title");
   return commitment;
 }

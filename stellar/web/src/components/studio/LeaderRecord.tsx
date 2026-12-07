@@ -1,25 +1,29 @@
+import type { UseQueryResult } from "@tanstack/react-query";
 import { HourglassIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Usd } from "@/components/sigmax/Amount";
 import { ErrorState, LoadingState } from "@/components/sigmax/states";
 import { TxLink } from "@/components/sigmax/TxLink";
-import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
-import { useLeader } from "@/lib/queries";
+import { Badge } from "@/components/ui/badge";
+import { Spinner } from "@/components/ui/spinner";
+import { RESULTS_NOT_SHOWN } from "@/lib/copy";
+import { formatDateTime, formatRelative, plural, shortAddress } from "@/lib/format";
+import { signalScale } from "@/lib/leaders";
 import { RelayError, type LeaderDetail, type LeaderSignal } from "@/lib/relay";
-import type { SentSignal } from "@/lib/studio";
+import { entryStatusDetail, type Copies, type EntryStatus, type RecordRow, type RecordView } from "@/lib/studio";
+import { SignalRow } from "@/components/leaders/SignalList";
 
 import { FirstSignalSteps } from "./FirstSignalSteps";
-import { RESULTS_NOT_SHOWN } from "@/lib/copy";
+import { EntryBadge } from "./PublishForm";
 
 /**
- * The leader's record as the chain shows it, through the relay's index: four counts, then recent
- * signals with what each vault did. Signals sent from this browser but not indexed yet are listed
- * too, so a fresh publish shows up at once.
+ * The leader's record as the chain shows it, through the relay's index, merged with what this
+ * browser saw (`recordView`): four counts, then recent signals with what is proven about each.
+ * A count the index has not caught up with says "Updating…" instead of a stale number, so it
+ * never contradicts the result shown above it.
  */
-export function LeaderRecord({ address, history }: { address: string; history: SentSignal[] }) {
-  const leader = useLeader(address);
-
+export function LeaderRecord({ leader, view }: { leader: UseQueryResult<LeaderDetail>; view: RecordView | null }) {
   if (leader.isPending) return <Shell><LoadingState label="Reading your record…" rows={4} /></Shell>;
   if (leader.isError) {
     if (leader.error instanceof RelayError && leader.error.status === 503) {
@@ -43,48 +47,45 @@ export function LeaderRecord({ address, history }: { address: string; history: S
   }
 
   const data = leader.data;
-  const rows = mergeSignals(data, history);
+  const rows = view?.rows ?? [];
   if (data.signals === 0 && rows.length === 0) return <Shell><FirstSignalSteps /></Shell>;
+  const fromChainOnly = rows.some((r) => r.copies?.source === "chain");
+  const shown = rows.slice(0, 10);
+  const scale = signalScale(shown.flatMap((r) => (r.copies ? [asSignal(r, r.copies)] : [])));
 
   return (
     <Shell>
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4" data-testid="leader-stats">
-        <Stat label="Signals">{data.signals.toLocaleString("en-US")}</Stat>
+        <Stat label="Signals" updating={view?.signalsUpdating} testId="stat-signals">
+          {data.signals.toLocaleString("en-US")}
+        </Stat>
         <Stat label="Vaults following">{data.followers.toLocaleString("en-US")}</Stat>
         <Stat label="Funds following">
           <Usd value={data.delegatedUsd} />
         </Stat>
-        <Stat label="Copied trades">{data.copiedTrades.toLocaleString("en-US")}</Stat>
+        <Stat label="Copied trades" updating={view?.tradesUpdating} testId="stat-trades">
+          {data.copiedTrades.toLocaleString("en-US")}
+        </Stat>
       </dl>
-      <p className="text-sm text-muted-foreground">
+      <p className="max-w-[65ch] text-sm text-muted-foreground">
         Funds following is what those vaults hold now, at the Reflector price. {RESULTS_NOT_SHOWN}
       </p>
 
       <div className="flex flex-col gap-2">
         <h3 className="font-semibold">Recent signals</h3>
-        <ul className="divide-y rounded-xl border bg-card" data-testid="recent-signals">
-          {rows.slice(0, 10).map((r) => (
-            <li key={r.commitment} className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <div className="flex min-w-0 flex-col">
-                <span className="text-sm font-medium">
-                  {r.kind ? (r.kind === "entry" ? "Entry" : "Close") : "Signal"}
-                  {r.seq !== undefined && <span className="font-normal text-muted-foreground"> #{r.seq}</span>}{" "}
-                  <span className="font-normal text-muted-foreground" title={formatDateTime(r.at)}>
-                    {formatRelative(r.at)}
-                  </span>
-                </span>
-                <span className="font-mono text-xs text-muted-foreground" translate="no" title={r.commitment}>
-                  {shortAddress(r.commitment, 8)}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                <Outcome vaults={r.vaults} />
-                {r.tx && <TxLink hash={r.tx} label="Commit" />}
-              </div>
-            </li>
-          ))}
-        </ul>
-        <p className="text-xs text-muted-foreground">Entry or close is known for signals sent from this browser; the chain stores only hashes.</p>
+        <ol className="flex flex-col divide-y rounded-xl border bg-card" data-testid="recent-signals">
+          {shown.map((r) =>
+            r.indexed && r.seq !== undefined && r.tx && r.copies ? (
+              <SignalRow key={r.commitment} signal={asSignal(r, r.copies)} scale={scale} kind={r.kind} status={r.status && <StatusLine status={r.status} />} />
+            ) : (
+              <PendingRow key={r.commitment} r={r} />
+            ),
+          )}
+        </ol>
+        <p className="max-w-[65ch] text-xs text-muted-foreground">
+          {fromChainOnly && "Skipped and failed copies, with each vault's reason, are known only for signals this relay ran itself. "}
+          Entry or close, and whether an entry is still open, are known for signals sent from this browser; the chain stores only hashes.
+        </p>
       </div>
     </Shell>
   );
@@ -101,55 +102,95 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-function Stat({ label, children }: { label: string; children: ReactNode }) {
+function Stat({ label, updating, testId, children }: { label: string; updating?: boolean; testId?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 bg-card p-4">
+    <div className="flex flex-col gap-1 bg-card p-4" data-testid={testId} data-updating={updating || undefined}>
       <dt className="text-sm text-muted-foreground">{label}</dt>
-      <dd className="text-2xl font-semibold tracking-tight tabular-nums">{children}</dd>
+      <dd className="text-2xl font-semibold tracking-tight tabular-nums">
+        {updating ? (
+          <span className="inline-flex items-center gap-1.5 text-base font-medium text-muted-foreground">
+            <Spinner className="size-3.5" aria-hidden="true" />
+            Updating…
+          </span>
+        ) : (
+          children
+        )}
+      </dd>
     </div>
   );
 }
 
-function Outcome({ vaults }: { vaults: LeaderSignal["vaults"] | null }) {
-  if (!vaults) return <span className="text-muted-foreground">Not indexed yet</span>;
-  const parts: string[] = [`${vaults.submitted} copied`];
-  if (vaults.source === "relay") {
-    if (vaults.skipped) parts.push(`${vaults.skipped} skipped`);
-    if (vaults.failed) parts.push(`${vaults.failed} failed`);
-  }
+/** The profile's row shape for a record row (same words, same layout on both pages). */
+function asSignal(r: RecordRow, copies: Copies): LeaderSignal {
+  // A run with no vault result at all (no follower, or the relay could not reach the enclave) proves
+  // only that nothing was copied: say it as the chain does, not as "no vault was following".
+  const empty = copies.source === "relay" && copies.submitted + (copies.skipped ?? 0) + (copies.failed ?? 0) === 0;
+  return {
+    commitment: r.commitment,
+    seq: r.seq ?? 0,
+    committedAt: typeof r.at === "number" ? new Date(r.at).toISOString() : r.at,
+    ledger: 0,
+    tx: r.tx ?? "",
+    vaults: empty ? { submitted: 0, skipped: null, failed: null, source: "chain" } : copies,
+  };
+}
+
+/** An entry's status under its time: the badge, then where it stands. */
+function StatusLine({ status }: { status: EntryStatus }) {
+  const detail = entryStatusDetail(status);
   return (
-    <span className="tabular-nums" title={vaults.source === "chain" ? "Seen on-chain; skips and failures are known only to the relay that ran it." : undefined}>
-      {parts.join(", ")}
-      {vaults.source === "chain" && <span className="text-muted-foreground"> (skips not known)</span>}
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-testid="entry-status-line" data-entry-state={status.state}>
+      <EntryBadge state={status.state} />
+      {detail}
     </span>
   );
 }
 
-interface Row {
-  commitment: string;
-  kind?: "entry" | "close";
-  seq?: number;
-  at: number | string;
-  tx?: string;
-  vaults: LeaderSignal["vaults"] | null;
+/** A signal sent from this browser that the relay's index has not listed yet: same layout as `SignalRow`. */
+function PendingRow({ r }: { r: RecordRow }) {
+  const at = typeof r.at === "number" ? new Date(r.at).toISOString() : r.at;
+  return (
+    <li className="grid gap-x-6 gap-y-2 px-4 py-3.5 sm:grid-cols-[10.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5" data-testid="signal-row" data-pending="">
+      <div>
+        <div className="flex items-center gap-2 font-medium">
+          New signal
+          {r.kind && <Badge variant="outline">{r.kind === "entry" ? "Entry" : "Close"}</Badge>}
+        </div>
+        <time dateTime={at} title={formatDateTime(at)} className="text-sm text-muted-foreground">
+          Committed {formatRelative(at)}
+        </time>
+        {r.status && (
+          <div className="mt-1">
+            <StatusLine status={r.status} />
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 text-sm text-muted-foreground">
+        {r.copies ? <CopiesText copies={r.copies} /> : "Waiting for the relay's index…"}
+      </div>
+      <dl className="grid grid-cols-[auto_auto] justify-start gap-x-3 gap-y-0.5 text-sm sm:justify-end">
+        <dt className="text-muted-foreground">Commitment</dt>
+        <dd className="font-mono text-[0.9em]" translate="no" title={r.commitment}>
+          {shortAddress(r.commitment, 4)}
+        </dd>
+        {r.tx && (
+          <>
+            <dt className="text-muted-foreground">Commit transaction</dt>
+            <dd>
+              <TxLink hash={r.tx} chars={4} />
+            </dd>
+          </>
+        )}
+      </dl>
+    </li>
+  );
 }
 
-function mergeSignals(data: LeaderDetail, history: SentSignal[]): Row[] {
-  const kinds = new Map(history.map((h) => [h.commitment, h.kind]));
-  const rows: Row[] = data.recentSignals.map((s) => ({
-    commitment: s.commitment,
-    kind: kinds.get(s.commitment),
-    seq: s.seq,
-    at: s.committedAt,
-    tx: s.tx,
-    vaults: s.vaults,
-  }));
-  const known = new Set(rows.map((r) => r.commitment));
-  // Sent from here within the last hour and not indexed yet: most likely still on its way.
-  for (const h of history) {
-    if (!known.has(h.commitment) && Date.now() - h.at < 3_600_000) rows.push({ commitment: h.commitment, kind: h.kind, at: h.at, tx: h.commitTx, vaults: null });
-  }
-  const time = (r: Row) => (typeof r.at === "number" ? r.at : Date.parse(r.at));
-  return rows.sort((a, b) => time(b) - time(a));
+function CopiesText({ copies }: { copies: Copies }) {
+  const total = copies.submitted + (copies.skipped ?? 0) + (copies.failed ?? 0);
+  if (total === 0) return <>No vault copied it</>;
+  const parts = [`${copies.submitted} of ${plural(total, "vault")} copied`];
+  if (copies.skipped) parts.push(`${copies.skipped} skipped`);
+  if (copies.failed) parts.push(`${copies.failed} failed`);
+  return <span className="text-foreground">{parts.join(", ")}</span>;
 }
-

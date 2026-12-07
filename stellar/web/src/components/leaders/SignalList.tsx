@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { TxLink } from "@/components/sigmax/TxLink";
 import { Badge } from "@/components/ui/badge";
@@ -79,7 +79,20 @@ export function SignalList({ signals }: { signals: LeaderSignal[] }) {
  * One signal: "Signal N" with when it was committed (and an Entry or Close badge where that is
  * known, as in the studio), its outcome line and bar, then its Commitment and Commit transaction.
  */
-export function SignalRow({ signal: s, scale, kind, className }: { signal: LeaderSignal; scale: number; kind?: "entry" | "close"; className?: string }) {
+export function SignalRow({
+  signal: s,
+  scale,
+  kind,
+  status,
+  className,
+}: {
+  signal: LeaderSignal;
+  scale: number;
+  kind?: "entry" | "close";
+  /** Optional line under the time (the studio's entry status: Open, Closed, Close skipped). */
+  status?: ReactNode;
+  className?: string;
+}) {
   const o = signalOutcome(s);
   return (
     <li
@@ -95,6 +108,7 @@ export function SignalRow({ signal: s, scale, kind, className }: { signal: Leade
         <time dateTime={s.committedAt} title={formatDateTime(s.committedAt)} className="text-sm text-muted-foreground">
           Committed {formatRelative(s.committedAt)}
         </time>
+        {status && <div className="mt-1">{status}</div>}
       </div>
       <div className="min-w-0">
         <div className={cn("text-sm", o.zero && "text-muted-foreground")}>{o.headline}</div>

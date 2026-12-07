@@ -25,6 +25,8 @@ export interface TxStep {
   kind?: "tx" | "check" | "step";
   /** Overrides the status line for the current phase (for example the studio's copy progress). */
   status?: string;
+  /** "warning": the step finished, but not as hoped (an amber mark), e.g. a signal no vault copied. */
+  tone?: "warning";
 }
 
 /** The one status line per phase. The wallet is named one way everywhere: "your wallet". */
@@ -61,11 +63,11 @@ export function stepStatus(s: TxStep): string {
   return (s.kind === "check" ? CHECK_TEXT : s.kind === "step" ? STEP_TEXT : PHASE_TEXT)[s.phase];
 }
 
-export type MarkState = "done" | "current" | "failed" | "todo";
+export type MarkState = "done" | "current" | "failed" | "todo" | "warning";
 
 export const markState = (p: TxPhase): MarkState => (p === "confirmed" ? "done" : p === "failed" ? "failed" : isBusyPhase(p) ? "current" : "todo");
 
-const MARK_WORD: Record<MarkState, string> = { done: "done", current: "in progress", todo: "not started", failed: "stopped" };
+const MARK_WORD: Record<MarkState, string> = { done: "done", current: "in progress", todo: "not started", failed: "stopped", warning: "needs attention" };
 
 /** The one check, spinner, alert and dot of every progress list in the app. */
 export function StepMark({ state, className }: { state: MarkState; className?: string }) {
@@ -76,6 +78,7 @@ export function StepMark({ state, className }: { state: MarkState; className?: s
         "flex size-6 shrink-0 items-center justify-center rounded-full border",
         state === "done" && "border-success bg-success text-primary-foreground",
         state === "failed" && "border-danger bg-danger/10 text-danger",
+        state === "warning" && "border-warning bg-warning/10 text-warning",
         state === "current" && "border-primary text-primary",
         state === "todo" && "text-muted-foreground",
         className,
@@ -85,6 +88,8 @@ export function StepMark({ state, className }: { state: MarkState; className?: s
         <CheckIcon className="size-3.5" />
       ) : state === "failed" ? (
         <XIcon className="size-3.5" />
+      ) : state === "warning" ? (
+        <CircleAlertIcon className="size-3.5" />
       ) : state === "current" ? (
         <Spinner className="size-3.5" role="presentation" aria-hidden="true" />
       ) : (
@@ -137,7 +142,7 @@ function ListLayout({ steps }: { steps: TxStep[] }) {
   return (
     <ol className="flex flex-col divide-y rounded-xl border bg-card" aria-label="Progress">
       {steps.map((s) => {
-        const state = markState(s.phase);
+        const state: MarkState = s.tone === "warning" ? "warning" : markState(s.phase);
         return (
           <li key={s.id} className="flex gap-3 p-4" data-testid={`tx-${s.id}`} data-stage={s.phase} aria-current={state === "current" ? "step" : undefined}>
             <StepMark state={state} className="mt-0.5" />

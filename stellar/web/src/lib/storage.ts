@@ -1,7 +1,7 @@
 /**
  * Small per-browser lists: vault addresses a follower opened, signal commitments a leader sent.
- * A convenience only; the chain and the relay stay the source of truth. Never stores signal
- * contents.
+ * A convenience only; the chain and the relay stay the source of truth. Never stores a signal's
+ * size, prices or pair (see `SentSignal` in lib/studio.ts for what a sent signal keeps).
  *
  * Keys keep the Tranche 1 names so lists saved by the earlier app still load.
  */
@@ -9,7 +9,7 @@
 export const storageKeys = {
   /** Vault addresses (C...) this browser knows for an owner. */
   vaults: (owner: string) => `sigmax.vaults.${owner}`,
-  /** `SentSignal` records (commitments only) of a leader. */
+  /** `SentSignal` records of a leader: commitment, kind, close link and outcome; never size, prices or pair. */
   signals: (leader: string) => `sigmax.signals.${leader}`,
   /** Set when the user chose "Disconnect": the app then does not reconnect the wallet on load. */
   walletDisconnected: "sigmax.wallet.disconnected",

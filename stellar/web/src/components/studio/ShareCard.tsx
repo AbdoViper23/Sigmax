@@ -1,26 +1,34 @@
-import { CheckIcon, CopyIcon, Share2Icon } from "lucide-react";
+import { CheckIcon, CopyIcon, SendIcon, Share2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
-import { SigmaxMark } from "@/components/sigmax/SigmaxMark";
 import { Button } from "@/components/ui/button";
 import { shortAddress } from "@/lib/format";
 import { SITE_TITLE } from "@/lib/meta";
-import { useLeader } from "@/lib/queries";
-import { profileUrl, shareText, xIntentUrl } from "@/lib/studio";
+import { Spinner } from "@/components/ui/spinner";
+import { profileUrl, shareText, telegramShareUrl, xIntentUrl, type ShareCounts } from "@/lib/studio";
 import { cardClass } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 /**
  * The leader's link: their public profile, `/leaders/<address>`. Copy it, hand it to the system
- * share sheet where there is one, or post it on X through the plain web intent (no script). Below,
- * the card a chat app or X shows for the link: the same static image for every leader, because
- * crawlers read the HTML only and do not run this app.
+ * share sheet where there is one, or post it on X or Telegram through their plain share links (no
+ * script). The counts are the studio's record (`useStudioRecord`), so they agree with it; while the
+ * index catches up they say "Updating…", and the post text leaves them out. Below, the card a chat
+ * app or X shows for the link: the same static image for every leader.
  */
-export function ShareCard({ address }: { address: string }) {
+export function ShareCard({
+  address,
+  counts,
+  updating = { signals: false, trades: false },
+}: {
+  address: string;
+  counts: ShareCounts | null;
+  /** Which counts the index has not caught up with yet (`RecordView`). */
+  updating?: { signals: boolean; trades: boolean };
+}) {
   const url = profileUrl(address);
-  const text = shareText();
-  const leader = useLeader(address);
+  const text = shareText(updating.signals || updating.trades ? null : counts);
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
 
@@ -47,11 +55,11 @@ export function ShareCard({ address }: { address: string }) {
     }
   };
 
-  const stats = leader.data
+  const stats = counts
     ? [
-        { label: "signals", value: leader.data.signals },
-        { label: leader.data.followers === 1 ? "vault following" : "vaults following", value: leader.data.followers },
-        { label: leader.data.copiedTrades === 1 ? "copied trade" : "copied trades", value: leader.data.copiedTrades },
+        { label: counts.signals === 1 ? "signal" : "signals", value: counts.signals, updating: updating.signals },
+        { label: counts.followers === 1 ? "vault following" : "vaults following", value: counts.followers, updating: false },
+        { label: counts.copiedTrades === 1 ? "copied trade" : "copied trades", value: counts.copiedTrades, updating: updating.trades },
       ]
     : null;
 
@@ -62,6 +70,9 @@ export function ShareCard({ address }: { address: string }) {
           Your link
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">Your address is your profile. Anyone with the link can see your record and follow you.</p>
+        <p className="mt-2 text-sm font-medium" data-testid="share-guidance">
+          Put this link in your X or Telegram bio: that is how your audience knows this address is you.
+        </p>
       </div>
 
       {/* The card itself: identity, real counts, the link. */}
@@ -72,7 +83,7 @@ export function ShareCard({ address }: { address: string }) {
           <div className="min-w-0">
             <div className="text-sm text-muted-foreground">Leader on Sigmax</div>
             <div className="truncate font-mono text-lg font-semibold" translate="no" title={address}>
-              {shortAddress(address, 5)}
+              {shortAddress(address, 8)}
             </div>
           </div>
         </div>
@@ -82,7 +93,16 @@ export function ShareCard({ address }: { address: string }) {
             {stats.map((s) => (
               <div key={s.label} className="flex flex-col">
                 <dt className="order-2 text-xs text-muted-foreground">{s.label}</dt>
-                <dd className="order-1 text-xl font-semibold tabular-nums">{s.value.toLocaleString("en-US")}</dd>
+                <dd className="order-1 text-xl font-semibold tabular-nums">
+                  {s.updating ? (
+                    <span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
+                      <Spinner className="size-3" aria-hidden="true" />
+                      Updating…
+                    </span>
+                  ) : (
+                    s.value.toLocaleString("en-US")
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
@@ -118,6 +138,16 @@ export function ShareCard({ address }: { address: string }) {
             <XLogo />
             Post on X<span className="sr-only"> (opens in a new tab)</span>
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            nativeButton={false}
+            render={<a href={telegramShareUrl(text, url)} target="_blank" rel="noreferrer noopener" />}
+            data-testid="share-telegram"
+          >
+            <SendIcon data-icon="inline-start" aria-hidden="true" />
+            Share on Telegram<span className="sr-only"> (opens in a new tab)</span>
+          </Button>
         </div>
       </div>
 
@@ -126,7 +156,7 @@ export function ShareCard({ address }: { address: string }) {
   );
 }
 
-/** How the link unfurls: the static Open Graph card from index.html, the same for every leader. */
+/** How the link unfurls: the static Open Graph card from index.html. */
 function LinkPreview() {
   const host = typeof window !== "undefined" ? window.location.host : "";
   return (
@@ -142,10 +172,6 @@ function LinkPreview() {
           </span>
         </div>
       </div>
-      <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-        <SigmaxMark className="mt-px size-3.5 shrink-0" />
-        Every Sigmax link shows this card for now. Your address and record appear when someone opens it.
-      </p>
     </figure>
   );
 }

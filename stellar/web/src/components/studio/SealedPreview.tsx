@@ -1,8 +1,9 @@
+import { Link } from "@tanstack/react-router";
 import { EyeIcon, LockKeyholeIcon, ScrollTextIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { shortAddress } from "@/lib/format";
-import { sizeBpsOf, type PublishInput } from "@/lib/studio";
+import { signalSizeBps, type PublishInput } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 import { cardClass } from "@/components/ui/card";
 
@@ -13,7 +14,8 @@ import { cardClass } from "@/components/ui/card";
  */
 export function SealedPreview({ value, className }: { value: PublishInput; className?: string }) {
   const isClose = value.kind === "close";
-  const size = sizeBpsOf(value.sizePct) !== null ? `${value.sizePct.trim()}%` : "Not set";
+  const size =
+    isClose && value.closeAll ? "All of it" : signalSizeBps(value) !== null ? `${(isClose ? value.closePct : value.sizePct).trim()}%` : "Not set";
   return (
     <figure className={cn(cardClass, "flex flex-col gap-4", className)} aria-labelledby="sealed-preview-title" data-testid="sealed-preview">
       <figcaption id="sealed-preview-title" className="font-semibold">
@@ -34,8 +36,16 @@ export function SealedPreview({ value, className }: { value: PublishInput; class
         <Row label="Size">
           <Sealed shown={size} />
         </Row>
-        <Row label="Take profit">{value.takeProfit.trim() ? <Sealed shown="Set" /> : <NotSet />}</Row>
-        <Row label="Stop loss">{value.stopLoss.trim() ? <Sealed shown="Set" /> : <NotSet />}</Row>
+        {!isClose && (
+          <>
+            <Row label="Take profit" note="recorded only">
+              {value.takeProfit.trim() ? <Sealed shown="Set" /> : <NotSet />}
+            </Row>
+            <Row label="Stop loss" note="recorded only">
+              {value.stopLoss.trim() ? <Sealed shown="Set" /> : <NotSet />}
+            </Row>
+          </>
+        )}
         {isClose && (
           <Row label="Closes">
             {value.entryRef ? (
@@ -47,6 +57,12 @@ export function SealedPreview({ value, className }: { value: PublishInput; class
             )}
           </Row>
         )}
+        <p className="text-xs text-muted-foreground" data-testid="software-mode-note">
+          Today the enclave runs in software mode: its operator could read signals. Hardware attestation removes this in a later release.{" "}
+          <Link to="/network" hash="enclave" className="font-medium text-foreground underline underline-offset-4">
+            Check the enclave
+          </Link>
+        </p>
       </Section>
 
       <Section icon={ScrollTextIcon} title="Stored by the Signal Registry" tone="plain">
@@ -71,10 +87,13 @@ function Section({ icon: Icon, title, tone, children }: { icon: typeof EyeIcon; 
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Row({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
   return (
     <div className="flex min-h-6 items-center justify-between gap-3 text-sm">
-      <span className="text-muted-foreground">{label}</span>
+      <span className="text-muted-foreground">
+        {label}
+        {note && <span className="text-xs"> ({note})</span>}
+      </span>
       {children}
     </div>
   );
