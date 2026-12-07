@@ -1,4 +1,3 @@
-import { HistoryIcon } from "lucide-react";
 
 import { FinishedTradesTable } from "@/components/positions/FinishedTradesTable";
 import { NoFinishedTrades, PositionsBoundary } from "@/components/positions/PositionStates";
@@ -28,7 +27,6 @@ export function HistoryCard({ vault }: { vault: string }) {
         errorTitle="Finished trades could not be loaded"
         unavailable={
           <EmptyState
-            icon={HistoryIcon}
             title="This vault is not in Sigmax's index"
             description="Only vaults made by Sigmax's vault factory are followed. Its balances and limits are read from the chain directly."
             className="border-dashed p-8"

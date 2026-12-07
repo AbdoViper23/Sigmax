@@ -1,6 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, HeadContent, Link, Outlet, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
-import { CompassIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ActionSlotContext } from "@/components/sigmax/action-slot";
@@ -62,7 +61,6 @@ export function NotFound() {
   return (
     <Page narrow>
       <EmptyState
-        icon={CompassIcon}
         headingLevel={1}
         title="This page does not exist"
         description="The link may be mistyped, or the page has moved. Leaders and vaults are found by their Stellar address."

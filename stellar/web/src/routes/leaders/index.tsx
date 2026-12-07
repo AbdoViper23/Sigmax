@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { SearchIcon, SearchXIcon, UsersIcon } from "lucide-react";
+import { SearchIcon } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
 import { LeaderDirectory } from "@/components/leaders/LeaderDirectory";
@@ -66,7 +66,6 @@ function LeadersPage() {
         )
       ) : leaders.data.length === 0 ? (
         <EmptyState
-          icon={UsersIcon}
           headingLevel={2}
           title="No leader has published yet"
           description="Leaders appear here after their first signal is committed on Stellar. You could be the first: your signal is sealed in your browser before it leaves."
@@ -119,7 +118,6 @@ function LeadersPage() {
 
           {shown.length === 0 ? (
             <EmptyState
-              icon={SearchXIcon}
               headingLevel={2}
               title="No leader matches that address"
               description={`No leader's address contains “${text.trim()}”. Check the characters, or paste the whole address from the leader's link.`}

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRightIcon, SproutIcon } from "lucide-react";
+import { ArrowRightIcon } from "lucide-react";
 import { Fragment, useCallback } from "react";
 
 import { IndexingState } from "@/components/leaders/IndexingState";
@@ -164,7 +164,6 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
       {isNew ? (
         <div data-testid="leader-new">
           <EmptyState
-            icon={SproutIcon}
             headingLevel={2}
             title="New leader: no signals yet"
             description={

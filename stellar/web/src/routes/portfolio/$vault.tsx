@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CircleAlertIcon, EyeIcon, KeyRoundIcon, SearchXIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react";
+import { CircleAlertIcon, EyeIcon, KeyRoundIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
@@ -46,7 +46,6 @@ function VaultPage() {
     return (
       <Page narrow>
         <EmptyState
-          icon={SearchXIcon}
           headingLevel={1}
           title="This is not a vault address"
           description="Vault links end in a contract address that starts with C and has 56 characters. Open the vault from your portfolio instead."

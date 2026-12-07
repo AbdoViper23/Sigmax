@@ -1,5 +1,5 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { HistoryIcon, LineChartIcon } from "lucide-react";
+import { HistoryIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
@@ -65,7 +65,6 @@ const emptyClass = (compact: boolean) => (compact ? "border-dashed p-5 md:p-6 ga
 export function NoOpenTrades({ who = "this vault", description, action, compact = false, className }: { who?: string; description?: ReactNode; action?: ReactNode; compact?: boolean; className?: string }) {
   return (
     <EmptyState
-      icon={LineChartIcon}
       title="No open trades"
       description={description ?? `When a signal buys an asset in ${who}, the trade appears here with its entry price and how it is doing.`}
       action={action}
@@ -78,7 +77,6 @@ export function NoOpenTrades({ who = "this vault", description, action, compact 
 export function NoFinishedTrades({ description, action, compact = false, className }: { description?: ReactNode; action?: ReactNode; compact?: boolean; className?: string }) {
   return (
     <EmptyState
-      icon={HistoryIcon}
       title="No finished trades yet"
       description={description ?? "A trade is listed here once it is fully sold, with its entry and exit prices and its result."}
       action={action}

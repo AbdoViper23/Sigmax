@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ChevronDownIcon, LockIcon, RefreshCwIcon, VaultIcon } from "lucide-react";
+import { ChevronDownIcon, LockIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
@@ -98,7 +98,6 @@ function MyVaults({ owner }: { owner: string }) {
       <>
         {relayNotice}
         <EmptyState
-          icon={VaultIcon}
           headingLevel={2}
           title="You are not copying anyone yet"
           description="Each vault follows one leader within limits you set, and only you can withdraw from it. Find a leader to create your first vault."

@@ -1,4 +1,3 @@
-import { SearchXIcon } from "lucide-react";
 
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { Page } from "@/components/sigmax/PageHeader";
@@ -9,7 +8,6 @@ export function InvalidAddress({ value }: { value: string }) {
   return (
     <Page narrow>
       <EmptyState
-        icon={SearchXIcon}
         headingLevel={1}
         title="This is not a leader address"
         description={

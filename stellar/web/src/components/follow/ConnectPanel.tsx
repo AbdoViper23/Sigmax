@@ -68,7 +68,6 @@ export function ConnectPanel() {
   return (
     <div className="flex flex-col gap-4">
       <EmptyState
-        icon={WalletIcon}
         title="Connect your wallet to continue"
         description={
           <>

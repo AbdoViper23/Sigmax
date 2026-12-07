@@ -1,23 +1,22 @@
-import { CircleAlertIcon, type LucideIcon } from "lucide-react";
+import { CircleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { EmptyArt } from "@/components/sigmax/EmptyArt";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** Nothing to show yet, and what to do about it. Always give an action when one exists. */
 export function EmptyState({
-  icon: Icon,
   title,
   description,
   action,
   headingLevel,
   className,
 }: {
-  icon?: LucideIcon;
   title: string;
   description?: ReactNode;
   action?: ReactNode;
@@ -29,11 +28,7 @@ export function EmptyState({
   return (
     <Empty className={cn("border bg-card", className)}>
       <EmptyHeader>
-        {Icon && (
-          <EmptyMedia variant="icon" className="bg-accent text-accent-foreground">
-            <Icon aria-hidden="true" />
-          </EmptyMedia>
-        )}
+        <EmptyArt />
         <EmptyTitle>{Heading ? <Heading className="font-[inherit] text-[length:inherit]">{title}</Heading> : title}</EmptyTitle>
         {description && <EmptyDescription>{description}</EmptyDescription>}
       </EmptyHeader>

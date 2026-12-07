@@ -1,4 +1,3 @@
-import { WalletIcon } from "lucide-react";
 
 import { IS_TESTNET } from "@/lib/deployment";
 import { useWallet } from "@/lib/wallet/context";
@@ -18,7 +17,6 @@ export function ConnectWalletState({ title, description }: { title: string; desc
   const wallet = useWallet();
   return (
     <EmptyState
-      icon={WalletIcon}
       title={title}
       description={description}
       action={
