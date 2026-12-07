@@ -7,17 +7,22 @@ import { DAY_SECS } from "@/lib/policy";
 import { formatToken } from "@/lib/format";
 import {
   awaitSummaryChange,
+  combinedNetDeposited,
   entriesLast24h,
+  fetchVaultOutcomes,
   fetchVaultSummary,
   formatDateTimeZone,
   managesVault,
+  missedOutcomes,
+  netDeposited,
   netDepositedLines,
   newOwnerError,
+  outcomeSentence,
+  parseVaultOutcomes,
   parseVaultSummary,
   pk,
   relayUnavailable,
   renewal,
-  totalNetDepositedUsd,
   tradesLast24h,
   valueUsd,
   vaultStatus,
@@ -141,11 +146,40 @@ describe("net deposited", () => {
     expect(netDepositedLines(parseVaultSummary(summary)!, deploymentAssets(), USDC)).toHaveLength(1);
   });
 
-  it("sums the portfolio only when every vault reports a figure", () => {
-    expect(totalNetDepositedUsd([{ vault: VAULT, leader: null, netDepositedUsd: String(20n * U) }, { vault: VAULT, leader: null, netDepositedUsd: "5" }])).toBe(20n * U + 5n);
-    expect(totalNetDepositedUsd([{ vault: VAULT, leader: null, netDepositedUsd: String(20n * U) }, { vault: VAULT, leader: null }])).toBeNull();
-    expect(totalNetDepositedUsd([{ vault: VAULT, leader: null, netDepositedUsd: null }])).toBeNull();
-    expect(totalNetDepositedUsd([])).toBeNull();
+  it("says a funding-asset net once, in the asset, and adds USD only when it tells something more", () => {
+    const usdcOnly = netDeposited(parseVaultSummary(summary)!, deploymentAssets(), USDC);
+    expect(usdcOnly.lines.map((l) => [l.symbol, l.amount])).toEqual([["USDC", 20n * U]]);
+    expect(usdcOnly).toMatchObject({ usd: 20n * U, showUsd: false, complete: true, fundingSymbol: "USDC" });
+    const mixed = netDeposited(parseVaultSummary({ ...summary, netDeposited: { [USDC]: String(20n * U), [XLM]: String(30n * U) }, netDepositedUsd: String(31n * U) })!, deploymentAssets(), USDC);
+    expect(mixed.lines.map((l) => l.symbol)).toEqual(["USDC", "XLM"]);
+    expect(mixed).toMatchObject({ usd: 31n * U, showUsd: true });
+    const xlmOnly = netDeposited(parseVaultSummary({ ...summary, netDeposited: { [XLM]: String(30n * U) }, historyComplete: false })!, deploymentAssets(), USDC);
+    expect(xlmOnly).toMatchObject({ showUsd: true, complete: false });
+    const zero = netDeposited(parseVaultSummary({ ...summary, netDeposited: {}, netDepositedUsd: "0" })!, deploymentAssets(), USDC);
+    expect(zero).toMatchObject({ lines: [], showUsd: false, fundingSymbol: "USDC" });
+    // Unpriced: no USD figure to show, the amounts still are.
+    expect(netDeposited(parseVaultSummary({ ...summary, netDeposited: { [XLM]: String(U) }, netDepositedUsd: null })!, deploymentAssets(), USDC)).toMatchObject({ usd: null, showUsd: false });
+  });
+
+  it("adds the portfolio up per asset, only when every vault's summary is known", () => {
+    const a = parseVaultSummary(summary)!;
+    const b = parseVaultSummary({ ...summary, netDeposited: { [USDC]: String(5n * U) }, netDepositedUsd: String(5n * U), historyComplete: false })!;
+    const both = combinedNetDeposited([
+      { summary: a, assets: deploymentAssets(), funding: USDC },
+      { summary: b, assets: deploymentAssets(), funding: USDC },
+    ])!;
+    expect(both.lines.map((l) => [l.symbol, l.amount])).toEqual([["USDC", 25n * U]]);
+    expect(both).toMatchObject({ usd: 25n * U, showUsd: false, complete: false, fundingSymbol: "USDC" });
+    // Different funding assets: the USD figure is what makes them one number.
+    const xlmFunded = parseVaultSummary({ ...summary, netDeposited: { [XLM]: String(10n * U) }, netDepositedUsd: String(U) })!;
+    const mixed = combinedNetDeposited([
+      { summary: a, assets: deploymentAssets(), funding: USDC },
+      { summary: xlmFunded, assets: deploymentAssets(), funding: XLM },
+    ])!;
+    expect(mixed).toMatchObject({ usd: 21n * U, showUsd: true });
+    expect(combinedNetDeposited([{ summary: a, assets: deploymentAssets(), funding: USDC }, { summary: null, assets: deploymentAssets(), funding: USDC }])).toBeNull();
+    expect(combinedNetDeposited([{ summary: a, assets: deploymentAssets(), funding: USDC }, { summary: undefined, assets: deploymentAssets() }])).toBeNull();
+    expect(combinedNetDeposited([])).toBeNull();
   });
 
   describe("fetch", () => {
@@ -193,6 +227,47 @@ describe("net deposited", () => {
       await expect(fetchVaultSummary(VAULT)).rejects.toMatchObject({ status: 503 });
       vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
       await expect(fetchVaultSummary(VAULT)).rejects.toBeInstanceOf(RelayError);
+    });
+  });
+});
+
+describe("outcomes", () => {
+  const rows = [
+    { signal: "aa", signalSeq: 9, status: "copied", reason: null, at: "2026-12-07T10:00:00Z" },
+    { signal: "bb", signalSeq: 8, status: "skipped", reason: "price_band", at: "2026-12-07T09:00:00Z" },
+    { signal: "cc", signalSeq: 7, status: "failed", reason: "other", at: "2026-12-07T08:00:00Z" },
+    { signal: "dd", signalSeq: 6, status: "skipped", reason: "some_new_code", at: "2026-12-07T07:00:00Z" },
+  ];
+
+  it("reads the relay's shape, maps unknown codes to other, and refuses anything else", () => {
+    const parsed = parseVaultOutcomes(rows)!;
+    expect(parsed.map((o) => o.reason)).toEqual([null, "price_band", "other", "other"]);
+    expect(parseVaultOutcomes({ outcomes: rows })).toBeNull();
+    expect(parseVaultOutcomes([{ ...rows[0], signalSeq: "9" }])).toBeNull();
+    expect(parseVaultOutcomes([{ ...rows[0], status: "pending" }])).toBeNull();
+    expect(parseVaultOutcomes([])).toEqual([]);
+  });
+
+  it("lists skips and failures in a sentence each, never copies", () => {
+    const missed = missedOutcomes(parseVaultOutcomes(rows));
+    expect(missed.map((o) => o.signalSeq)).toEqual([8, 7, 6]);
+    expect(missed.map(outcomeSentence)).toEqual([
+      "Signal 8 skipped: the pool price was too far from the oracle price.",
+      "Signal 7 failed: the copy did not go through.",
+      "Signal 6 skipped: the copy did not go through.",
+    ]);
+    expect(missedOutcomes(null)).toEqual([]);
+  });
+
+  describe("fetch", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it("hides the list on a relay without the route (404), and reports outages", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "not found" }), { status: 404 })));
+      await expect(fetchVaultOutcomes(VAULT)).resolves.toBeNull();
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(rows), { status: 200 })));
+      await expect(fetchVaultOutcomes(VAULT)).resolves.toHaveLength(4);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "indexing" }), { status: 503 })));
+      await expect(fetchVaultOutcomes(VAULT)).rejects.toMatchObject({ status: 503 });
     });
   });
 });

@@ -90,7 +90,7 @@ export function LiveChecks() {
       <ul className="mt-4 grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-3">
         {checks.map((c) => (
           <li key={c.id} className="bg-background" data-testid={`check-${c.id}`} data-state={c.tone ?? "loading"}>
-            <a href={c.href} className="flex h-full flex-col gap-1 p-4 outline-none hover:bg-muted/50 focus-visible:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset">
+            <a href={c.href} className="flex h-full flex-col gap-1 p-4 outline-none hover:bg-muted/50 focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
               <span className="text-sm text-muted-foreground">{c.label}</span>
               {c.tone === null ? (
                 <>

@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { RESULTS_NOT_SHOWN } from "@/lib/copy";
-import { formatDateOnly, netDepositedLines, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
+import { COMPARE_NET, formatDateOnly, netDeposited, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
 
@@ -57,7 +57,7 @@ export function BalancesCard({ view }: { view: VaultView }) {
       </div>
       <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
         {RESULTS_NOT_SHOWN}
-        {comparable && " Compare Total value with Net deposited."}
+        {comparable && ` ${COMPARE_NET}`}
       </p>
       <Table data-testid="balances-table">
         <TableCaption className="sr-only">What the vault holds, per asset</TableCaption>
@@ -77,7 +77,7 @@ export function BalancesCard({ view }: { view: VaultView }) {
             <TableRow key={a.token} data-asset={a.symbol}>
               <TableHead scope="row" className="font-medium">
                 {a.symbol}
-                {a.token === funding && <span className="ml-2 text-xs font-normal text-muted-foreground">funding asset</span>}
+                {a.token === funding && <span className="ml-2 text-xs font-normal text-muted-foreground max-sm:ml-0 max-sm:block">funding asset</span>}
               </TableHead>
               <TableCell className="text-right" data-testid={`balance-${a.symbol}`}>
                 <Amount value={view.balances[a.token] ?? 0n} />
@@ -93,7 +93,7 @@ export function BalancesCard({ view }: { view: VaultView }) {
   );
 }
 
-/** Deposits minus withdrawals, per asset, with the USD figure when the relay values it. */
+/** Deposits minus withdrawals in the assets deposited; USD only when it adds something (`netDeposited`). */
 function NetDeposited({
   summary,
   pending,
@@ -110,8 +110,7 @@ function NetDeposited({
   assets: ReturnType<typeof viewAssets>;
   funding: string | undefined;
 }) {
-  const lines = summary ? netDepositedLines(summary, assets, funding) : [];
-  const fundingSymbol = assets.find((a) => a.token === funding)?.symbol ?? assets[0]?.symbol ?? "";
+  const net = summary ? netDeposited(summary, assets, funding) : null;
   return (
     <div className="flex flex-col gap-1" data-testid="net-deposited" data-updating={updating ? "true" : undefined}>
       <h3 className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
@@ -126,19 +125,19 @@ function NetDeposited({
       <div data-testid="net-figure" className="flex min-h-10 flex-wrap items-baseline gap-x-3 text-2xl font-semibold tracking-tight tabular-nums sm:mt-1">
         {pending ? (
           <Skeleton className="h-8 w-32" />
-        ) : indexing || !summary ? (
+        ) : indexing || !net ? (
           <span className="text-base font-normal text-muted-foreground">Still reading the chain…</span>
-        ) : lines.length === 0 ? (
-          <Amount value={0n} symbol={fundingSymbol} />
+        ) : net.lines.length === 0 ? (
+          <Amount value={0n} symbol={net.fundingSymbol} />
         ) : (
-          lines.map((l) => <Amount key={l.token} value={l.amount} symbol={l.symbol} />)
+          net.lines.map((l) => <Amount key={l.token} value={l.amount} symbol={l.symbol} />)
         )}
       </div>
-      {summary && (
+      {summary && net && (
         <p className="text-xs text-muted-foreground">
-          {summary.netDepositedUsd !== null && (lines.length > 1 || (lines[0] && lines[0].token !== funding)) && (
+          {net.showUsd && net.usd !== null && (
             <>
-              <Usd value={summary.netDepositedUsd} /> at today&apos;s Reflector prices.{" "}
+              About <Usd value={net.usd} /> at today&apos;s Reflector prices.{" "}
             </>
           )}
           Counts deposits and withdrawals made through Sigmax

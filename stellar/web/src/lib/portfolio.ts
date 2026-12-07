@@ -11,11 +11,11 @@ import { useState } from "react";
 import type { Tone } from "@/components/sigmax/StatusBadge";
 
 import { isAccountAddress } from "./address";
-import { COPY_TERMS } from "./copy";
+import { COPY_TERMS, reasonText } from "./copy";
 import { chain, deploymentAssets, RELAY_URL, symbolFor } from "./deployment";
 import { DAY_SECS, delegationState, nowSecs } from "./policy";
 import { qk, useOwnedVaults } from "./queries";
-import { RelayError, relay, type OwnedVault } from "./relay";
+import { RelayError, relay, type OutcomeReason, type OwnedVault } from "./relay";
 import { checkVault, loadVault, scanOwnedVaults, type VaultView } from "./vault";
 
 const SECOND = 1000;
@@ -385,16 +385,159 @@ export function netDepositedLines(summary: VaultSummary, assets: AssetConfig[], 
   return lines.sort((a, b) => (a.token === funding ? -1 : b.token === funding ? 1 : a.symbol.localeCompare(b.symbol)));
 }
 
-/** The sum of every vault's net deposits in USD, or null unless every vault reports one. */
-export function totalNetDepositedUsd(vaults: MyVault[]): bigint | null {
-  if (vaults.length === 0) return null;
-  let total = 0n;
-  for (const v of vaults) {
-    if (typeof v.netDepositedUsd !== "string") return null;
-    total += BigInt(v.netDepositedUsd);
-  }
-  return total;
+/** Each vault's summary, sharing the vault page's cache (`pk.summary`). */
+export const useVaultSummaries = (vaults: string[]) =>
+  useQueries({
+    queries: vaults.map((v) => ({
+      queryKey: pk.summary(v),
+      queryFn: ({ signal }: { signal: AbortSignal }) => fetchVaultSummary(v, { signal }),
+      staleTime: 30 * SECOND,
+      retry: (count: number, e: unknown) => e instanceof RelayError && e.status === 503 && count < 3,
+      retryDelay: 5 * SECOND,
+    })),
+  });
+
+/**
+ * Net deposited, as every page shows it: the token amounts first (funding asset first), and the USD
+ * figure only when it adds something, that is when the net is in more than one asset or in another
+ * asset than the funding one. A USDC-only net is said once, in USDC.
+ */
+export interface NetDeposited {
+  lines: { token: string; symbol: string; amount: bigint }[];
+  /** At today's Reflector prices, 7-decimal; null when some asset is unpriced. */
+  usd: bigint | null;
+  /** Show `usd` beside the amounts. */
+  showUsd: boolean;
+  /** False when some deposits may predate the relay's history. */
+  complete: boolean;
+  /** The funding asset's ticker, for a zero net ("0.00 USDC"). */
+  fundingSymbol: string;
 }
+
+function netShape(lines: NetDeposited["lines"], usd: bigint | null, funding: string | undefined, complete: boolean, fundingSymbol: string): NetDeposited {
+  const showUsd = usd !== null && (lines.length > 1 || (lines.length === 1 && lines[0]!.token !== funding));
+  return { lines, usd, showUsd, complete, fundingSymbol };
+}
+
+const symbolIn = (assets: AssetConfig[], token: string | undefined): string | undefined => assets.find((a) => a.token === token)?.symbol;
+
+/** One vault's net deposited, for display. */
+export function netDeposited(summary: VaultSummary, assets: AssetConfig[], funding?: string): NetDeposited {
+  const fundingSymbol = symbolIn(assets, funding) ?? (funding ? symbolFor(funding) : (assets[0]?.symbol ?? ""));
+  return netShape(netDepositedLines(summary, assets, funding), summary.netDepositedUsd === null ? null : BigInt(summary.netDepositedUsd), funding, summary.historyComplete, fundingSymbol);
+}
+
+/**
+ * Every vault's net deposited added up, per asset, or null until every vault's summary is known (a
+ * vault whose relay serves no summary leaves the total out). The funding asset is the one all the
+ * vaults share; vaults funded in different assets always show the USD figure.
+ */
+export function combinedNetDeposited(items: { summary: VaultSummary | null | undefined; assets: AssetConfig[]; funding?: string }[]): NetDeposited | null {
+  if (items.length === 0 || items.some((i) => !i.summary)) return null;
+  const fundings = new Set(items.map((i) => i.funding));
+  const funding = fundings.size === 1 ? items[0]!.funding : undefined;
+  const byToken = new Map<string, { token: string; symbol: string; amount: bigint }>();
+  let usd: bigint | null = 0n;
+  for (const { summary, assets } of items) {
+    for (const l of netDepositedLines(summary!, assets)) {
+      const cur = byToken.get(l.token);
+      byToken.set(l.token, { ...l, amount: (cur?.amount ?? 0n) + l.amount });
+    }
+    usd = usd === null || summary!.netDepositedUsd === null ? null : usd + BigInt(summary!.netDepositedUsd);
+  }
+  const lines = [...byToken.values()]
+    .filter((l) => l.amount !== 0n)
+    .sort((a, b) => (a.token === funding ? -1 : b.token === funding ? 1 : a.symbol.localeCompare(b.symbol)));
+  const fundingSymbol = symbolIn(items[0]!.assets, funding) ?? (funding ? symbolFor(funding) : (items[0]!.assets[0]?.symbol ?? ""));
+  return netShape(lines, usd, funding, items.every((i) => i.summary!.historyComplete), fundingSymbol);
+}
+
+/** The one sentence that invites the comparison, said the same way on the portfolio and the vault page. */
+export const COMPARE_NET = "Compare Total value with Net deposited.";
+
+// -- outcomes -----------------------------------------------------------------------------------
+
+/**
+ * `GET /vaults/:vault/outcomes`: what this vault did with each signal the relay ran itself, newest
+ * first. `reason` is one of a fixed set of codes (null for `copied`); nothing about the sealed
+ * signal is in it.
+ */
+export interface VaultOutcome {
+  /** Commitment, lowercase hex. */
+  signal: string;
+  /** The signal's number in its leader's record ("Signal 7"). */
+  signalSeq: number;
+  status: "copied" | "skipped" | "failed";
+  reason: OutcomeReason | null;
+  /** When the relay recorded it, ISO-8601. */
+  at: string;
+}
+
+const REASONS: readonly OutcomeReason[] = [
+  "below_min_size",
+  "limit_per_buy",
+  "limit_daily",
+  "limit_buys_per_day",
+  "price_band",
+  "paused",
+  "expired",
+  "no_balance",
+  "already_traded",
+  "unsupported",
+  "pool_depth",
+  "other",
+];
+
+/** The outcomes when `json` has their shape, otherwise null. An unknown reason code reads as `other`. */
+export function parseVaultOutcomes(json: unknown): VaultOutcome[] | null {
+  if (!Array.isArray(json)) return null;
+  const out: VaultOutcome[] = [];
+  for (const o of json as Record<string, unknown>[]) {
+    if (!o || typeof o !== "object") return null;
+    const { signal, signalSeq, status, reason, at } = o;
+    if (typeof signal !== "string" || typeof signalSeq !== "number" || typeof at !== "string") return null;
+    if (status !== "copied" && status !== "skipped" && status !== "failed") return null;
+    const code = status === "copied" ? null : REASONS.includes(reason as OutcomeReason) ? (reason as OutcomeReason) : "other";
+    out.push({ signal, signalSeq, status, reason: code, at });
+  }
+  return out;
+}
+
+/**
+ * Fetch a vault's outcomes. Resolves null when the relay has no such route or does not index the
+ * vault (404), or answers in a shape this app cannot read: the page then shows copied trades only.
+ */
+export async function fetchVaultOutcomes(vault: string, opts?: { signal?: AbortSignal }): Promise<VaultOutcome[] | null> {
+  let res: Response;
+  try {
+    res = await fetch(`${RELAY_URL}/vaults/${encodeURIComponent(vault)}/outcomes`, { signal: opts?.signal });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    throw new RelayError("The Sigmax relay did not answer.", 0);
+  }
+  if (res.status === 404) return null;
+  const json: unknown = await res.json().catch(() => null);
+  if (!res.ok) throw new RelayError((json as { error?: string } | null)?.error ?? `The relay answered HTTP ${res.status}.`, res.status);
+  return parseVaultOutcomes(json);
+}
+
+/** A vault's outcomes from the relay (under its vault prefix, so activity invalidations reach it). */
+export const useVaultOutcomes = (vault: string) =>
+  useQuery({
+    queryKey: [...qk.vaultActivity(vault), "outcomes"] as const,
+    queryFn: ({ signal }) => fetchVaultOutcomes(vault, { signal }),
+    staleTime: 30 * SECOND,
+    retry: (count, e) => e instanceof RelayError && e.status === 503 && count < 3,
+    retryDelay: 5 * SECOND,
+  });
+
+/** "Signal 7 skipped: the trade was below this vault's minimum size." (wording: `reasonText` in lib/copy.ts) */
+export function outcomeSentence(o: VaultOutcome): string {
+  return `Signal ${o.signalSeq} ${o.status === "failed" ? "failed" : "skipped"}: ${reasonText(o.reason, "vault")}.`;
+}
+
+/** The outcomes a vault page lists beside its trades: skips and failures (a copy is already a trade row). */
+export const missedOutcomes = (outcomes: VaultOutcome[] | null | undefined): VaultOutcome[] => (outcomes ?? []).filter((o) => o.status !== "copied");
 
 // -- copying period -----------------------------------------------------------------------------
 

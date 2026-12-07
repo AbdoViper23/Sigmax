@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { COPY_TERMS } from "@/lib/copy";
 import { symbolFor } from "@/lib/deployment";
 import { formatDateTime, formatRelative, shortAddress, toDate } from "@/lib/format";
-import { formatDateOnly, formatDateTimeZone, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices } from "@/lib/portfolio";
+import { formatDateOnly, formatDateTimeZone, netDeposited, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices, type VaultSummary } from "@/lib/portfolio";
 import type { CopiedTrade } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 import type { VaultView } from "@/lib/vault";
@@ -25,8 +25,8 @@ import type { VaultView } from "@/lib/vault";
 export function VaultRow({
   vault,
   leaderHint,
-  netDepositedUsd,
-  historyComplete,
+  netReported,
+  summary,
   view,
   check,
   activity,
@@ -35,10 +35,10 @@ export function VaultRow({
   vault: string;
   /** The leader the relay reported, shown while the vault itself loads. */
   leaderHint: string | null;
-  /** From the relay's list; undefined or null: not reported, the figure is left out. */
-  netDepositedUsd?: string | null;
-  /** False: the relay's history starts after the vault was created, so the figure is partial. */
-  historyComplete?: boolean;
+  /** The relay's list reported a net for this vault: keep its place while the summary loads. */
+  netReported: boolean;
+  /** `GET /vaults/:vault/summary`; null data: not served, the figure is left out. */
+  summary: UseQueryResult<VaultSummary | null>;
   view: UseQueryResult<VaultView>;
   check: UseQueryResult<VaultCheck>;
   activity: UseQueryResult<CopiedTrade[]>;
@@ -49,7 +49,9 @@ export function VaultRow({
   const status = v ? vaultStatus(v, check.data) : null;
   const value = v && prices ? valueUsd(v.balances, viewAssets(v), prices) : null;
   const last = activity.data?.[0];
-  const hasNet = typeof netDepositedUsd === "string";
+  // Once the vault is read: its funding asset decides whether the USD figure adds anything.
+  const net = summary.data && v ? netDeposited(summary.data, viewAssets(v), v.state?.policy.fundingAsset) : null;
+  const hasNet = !!net || (netReported && (summary.isPending || (!!summary.data && !v)));
 
   return (
     <li>
@@ -122,8 +124,21 @@ export function VaultRow({
               <div className="flex flex-col gap-0.5" data-testid="row-net-deposited">
                 <dt className="text-xs text-muted-foreground">Net deposited</dt>
                 <dd className="font-medium">
-                  <Usd value={netDepositedUsd!} />
-                  {historyComplete === false && <span className="text-xs font-normal text-muted-foreground"> (since Sigmax&apos;s history starts)</span>}
+                  {net ? (
+                    <>
+                      <span className="inline-flex flex-wrap gap-x-2">
+                        {net.lines.length === 0 ? <Amount value={0n} symbol={net.fundingSymbol} /> : net.lines.map((l) => <Amount key={l.token} value={l.amount} symbol={l.symbol} />)}
+                      </span>
+                      {net.showUsd && net.usd !== null && (
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          about <Usd value={net.usd} /> today
+                        </span>
+                      )}
+                      {!net.complete && <span className="block text-xs font-normal text-muted-foreground">since Sigmax&apos;s history starts</span>}
+                    </>
+                  ) : (
+                    <Skeleton className="h-4 w-20" />
+                  )}
                 </dd>
               </div>
             )}

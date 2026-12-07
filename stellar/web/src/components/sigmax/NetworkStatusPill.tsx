@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
 
-import { Skeleton } from "@/components/ui/skeleton";
 import { IS_TESTNET } from "@/lib/deployment";
 import { useRegistryKeys, useRelayHealth } from "@/lib/queries";
 import { enclaveKeysOf } from "@/lib/relay";
@@ -54,11 +53,17 @@ const dot: Record<Tone, string> = {
   neutral: "bg-muted-foreground",
 };
 
-/** Network and enclave status in the header; links to the transparency page. */
+/** While the two reads load: the network is known at once, so the pill says it with a neutral dot. */
+const CHECKING: NetworkStatus = { tone: "neutral", label: "Checking…", detail: "Reading the enclave key and the relay's status." };
+
+/**
+ * Network and enclave status in the header; links to the transparency page. Nothing pulses while
+ * all is well; a change to a warning or a problem pulses the dot twice, then it rests.
+ */
 export function NetworkStatusPill({ className }: { className?: string }) {
-  const status = useNetworkStatus();
-  if (!status) return <Skeleton className={cn("h-7 w-36 rounded-full", className)} />;
+  const status = useNetworkStatus() ?? CHECKING;
   const network = IS_TESTNET ? "Testnet" : "Mainnet";
+  const alarm = status.tone === "warning" || status.tone === "danger";
   return (
     <Link
       to="/network"
@@ -73,7 +78,13 @@ export function NetworkStatusPill({ className }: { className?: string }) {
       )}
     >
       <span className="relative flex size-2" aria-hidden="true">
-        {status.tone === "success" && <span className={cn("absolute inline-flex size-full animate-ping rounded-full opacity-60 motion-reduce:animate-none", dot.success)} />}
+        {alarm && (
+          // Keyed on the label: a new problem pulses again.
+          <span
+            key={status.label}
+            className={cn("absolute inline-flex size-full animate-ping rounded-full opacity-60 [animation-iteration-count:2] motion-reduce:animate-none", dot[status.tone])}
+          />
+        )}
         <span className={cn("relative inline-flex size-2 rounded-full", dot[status.tone])} />
       </span>
       <span>{network}</span>

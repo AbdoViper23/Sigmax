@@ -360,8 +360,8 @@ const STEPS: { title: string; body: ReactNode }[] = [
     title: "Rebuild the contracts from source",
     body: (
       <>
-        <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs break-all">cd stellar/contracts && stellar contract build</code>, then{" "}
-        <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs break-all">sha256sum target/wasm32v1-none/release/*.wasm</code>. With the pinned
+        <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">cd stellar/contracts && stellar contract build</code>, then{" "}
+        <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">sha256sum target/wasm32v1-none/release/*.wasm</code>. With the pinned
         toolchain the hashes match the deployment file.
       </>
     ),
@@ -387,7 +387,7 @@ export function VerifySection() {
     <Section id="verify" title="How to verify it yourself" description="None of this needs our word. Four checks, from a minute to a quarter of an hour.">
       <ol className="grid gap-3 md:grid-cols-2">
         {STEPS.map((s, i) => (
-          <li key={s.title} className="flex gap-3 rounded-xl border bg-card p-4">
+          <li key={s.title} className="flex min-w-0 gap-3 rounded-xl border bg-card p-4">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-sm font-semibold text-accent-foreground tabular-nums" aria-hidden="true">
               {i + 1}
             </span>

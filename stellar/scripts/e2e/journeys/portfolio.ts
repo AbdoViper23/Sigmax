@@ -110,6 +110,12 @@ export const portfolioJourney: Journey = {
       // Wait for the row's figures (value and status) to settle.
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="vault-row"] [data-slot="skeleton"]').length === 0, undefined, { timeout: 60_000 }).catch(() => undefined);
       await page.locator('[data-testid="portfolio-summary"]').waitFor();
+      // Net deposited reads in the asset deposited ("20.00 USDC"), a dollar figure second if at all.
+      const rowNet = row.locator('[data-testid="row-net-deposited"] dd');
+      if (await rowNet.count()) {
+        const t = (await rowNet.innerText()).replace(/\s+/g, " ").trim();
+        expect(/^-?[\d,]+\.\d+ USDC/.test(t), `the row's net deposited reads "${t}", not an amount in USDC first`);
+      }
       await step("list");
 
       // 2. The vault page: verified, balances read.
@@ -129,6 +135,10 @@ export const portfolioJourney: Journey = {
       await page.waitForFunction(() => !document.querySelector('[data-testid="net-deposited"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
       const hasNet = (await net.count()) > 0;
       console.log(`  net deposited: ${hasNet ? (await net.innerText()).replace(/\s+/g, " ") : "not served by this relay"}`);
+      if (hasNet) {
+        const figure = ((await page.locator('[data-testid="net-figure"]').textContent()) ?? "").trim();
+        expect(/USDC/.test(figure) && !figure.startsWith("$"), `the vault's net deposited reads "${figure}", not an amount in USDC`);
+      }
       await page.locator('[data-testid="activity"], #activity').first().waitFor();
       await page.waitForFunction(() => !document.querySelector('#activity [role="status"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
       await step("vault");

@@ -126,7 +126,7 @@ export function LimitsForm({
           inputMode: "decimal",
         })}
         {text("maxDailyTrades", LIMIT_LABELS.maxDailyTrades, `How many buys the vault may copy in any rolling 24 hours, from 1 to ${MAX_DAILY_TRADES}.`, {
-          unit: "trades",
+          unit: "buys",
           inputMode: "numeric",
         })}
         {text(

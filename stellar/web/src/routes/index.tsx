@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { ArrowRightIcon, CheckCircle2Icon, EyeOffIcon, ScrollTextIcon } from "lucide-react";
 
 import { NetworkProof, VerifyLink } from "@/components/landing/NetworkProof";
-import { SealedSignalCard } from "@/components/landing/SealedSignalCard";
+import { SealedSignalCard, useHeroMotion } from "@/components/landing/SealedSignalCard";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { cardClass } from "@/components/ui/card";
 import { COPY_TERMS, FEES } from "@/lib/copy";
@@ -30,9 +30,11 @@ function Landing() {
 // -- hero ---------------------------------------------------------------------------------------
 
 function Hero() {
+  const motion = useHeroMotion();
   return (
     // `isolate` keeps the aurora behind this section only; the colour in this design lives here.
-    <section className="relative isolate overflow-hidden" aria-labelledby="hero-title">
+    // The card's pause button (and its end) stops the aurora too.
+    <section className="relative isolate overflow-hidden" aria-labelledby="hero-title" data-motion={motion.moving ? undefined : "paused"}>
       <div className="aurora" aria-hidden="true">
         <div className="aurora-blob aurora-blob-1" />
         <div className="aurora-blob aurora-blob-2" />
@@ -66,7 +68,7 @@ function Hero() {
             ))}
           </ul>
         </div>
-        <SealedSignalCard className="min-w-0 animate-enter enter-delay-1" />
+        <SealedSignalCard motion={motion} className="min-w-0 animate-enter enter-delay-1" />
       </div>
     </section>
   );
@@ -74,7 +76,7 @@ function Hero() {
 
 // -- for traders with an audience ---------------------------------------------------------------
 
-/** The leader's two pains, answered next to the hero: being front-run, and being copied for free. */
+/** The leader's two pains, answered next to the hero: calls seen before they trade, and a record nobody believes. */
 function LeaderPitch() {
   return (
     <section className="border-t" aria-labelledby="pitch-title" data-testid="leader-pitch">
@@ -83,13 +85,14 @@ function LeaderPitch() {
           <h2 id="pitch-title" className="text-xl font-semibold tracking-tight">
             For traders with an audience
           </h2>
-          <p className="mt-1 text-sm text-muted-foreground">Post calls without feeding front-runners and free copiers.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Your calls stay sealed until the vaults trade, and are never posted in advance.</p>
         </div>
         <p className="flex gap-3 text-sm text-muted-foreground">
           <EyeOffIcon className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
           <span>
-            <span className="font-medium text-foreground">Nobody trades ahead of you.</span> Your call is sealed in your browser, so the chain, bots
-            and other traders never see it: it reaches your followers&apos; vaults as trades, not as a post to copy.
+            <span className="font-medium text-foreground">Sealed until it trades.</span> Your signal stays sealed until the vaults trade. It is never
+            posted in advance: it reaches your followers&apos; vaults as trades, not as a post to copy. In software mode on Testnet today, the
+            enclave&apos;s operator could read it.
           </span>
         </p>
         <p className="flex gap-3 text-sm text-muted-foreground">
@@ -114,49 +117,43 @@ function LeaderPitch() {
 const STAGES = [
   {
     where: "the leader's browser",
-    tint: "bg-primary",
     title: "Sealed before it leaves",
     body: "The leader's pair, size, take profit and stop loss are encrypted on their own machine, to the enclave key published in the Enclave Registry.",
   },
   {
     where: "Signal Registry on Stellar",
-    tint: "bg-info",
     title: "Committed before any trade",
     body: "The leader's wallet stores a hash of the signal, bound to their address. The record exists before the outcome does, and cannot be edited after.",
   },
   {
     where: "the enclave",
-    tint: "bg-chart-3",
     title: "Opened once, to size each trade",
     body: "It decrypts the signal, reads each vault's balance, limits and the Reflector price from Stellar itself, and signs one swap per vault.",
   },
   {
     where: "your vault, then an Aquarius pool",
-    tint: "bg-success",
     title: "Checked on-chain, then swapped",
     body: "Your vault re-checks the signature, your limits and the oracle price before the pool fills the trade. A failed check stops only that trade.",
   },
 ] as const;
 
+/** The profile's "How it works" link lands here (`/#path-title`): the path from a leader's signal to the follower's vault. */
 function SignalPath() {
   return (
     <section className="border-t bg-card/40" aria-labelledby="path-title">
       <div className="mx-auto max-w-6xl px-4 py-16 md:py-20">
         <h2 id="path-title" className="max-w-2xl text-3xl font-semibold tracking-tight md:text-4xl">
-          The strategy is readable in one place only.
+          How a copied trade happens.
         </h2>
         <p className="mt-3 max-w-[65ch] text-muted-foreground">
-          Follow a signal from the leader's keyboard to your balance. Everything that protects your funds is a contract on Stellar; the
+          The strategy is readable in one place only, the enclave. Follow a signal from the leader&apos;s keyboard to your balance. Everything that protects your funds is a contract on Stellar; the
           enclave and the relay can only propose a trade, and your vault decides.
         </p>
         <ol className="mt-10 grid gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
           {STAGES.map((s) => (
-            <li key={s.title} className="group">
+            <li key={s.title}>
               {/* The rule is the sequence marker; the list order carries the sequence for assistive tech. */}
-              <span
-                className={cn("block h-px w-10 origin-left transition-transform duration-300 ease-out group-hover:scale-x-[2]", s.tint)}
-                aria-hidden="true"
-              />
+              <span className="block h-0.5 w-10 rounded-full bg-primary" aria-hidden="true" />
               <div className="mt-3 text-sm text-muted-foreground">{s.where}</div>
               <h3 className="mt-1 font-semibold">{s.title}</h3>
               <p className="mt-1.5 text-sm text-muted-foreground">{s.body}</p>

@@ -15,7 +15,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { titled } from "@/lib/meta";
-import { totalNetDepositedUsd, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
+import { combinedNetDeposited, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultSummaries, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
 import { cn } from "@/lib/utils";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -64,6 +64,7 @@ function MyVaults({ owner }: { owner: string }) {
   const views = useVaultViews(addresses);
   const checks = useVaultChecks(views.map((q) => q.data));
   const activities = useActivities(addresses);
+  const summaries = useVaultSummaries(addresses);
   const prices = useOraclePrices();
 
   if (mine.isPending) {
@@ -109,6 +110,10 @@ function MyVaults({ owner }: { owner: string }) {
   const tradesKnown = activities.every((q) => q.data || q.isError);
   const copiedTrades = tradesKnown ? activities.reduce((a, q) => a + (q.data?.length ?? 0), 0) : null;
   const tradesNote = activities.some((q) => q.isError) ? "Some vaults' trades could not be read." : undefined;
+  // Every vault's net, in the assets deposited, once each vault and its summary are read.
+  const net = loaded
+    ? combinedNetDeposited(views.map((q, i) => ({ summary: summaries[i]?.data, assets: viewAssets(q.data!), funding: q.data!.state?.policy.fundingAsset })))
+    : null;
 
   return (
     <>
@@ -119,8 +124,7 @@ function MyVaults({ owner }: { owner: string }) {
         vaults={mine.vaults.length}
         copiedTrades={copiedTrades}
         tradesNote={tradesNote}
-        netDepositedUsd={totalNetDepositedUsd(mine.vaults)}
-        netHistoryPartial={mine.vaults.some((v) => v.historyComplete === false)}
+        net={net}
       />
       <section aria-labelledby="my-vaults-title">
         <h2 id="my-vaults-title" className="mb-3 text-xl font-semibold tracking-tight">
@@ -132,8 +136,8 @@ function MyVaults({ owner }: { owner: string }) {
               key={v.vault}
               vault={v.vault}
               leaderHint={v.leader}
-              netDepositedUsd={v.netDepositedUsd}
-              historyComplete={v.historyComplete}
+              netReported={typeof v.netDepositedUsd === "string"}
+              summary={summaries[i]!}
               view={views[i]!}
               check={checks[i]!}
               activity={activities[i]!}

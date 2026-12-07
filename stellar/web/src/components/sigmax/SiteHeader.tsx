@@ -52,7 +52,8 @@ export function SiteHeader() {
               <MenuIcon aria-hidden="true" />
             </SheetTrigger>
             <SheetContent side="right" className="w-[85vw] max-w-sm overscroll-contain">
-              <SheetHeader>
+              {/* Room on the right for the sheet's close button. */}
+              <SheetHeader className="pr-16">
                 <SheetTitle className="flex items-center gap-2">
                   <SigmaxMark /> Sigmax
                 </SheetTitle>

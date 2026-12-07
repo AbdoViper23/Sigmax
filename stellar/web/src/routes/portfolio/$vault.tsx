@@ -10,6 +10,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states
 import { StatusBadge } from "@/components/sigmax/StatusBadge";
 import { TxStatus } from "@/components/sigmax/TxSteps";
 import { WalletButton } from "@/components/sigmax/WalletButton";
+import { WalletProblem } from "@/components/sigmax/WalletNotice";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -75,7 +76,7 @@ function VaultDetail({ vault }: { vault: string }) {
         )}
       </PageHeader>
       {q.isPending ? (
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]" aria-busy="true">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]" aria-busy="true">
           <Section title="Balances">
             <Skeleton className="h-10 w-40" />
             <Skeleton className="h-24 w-full" />
@@ -106,7 +107,7 @@ function HeaderBadges({ view }: { view: VaultView }) {
         <Link
           to="/network"
           hash="contracts"
-          className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           title="This vault runs Sigmax's published vault code and is bound to its registries and the Reflector oracle. See how to check it."
           data-testid="verified-badge"
         >
@@ -139,7 +140,7 @@ function VaultBody({ view }: { view: VaultView }) {
   return (
     <div className="flex flex-col gap-6">
       <Notices view={view} viewer={viewer} me={me} pending={pending} verified={verified} checkReason={check.data && !check.data.ok ? check.data.reason : undefined} tx={tx} />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_1fr]">
         <div className="lg:col-start-1 lg:row-start-1">
           <BalancesCard view={view} />
         </div>
@@ -238,6 +239,7 @@ function Notices({
           <AlertDescription className="flex flex-col items-start gap-2">
             <p>Everything here is public on-chain. Only its owner can deposit, withdraw, pause or change the limits: connect the owner&apos;s wallet to manage it.</p>
             <WalletButton />
+            <WalletProblem className="bg-card" />
           </AlertDescription>
         </Alert>
       ) : viewer === "other" ? (

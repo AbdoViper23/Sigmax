@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { useWallet, walletName } from "@/lib/wallet/context";
 
 import { AddressAvatar } from "./AddressAvatar";
+import { noteConnectOrigin } from "./WalletNotice";
 
 /**
  * Connect, or the connected account with a small menu (copy, explorer, disconnect).
@@ -35,7 +36,11 @@ export function WalletButton({ className, block = false, compact = false, inMenu
     const connecting = wallet.status === "connecting";
     return (
       <Button
-        onClick={() => void wallet.connect()}
+        onClick={() => {
+          // The header's button (and its copy in the menu) gets the page-top notice; a button in the page explains beside itself.
+          noteConnectOrigin(compact || inMenu ? "header" : "page");
+          void wallet.connect();
+        }}
         disabled={connecting}
         className={cn(block && "w-full", className)}
         data-testid={id(wallet.status === "restoring" ? "wallet-restoring" : "wallet-connect")}

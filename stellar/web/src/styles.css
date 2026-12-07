@@ -132,10 +132,20 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
+  }
+  /* One focus indicator for anything that does not draw its own ring (plain links, the skip link,
+     tabbable regions): solid primary, 4.6:1 on the page, offset so it never merges with a filled
+     control. The primitives in components/ui draw the same ring with box-shadow. */
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
   }
   html {
     @apply font-sans;
+    /* Focus and anchor scrolling stop below the sticky header (h-14 plus its border), with room to
+       spare, so nothing focused hides under it (WCAG 2.4.11). */
+    scroll-padding-top: 4.5rem;
     -webkit-tap-highlight-color: transparent;
     text-rendering: optimizeLegibility;
   }
@@ -154,10 +164,6 @@
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
-  }
-  /* Anchors under the sticky header land below it. */
-  [id] {
-    scroll-margin-top: 5rem;
   }
 }
 
@@ -249,15 +255,19 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  /* Long, offset periods so the three never visibly loop in sync. */
+  /* Long, offset periods so the three never move in sync. One drift out and back, then they rest:
+     nothing on the page moves for ever (WCAG 2.2.2). The hero's pause button stops them early. */
   .aurora-blob-1 {
-    animation: aurora-drift-a 26s ease-in-out infinite alternate;
+    animation: aurora-drift-a 26s ease-in-out 2 alternate both;
   }
   .aurora-blob-2 {
-    animation: aurora-drift-b 32s ease-in-out infinite alternate;
+    animation: aurora-drift-b 32s ease-in-out 2 alternate both;
   }
   .aurora-blob-3 {
-    animation: aurora-drift-c 38s ease-in-out infinite alternate;
+    animation: aurora-drift-c 38s ease-in-out 2 alternate both;
+  }
+  [data-motion="paused"] .aurora-blob {
+    animation-play-state: paused;
   }
 }
 
@@ -301,7 +311,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .text-gradient {
-    animation: gradient-sweep 9s ease-in-out infinite alternate;
+    animation: gradient-sweep 9s ease-in-out 2 alternate both;
   }
 }
 
@@ -328,33 +338,6 @@
   }
   50% {
     opacity: 0.55;
-  }
-}
-
-/* A soft glow ring for the "sealed" moment; an icon and a label carry the meaning too. */
-.seal-glow {
-  box-shadow:
-    0 0 0 1px var(--color-primary),
-    0 0 28px -6px var(--color-primary);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .seal-glow {
-    animation: seal-pulse 2.4s ease-in-out infinite;
-  }
-}
-
-@keyframes seal-pulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px var(--color-primary),
-      0 0 22px -10px var(--color-primary);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1px var(--color-primary),
-      0 0 34px -4px var(--color-primary);
   }
 }
 

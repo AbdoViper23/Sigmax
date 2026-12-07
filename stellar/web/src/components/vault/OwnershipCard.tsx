@@ -106,8 +106,20 @@ export function OwnershipCard({
       id="ownership"
       title="Ownership"
       description="The owner is the only account that can withdraw, pause or change the limits."
-      action={pending ? <StatusBadge tone="info">Handover pending</StatusBadge> : undefined}
+      // Beside the title from sm up; on phones under it, so the description keeps the card's width.
+      action={
+        pending ? (
+          <StatusBadge tone="info" className="max-sm:hidden">
+            Handover pending
+          </StatusBadge>
+        ) : undefined
+      }
     >
+      {pending && (
+        <StatusBadge tone="info" className="-mt-2 self-start sm:hidden">
+          Handover pending
+        </StatusBadge>
+      )}
       <dl className="grid gap-4 sm:grid-cols-2">
         <Figure label="Owner">
           <span className="flex flex-wrap items-center gap-2">

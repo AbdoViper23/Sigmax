@@ -25,7 +25,13 @@ export function Amount({
   return (
     <span className={cn("whitespace-nowrap tabular-nums", className)} title={`${plainAmount(value)}${unit ? ` ${unit}` : ""}`}>
       {formatToken(value, precision)}
-      {unit && <span className="ml-1 text-muted-foreground">{unit}</span>}
+      {/* A real space, so copied text and screen readers get "20.00 USDC", not "20.00USDC". */}
+      {unit && (
+        <>
+          {" "}
+          <span className="text-muted-foreground">{unit}</span>
+        </>
+      )}
     </span>
   );
 }

@@ -6,6 +6,12 @@
  * relay's `/l/<address>` page, which must send people back to this app's profile), the verified
  * domain badge (with the relay's identity check stubbed to `verified: true`, since no real leader
  * is verified), and the translucent sticky header's contrast while it slides over a primary button.
+ *
+ * Every page is screenshot loaded: the journey waits until its main data has answered (no skeleton,
+ * nothing marked loading, and the page's own data, such as the vault's balances table) and fails if
+ * it never does. Also: keyboard focus never hides under the sticky header (Tab and Shift+Tab on the
+ * landing, a profile and a vault), `/network` and the vault page reflow at 320 px, and a vault's
+ * skipped and failed signals are listed with their reasons (the relay's outcomes stubbed).
  */
 
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
@@ -26,9 +32,29 @@ interface RouteCase {
   title: string;
   /** Text the page's h1 must contain. */
   heading: RegExp;
-  /** Wait for live data before the screenshot. */
-  ready?: (page: Page) => Promise<void>;
+  /** The page's own data, beyond the generic settle (no skeletons, nothing loading). */
+  ready?: (page: Page, state: "guest" | "wallet") => Promise<void>;
 }
+
+const DATA_TIMEOUT = 60_000;
+
+/** No skeleton, no busy region and nothing marked loading inside main. */
+async function settled(page: Page) {
+  await page.waitForFunction(
+    () => document.querySelectorAll('main [data-slot="skeleton"], main [aria-busy="true"], main [data-state="loading"]').length === 0,
+    undefined,
+    { timeout: DATA_TIMEOUT },
+  );
+}
+
+/** What is still loading in main, for the failure message. */
+const stillLoading = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('main [data-slot="skeleton"], main [aria-busy="true"], main [data-state="loading"]')]
+      .slice(0, 4)
+      .map((el) => (el.closest("[data-testid]") as HTMLElement | null)?.dataset.testid ?? el.closest("section, [role=region]")?.id ?? el.tagName.toLowerCase())
+      .join(", "),
+  );
 
 const ROUTES: RouteCase[] = [
   {
@@ -46,21 +72,57 @@ const ROUTES: RouteCase[] = [
   { slug: "leaders", path: "/leaders", title: "Leaders – Sigmax", heading: /Leaders/ },
   { slug: "leader", path: `/leaders/${SAMPLE_LEADER}`, title: `Leader ${short(SAMPLE_LEADER)} – Sigmax`, heading: /Leader/ },
   { slug: "follow", path: `/leaders/${SAMPLE_LEADER}/follow`, title: `Copy ${short(SAMPLE_LEADER)} – Sigmax`, heading: /Copy this leader/ },
-  { slug: "portfolio", path: "/portfolio", title: "Portfolio – Sigmax", heading: /Portfolio/ },
-  { slug: "vault", path: `/portfolio/${SAMPLE_VAULT}`, title: `Vault ${short(SAMPLE_VAULT)} – Sigmax`, heading: /Vault/ },
+  {
+    slug: "portfolio",
+    path: "/portfolio",
+    title: "Portfolio – Sigmax",
+    heading: /Portfolio/,
+    ready: async (page, state) => {
+      // Connected: the vault list (or its empty state) with every row's figures read.
+      if (state === "wallet") await page.locator('[data-testid="portfolio-summary"], main [data-slot="empty-title"]').first().waitFor({ timeout: DATA_TIMEOUT });
+    },
+  },
+  {
+    slug: "vault",
+    path: `/portfolio/${SAMPLE_VAULT}`,
+    title: `Vault ${short(SAMPLE_VAULT)} – Sigmax`,
+    heading: /Vault/,
+    ready: async (page) => {
+      await page.locator('[data-testid="balances-table"]').waitFor({ timeout: DATA_TIMEOUT });
+      await page.locator('#activity [data-testid="activity-table"], #activity [data-slot="empty"], #activity [data-testid="activity-missed"]').first().waitFor({ timeout: DATA_TIMEOUT });
+    },
+  },
   { slug: "studio", path: "/studio", title: "Studio – Sigmax", heading: /Studio/ },
-  { slug: "network", path: "/network", title: "Network – Sigmax", heading: /Network/ },
+  {
+    slug: "network",
+    path: "/network",
+    title: "Network – Sigmax",
+    heading: /Network/,
+    ready: async (page) => {
+      await page.locator('[data-testid="network-checks"]').waitFor({ timeout: DATA_TIMEOUT });
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="check-"][data-state="loading"]').length === 0, undefined, { timeout: DATA_TIMEOUT });
+    },
+  },
   { slug: "not-found", path: "/no-such-page", title: "Page not found – Sigmax", heading: /./ },
   { slug: "bad-leader", path: "/leaders/not-an-address", title: "Leader not-…ress – Sigmax", heading: /./ },
 ];
 
-async function visit(h: Harness, page: Page, r: RouteCase, where: string) {
+async function visit(h: Harness, page: Page, r: RouteCase, where: string, state: "guest" | "wallet") {
+  const t0 = Date.now();
   await page.goto(`${h.baseUrl}${r.path}`, { waitUntil: "domcontentloaded" });
   // A route either has an h1 or (404, invalid address) an empty-state title.
   await page.locator("main h1, main [data-slot=empty-title]").first().waitFor({ timeout: 30_000 });
   const h1 = await page.locator("main h1").first().innerText().catch(() => "");
   if (h1 && !r.heading.test(h1)) h.fail(where, `h1 "${h1}" does not match ${r.heading}`);
-  if (r.ready) await r.ready(page);
+  // Loaded, not loading: the screenshot and axe see the page's data.
+  try {
+    if (r.ready) await r.ready(page, state);
+    await settled(page);
+  } catch {
+    h.fail(where, `the page's data did not load within ${DATA_TIMEOUT / 1000} s (still loading: ${(await stillLoading(page)) || "its own data"})`);
+  }
+  const ms = Date.now() - t0;
+  if (ms > 5_000) console.log(`  ${where}: data loaded in ${(ms / 1000).toFixed(1)} s`);
   // The wallet button settles from "Checking wallet…" to its final state ("attached": on phones the
   // header copy is hidden and lives in the menu).
   await page
@@ -81,7 +143,7 @@ export const routesJourney: Journey = {
         const page = await h.page(ctx, () => where);
         for (const r of ROUTES) {
           where = `${state} ${width}px ${r.path}`;
-          await visit(h, page, r, where);
+          await visit(h, page, r, where, state);
           await h.checkTitle(page, where, r.title);
           if (r.slug === "leader") {
             // The sample leader has no verified domain: nothing is shown, never an "unverified" badge.
@@ -121,6 +183,9 @@ export const routesJourney: Journey = {
         await ctx.close();
       }
     }
+    await focusNotObscured(h);
+    await reflow320(h);
+    await vaultOutcomes(h);
     await wrongNetwork(h);
     await shareLinks(h);
     await verifiedDomain(h);
@@ -225,7 +290,8 @@ async function verifiedDomain(h: Harness) {
     const badge = page.locator('main [data-testid="verified-domain"]').first();
     await badge.waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "no verified domain in the profile header"));
     const text = (await badge.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
-    if (!/· verified by stellar\.toml$/.test(text) || !text.startsWith(STUB_DOMAIN.slice(0, 8))) h.fail(where, `the badge reads "${text}"`);
+    // The whole domain shows (it wraps rather than being cut), then what verified it.
+    if (!/· verified by stellar\.toml$/.test(text) || !text.replace(/\s/g, "").startsWith(STUB_DOMAIN)) h.fail(where, `the badge reads "${text}"`);
     if ((await badge.getAttribute("aria-label")) !== `${STUB_DOMAIN} · verified by stellar.toml`) h.fail(where, "the badge's name is not the whole domain");
     await badge.click();
     const detail = page.locator('[data-testid="verified-domain-detail"]');
@@ -241,6 +307,8 @@ async function verifiedDomain(h: Harness) {
     await page.goto(`${h.baseUrl}/leaders`, { waitUntil: "domcontentloaded" });
     const rowBadge = page.locator('[data-testid^="leader-G"] [data-testid="verified-domain"]:visible').first();
     await rowBadge.waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "no verified domain in the directory"));
+    const rowText = (await rowBadge.innerText().catch(() => "")).replace(/\s/g, "");
+    if (!rowText.includes(STUB_DOMAIN)) h.fail(where, `the directory badge shortens the domain: "${rowText}"`);
     await rowBadge.click();
     await page
       .locator('[data-testid="verified-domain-detail"]')
@@ -390,4 +458,113 @@ async function wrongNetwork(h: Harness) {
   await h.checkA11y(page, where);
   await h.shot(page, "wallet-wrong-network-1280-portfolio");
   await ctx.close();
+}
+
+/**
+ * WCAG 2.4.11: Tab forwards, then Shift+Tab back, through the landing, a profile and a vault at both
+ * widths; every focused element outside the header must sit fully below the sticky header (the page
+ * scrolls with `scroll-padding-top`). Each stop's focus indicator is also checked to be drawn: an
+ * outline or a box-shadow ring.
+ */
+async function focusNotObscured(h: Harness) {
+  const paths = ["/", `/leaders/${SAMPLE_LEADER}`, `/portfolio/${SAMPLE_VAULT}`];
+  for (const width of WIDTHS) {
+    const ctx = await h.context(width, { wallet: false });
+    let where = "";
+    const page = await h.page(ctx, () => where);
+    for (const path of paths) {
+      where = `guest ${width}px keyboard ${path}`;
+      await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
+      await page.locator("main h1").first().waitFor({ timeout: 30_000 });
+      await settled(page).catch(() => undefined);
+      const hidden: string[] = [];
+      const unmarked: string[] = [];
+      let stops = 0;
+      for (const key of [...Array<string>(45).fill("Tab"), ...Array<string>(45).fill("Shift+Tab")]) {
+        await page.keyboard.press(key);
+        const r = await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement | null;
+          if (!el || el === document.body || el.closest("header") || el.closest("[data-slot=sheet-content]")) return null;
+          const box = el.getBoundingClientRect();
+          const header = document.querySelector("body header")?.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          const ring = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) >= 2 ? "outline" : cs.boxShadow !== "none" ? "shadow" : null;
+          // A row link marks its row instead (the stretched-link pattern).
+          const rowRing = !ring && el.parentElement?.closest("tr, li") ? getComputedStyle(el.parentElement!.closest("tr, li")!).outlineStyle !== "none" || getComputedStyle(el.parentElement!.closest("tr, li")!).boxShadow !== "none" : false;
+          const name = (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().replace(/\s+/g, " ").slice(0, 40);
+          // Covered: what is drawn at the middle of its top edge belongs to the header, not to it (the
+          // skip link, drawn above the header, is not covered).
+          const hit = box.top < (header?.bottom ?? 0) && box.bottom > 0 ? document.elementFromPoint(box.left + box.width / 2, Math.max(box.top + 1, 1)) : null;
+          const covered = !!hit && !!hit.closest("body header") && !el.contains(hit);
+          return { name, top: box.top, bottom: box.bottom, covered, headerBottom: header?.bottom ?? 0, marked: !!ring || rowRing, skip: el.id === "main" || box.height === 0 };
+        });
+        if (!r || r.skip) continue;
+        stops++;
+        // Fully or partly under the header while on screen.
+        if (r.covered) hidden.push(`"${r.name}" (top ${Math.round(r.top)}, header ends ${Math.round(r.headerBottom)})`);
+        if (!r.marked) unmarked.push(`"${r.name}"`);
+      }
+      if (stops === 0) h.fail(where, "no focusable element in main was reached");
+      if (hidden.length) h.fail(where, `focus hidden under the sticky header: ${[...new Set(hidden)].slice(0, 4).join(", ")}`);
+      if (unmarked.length) h.fail(where, `focus drawn without an outline or ring: ${[...new Set(unmarked)].slice(0, 4).join(", ")}`);
+    }
+    await ctx.close();
+  }
+}
+
+/** WCAG 1.4.10 at 400% zoom: 320 CSS px wide, no sideways scroll on the network page, the landing and a vault. */
+async function reflow320(h: Harness) {
+  const ctx = await h.browser.newContext({ viewport: { width: 320, height: 640 }, reducedMotion: "reduce", deviceScaleFactor: 1 });
+  let where = "";
+  const page = await h.page(ctx, () => where);
+  for (const path of ["/network", "/", `/portfolio/${SAMPLE_VAULT}`]) {
+    where = `guest 320px ${path}`;
+    await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
+    await page.locator("main h1").first().waitFor({ timeout: 30_000 });
+    await settled(page).catch(() => undefined);
+    await h.checkNoSideScroll(page, where);
+  }
+  await h.shot(page, "guest-320-vault");
+  await ctx.close();
+}
+
+/** The relay's per-vault outcomes, as `GET /vaults/:vault/outcomes` serves them (stubbed: this relay ran none for the sample vault). */
+const hoursAgo = (n: number) => new Date(Date.now() - n * 3_600_000).toISOString();
+const STUB_OUTCOMES = [
+  { signal: "a".repeat(64), signalSeq: 31, status: "copied", reason: null, at: hoursAgo(1) },
+  { signal: "b".repeat(64), signalSeq: 30, status: "skipped", reason: "price_band", at: hoursAgo(2) },
+  { signal: "c".repeat(64), signalSeq: 29, status: "failed", reason: "other", at: hoursAgo(3) },
+  { signal: "d".repeat(64), signalSeq: 28, status: "skipped", reason: "limit_buys_per_day", at: hoursAgo(4) },
+];
+
+/**
+ * A vault's Activity lists the signals it did not copy, each with its reason in words, beside its
+ * trades; copies are not listed twice. Without the route (an older relay) the list is absent, which
+ * the main routes pass covers.
+ */
+async function vaultOutcomes(h: Harness) {
+  for (const width of WIDTHS) {
+    const ctx = await h.context(width, { wallet: false });
+    await ctx.route(/\/vaults\/C[A-Z2-7]{55}\/outcomes$/, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, status: 200, json: STUB_OUTCOMES });
+    });
+    const where = `guest ${width}px vault outcomes`;
+    const page = await h.page(ctx, () => where);
+    await page.goto(`${h.baseUrl}/portfolio/${SAMPLE_VAULT}`, { waitUntil: "domcontentloaded" });
+    const list = page.locator('[data-testid="activity-missed"]');
+    await list.waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "the skipped and failed signals are not listed"));
+    await settled(page).catch(() => undefined);
+    const rows = await list.locator('[data-testid="missed-outcome"]').allInnerTexts();
+    const text = rows.map((r) => r.replace(/\s+/g, " ")).join(" | ");
+    if (rows.length !== 3) h.fail(where, `expected 3 rows (no copies), saw ${rows.length}: ${text}`);
+    if (!text.includes("Signal 30 skipped: the pool price was too far from the oracle price.")) h.fail(where, `no price-band reason: ${text}`);
+    if (!text.includes("Signal 29 failed: the copy did not go through.")) h.fail(where, `no failure line: ${text}`);
+    if (width === 390) await h.checkNoSideScroll(page, where);
+    await list.scrollIntoViewIfNeeded();
+    await h.checkA11y(page, where);
+    await h.shot(page, `guest-${width}-vault-outcomes`);
+    await ctx.unrouteAll({ behavior: "ignoreErrors" });
+    await ctx.close();
+  }
 }

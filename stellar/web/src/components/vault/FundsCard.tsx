@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 
 import { Amount } from "@/components/sigmax/Amount";
+import { TestFunds } from "@/components/sigmax/TestFunds";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
@@ -14,7 +15,6 @@ import { awaitSummaryChange, pk, viewAssets, type FundsAction, type VaultSummary
 import { qk, useTokenBalance } from "@/lib/queries";
 import type { TxController } from "@/lib/tx";
 import type { VaultView } from "@/lib/vault";
-import { IS_TESTNET } from "@/lib/deployment";
 
 import { Section } from "@/components/sigmax/Section";
 import { OwnerOnlyNote } from "./OwnerOnlyNote";
@@ -100,6 +100,8 @@ function FundsForm({
 
   const blocked = !isOwner ? ownerReason : action === "deposit" && verified !== true ? (verified === undefined ? "Deposits open once the vault's code and registries are checked." : "Deposits are off: this vault failed verification.") : null;
   const canAct = isOwner && !blocked;
+  /** Assets the vault holds now: a full exit takes one withdrawal each. */
+  const held = assets.filter((a) => (view.balances[a.token] ?? 0n) > 0n).map((a) => a.symbol);
   const verb = action === "deposit" ? "Deposit" : "Withdraw";
 
   const submit = (e: React.FormEvent) => {
@@ -173,7 +175,12 @@ function FundsForm({
           <InputGroupAddon align="inline-end">
             <InputGroupText>{asset.symbol}</InputGroupText>
             {available !== undefined && available > 0n && canAct && (
-              <InputGroupButton onClick={() => setText(plainAmount(available))} aria-label={`Max: ${formatToken(available, "detail")} ${asset.symbol}`}>
+              <InputGroupButton
+                variant="outline"
+                className="text-primary"
+                onClick={() => setText(plainAmount(available))}
+                aria-label={`Max: ${formatToken(available, "detail")} ${asset.symbol}`}
+              >
                 Max
               </InputGroupButton>
             )}
@@ -202,10 +209,14 @@ function FundsForm({
       </Button>
       {blocked && <OwnerOnlyNote>{blocked}</OwnerOnlyNote>}
       {action === "deposit" && canAct && asset.symbol === "XLM" && <p className="text-xs text-muted-foreground">Keep a little XLM in your wallet for network fees.</p>}
-      {action === "deposit" && canAct && asset.symbol === "USDC" && IS_TESTNET && (
-        <p className="text-xs text-muted-foreground">Test USDC comes from Circle's faucet (faucet.circle.com), on Stellar Testnet.</p>
+      {/* No trustline or no test USDC yet: the steps to get some; otherwise the faucet line. Nothing on Mainnet. */}
+      {action === "deposit" && canAct && asset.symbol === "USDC" && <TestFunds account={me} symbol="USDC" compact readyHint data-testid="funds-test-funds" />}
+      {action === "withdraw" && canAct && (
+        <p className="text-xs text-muted-foreground">
+          Withdrawals always work, even while the vault is paused or its copying period has ended.
+          {held.length > 1 && ` To empty the vault, withdraw each asset it holds (${held.join(" and ")}), one at a time.`}
+        </p>
       )}
-      {action === "withdraw" && canAct && <p className="text-xs text-muted-foreground">Withdrawals always work, even while the vault is paused or its copying period has ended.</p>}
     </form>
   );
 }
