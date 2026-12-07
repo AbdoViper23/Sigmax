@@ -1,7 +1,7 @@
 /**
  * The production build under its own Content-Security-Policy: deep links load (SPA fallback), no
  * `securitypolicyviolation` event fires, nothing logs an error, the wallet picker opens (every
- * wallet module loaded) and a modal (the mobile menu Sheet) opens and locks scrolling, neither
+ * wallet module loaded) and the phone bottom tabs navigate, neither
  * injecting a <style> element. Run it against `vite preview`:
  *
  *   VITE_RELAY_URL=http://localhost:8790 pnpm --filter @sigmax/stellar-web build
@@ -79,21 +79,17 @@ export const cspJourney: Journey = {
       for (const v of await violations()) h.fail(where, `CSP violation: ${v}`);
 
       if (width === 390) {
-        where = `csp ${width}px mobile menu`;
+        where = `csp ${width}px bottom tabs`;
         await page.goto(`${h.baseUrl}/`, { waitUntil: "domcontentloaded" });
         await page.locator("main h1").first().waitFor();
-        await page.locator('[data-testid="mobile-menu"]').click();
-        await page.getByRole("dialog").waitFor();
-        await page.waitForTimeout(400); // the open transition
-        const state = await page.evaluate(() => ({
-          styles: document.querySelectorAll("style").length,
-          lock: `html ${getComputedStyle(document.documentElement).overflow}, body ${getComputedStyle(document.body).overflow}`,
-        }));
-        console.log(`  menu open: <style> elements ${state.styles}; scroll lock (CSSOM): ${state.lock}`);
-        if (state.styles > 0) h.fail(where, `${state.styles} <style> element(s) in the document`);
-        await h.shot(page, `csp-${width}-menu-open`);
-        await page.keyboard.press("Escape");
-        await page.getByRole("dialog").waitFor({ state: "detached" });
+        const tabs = page.locator('[data-testid="bottom-tabs"]');
+        if (!(await tabs.isVisible())) h.fail(where, "bottom tabs are not visible");
+        await tabs.getByRole("link", { name: "Leaders" }).click();
+        await page.waitForURL(/\/leaders/).catch(() => h.fail(where, "tapping Leaders did not navigate"));
+        const styles = await page.evaluate(() => document.querySelectorAll("style").length);
+        console.log(`  bottom tabs: <style> elements ${styles}`);
+        if (styles > 0) h.fail(where, `${styles} <style> element(s) in the document`);
+        await h.shot(page, `csp-${width}-bottom-tabs`);
         for (const v of await violations()) h.fail(where, `CSP violation: ${v}`);
       }
       await ctx.close();

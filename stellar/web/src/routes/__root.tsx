@@ -1,8 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, HeadContent, Link, Outlet, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { CompassIcon } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
+import { ActionSlotContext } from "@/components/sigmax/action-slot";
+import { BottomTabs } from "@/components/sigmax/BottomTabs";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { Page } from "@/components/sigmax/PageHeader";
 import { SiteFooter } from "@/components/sigmax/SiteFooter";
@@ -10,6 +12,7 @@ import { SiteHeader } from "@/components/sigmax/SiteHeader";
 import { EmptyState, ErrorState } from "@/components/sigmax/states";
 import { WalletNotice } from "@/components/sigmax/WalletNotice";
 import { Button } from "@/components/ui/button";
+import { NARROW, useMediaQuery } from "@/lib/media";
 import { pageTitle, SITE_TITLE } from "@/lib/meta";
 
 export interface RouterContext {
@@ -23,8 +26,11 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 });
 
 function RootLayout() {
+  const narrow = useMediaQuery(NARROW);
+  // In state, not a ref: a page mounted in the same commit gets the element on the next render.
+  const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
   return (
-    <>
+    <ActionSlotContext.Provider value={actionSlot}>
       <HeadContent />
       <a
         href="#main"
@@ -39,8 +45,14 @@ function RootLayout() {
           <Outlet />
         </main>
         <SiteFooter />
+        {narrow && (
+          <div data-testid="bottom-dock" className="sticky bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
+            <div id="mobile-action-slot" ref={setActionSlot} />
+            <BottomTabs />
+          </div>
+        )}
       </div>
-    </>
+    </ActionSlotContext.Provider>
   );
 }
 

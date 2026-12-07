@@ -1,5 +1,3 @@
-import { Link } from "@tanstack/react-router";
-
 import { STATUS_LINE } from "@/lib/copy";
 
 import { SigmaxMark } from "./SigmaxMark";
@@ -13,14 +11,6 @@ export function SiteFooter() {
           <SigmaxMark className="mt-0.5 size-5 shrink-0" />
           <p data-testid="footer-status">{STATUS_LINE}</p>
         </div>
-        <nav aria-label="Footer" className="flex gap-4">
-          <Link to="/network" className="underline-offset-4 hover:text-foreground hover:underline">
-            Network
-          </Link>
-          <Link to="/leaders" className="underline-offset-4 hover:text-foreground hover:underline">
-            Leaders
-          </Link>
-        </nav>
       </div>
     </footer>
   );

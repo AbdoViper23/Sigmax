@@ -58,11 +58,14 @@ const CHECKING: NetworkStatus = { tone: "neutral", label: "Checking…", detail:
 
 /**
  * Network and enclave status in the header; links to the transparency page. Nothing pulses while
- * all is well; a change to a warning or a problem pulses the dot twice, then it rests.
+ * all is well; a change to a warning or a problem pulses the dot twice, then it rests. `compact`
+ * keeps the dot and the network name and leaves the enclave state to screen readers; "below-lg"
+ * does so under 1024 px only.
  */
-export function NetworkStatusPill({ className }: { className?: string }) {
+export function NetworkStatusPill({ className, compact = false }: { className?: string; compact?: boolean | "below-lg" }) {
   const status = useNetworkStatus() ?? CHECKING;
   const network = IS_TESTNET ? "Testnet" : "Mainnet";
+  const hideClass = compact === "below-lg" ? "max-lg:hidden" : compact ? "hidden" : "";
   const alarm = status.tone === "warning" || status.tone === "danger";
   return (
     <Link
@@ -88,10 +91,13 @@ export function NetworkStatusPill({ className }: { className?: string }) {
         <span className={cn("relative inline-flex size-2 rounded-full", dot[status.tone])} />
       </span>
       <span>{network}</span>
-      <span className="h-3 w-px bg-border" aria-hidden="true" />
-      <span className="text-muted-foreground">{status.label}</span>
+      <span className={cn("h-3 w-px bg-border", hideClass)} aria-hidden="true" />
+      <span className={cn("text-muted-foreground", hideClass)}>{status.label}</span>
       {/* The visible words start the accessible name; the sentence adds what they mean. */}
-      <span className="sr-only">. {status.detail} Open the network page.</span>
+      <span className="sr-only">
+        {compact ? `. ${status.label}. ` : ". "}
+        {status.detail} Open the network page.
+      </span>
     </Link>
   );
 }

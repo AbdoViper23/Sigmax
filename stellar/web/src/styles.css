@@ -188,6 +188,15 @@
     -webkit-tap-highlight-color: transparent;
     text-rendering: optimizeLegibility;
   }
+  /* On phones the dock sits at the bottom: focused controls stop above it (taller with an action). */
+  @media (max-width: 47.99rem) {
+    html {
+      scroll-padding-bottom: 4.5rem;
+    }
+    html:has(#mobile-action-slot:not(:empty)) {
+      scroll-padding-bottom: 8.5rem;
+    }
+  }
   body {
     @apply bg-background text-foreground antialiased;
     touch-action: manipulation;

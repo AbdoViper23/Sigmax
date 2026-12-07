@@ -2,7 +2,7 @@
  * Every route, as a visitor and with a connected test wallet, at 1280 and 390 px: the page renders
  * its heading, the document title matches, nothing logs an error, axe finds no serious or critical
  * violation, and the phone layout does not scroll sideways. Also: titles after client-side
- * navigation, the mobile menu (a modal Sheet) opened under the page's CSP, the share link (the
+ * navigation, the phone bottom tabs, the share link (the
  * relay's `/l/<address>` page, which must send people back to this app's profile), the verified
  * domain badge (with the relay's identity check stubbed to `verified: true`, since no real leader
  * is verified), and the translucent sticky header's contrast while it slides over a primary button.
@@ -130,7 +130,7 @@ async function visit(h: Harness, page: Page, r: RouteCase, where: string, state:
   const ms = Date.now() - t0;
   if (ms > 5_000) console.log(`  ${where}: data loaded in ${(ms / 1000).toFixed(1)} s`);
   // The wallet button settles from "Checking wallet…" to its final state ("attached": on phones the
-  // header copy is hidden and lives in the menu).
+  // header copy is compact).
   await page
     .locator('[data-testid="wallet-connect"], [data-testid="wallet-account"]')
     .first()
@@ -172,17 +172,11 @@ export const routesJourney: Journey = {
         if (width === 1280) {
           await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Studio" }).click();
           await h.checkTitle(page, where, "Studio – Sigmax");
+          if ((await page.locator('[data-testid="bottom-tabs"]').count()) !== 0) h.fail(where, "bottom tabs are in the DOM at 1280px");
+          if ((await page.getByRole("navigation", { name: "Main" }).count()) !== 1) h.fail(where, "expected exactly one Main navigation at 1280px");
         } else {
-          // The mobile menu is a modal Sheet: open it, screenshot it, follow a link from it.
-          await page.locator('[data-testid="mobile-menu"]').click();
-          const dialog = page.getByRole("dialog");
-          await dialog.waitFor();
-          await h.checkA11y(page, `${where} menu open`);
-          await h.shot(page, `${state}-${width}-menu-open`);
-          await dialog.getByRole("link", { name: "Leaders" }).click();
-          await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => h.fail(where, "menu did not close after navigating"));
-          await h.checkTitle(page, where, "Leaders – Sigmax");
-          await h.checkNoSideScroll(page, where);
+          // Phones: the bottom tabs are the one navigation, and tapping a tab navigates.
+          await bottomTabsChecks(h, page, where, state);
         }
         if (state === "wallet" && width === 1280) await walletChecks(h, page);
         if (state === "guest" && width === 390) await keyboardChecks(h, page);
@@ -444,7 +438,27 @@ async function walletChecks(h: Harness, page: Page) {
     .catch(() => h.fail(where, "Disconnect did not return to the connect button"));
 }
 
-/** Keyboard only: the skip link moves focus into main; the menu opens with Enter, closes with Escape, and gives focus back. */
+/** At 390px: one navigation (the bottom tabs, no link row in the header), four links, the current one marked, a tap navigates. */
+async function bottomTabsChecks(h: Harness, page: Page, where: string, state: string) {
+  const tabs = page.locator('[data-testid="bottom-tabs"]');
+  if (!(await tabs.isVisible())) return h.fail(where, "bottom tabs are not visible at 390px");
+  if ((await page.getByRole("navigation", { name: "Main" }).count()) !== 1) h.fail(where, "expected exactly one Main navigation at 390px");
+  if ((await page.locator("header nav a").count()) !== 0) h.fail(where, "the header has a link row at 390px");
+  if ((await tabs.getByRole("link").count()) !== 4) h.fail(where, "bottom tabs do not hold four links");
+  await page.goto(`${h.baseUrl}/leaders`, { waitUntil: "domcontentloaded" });
+  await page.locator("main h1").first().waitFor();
+  const current = await tabs.locator('a[aria-current="page"]').allTextContents();
+  if (current.length !== 1 || current[0].trim() !== "Leaders") h.fail(where, `aria-current is on ${JSON.stringify(current)}, expected Leaders only`);
+  const box = await tabs.getByRole("link", { name: "Studio" }).boundingBox();
+  if (!box || box.height < 44) h.fail(where, `a tab is ${box?.height ?? 0}px tall, under 44`);
+  await h.checkA11y(page, `${where} tabs`);
+  await h.shot(page, `${state}-390-bottom-tabs`);
+  await tabs.getByRole("link", { name: "Studio" }).click();
+  await h.checkTitle(page, where, "Studio – Sigmax");
+  await h.checkNoSideScroll(page, where);
+}
+
+/** Keyboard only: the skip link moves focus into main. */
 async function keyboardChecks(h: Harness, page: Page) {
   const where = "guest 390px keyboard";
   await page.goto(`${h.baseUrl}/`, { waitUntil: "domcontentloaded" });
@@ -455,16 +469,6 @@ async function keyboardChecks(h: Harness, page: Page) {
   await page.keyboard.press("Enter");
   const inMain = await page.evaluate(() => document.activeElement?.id === "main" || !!document.activeElement?.closest("main"));
   if (!inMain) h.fail(where, "the skip link did not move focus into main");
-
-  const trigger = page.locator('[data-testid="mobile-menu"]');
-  await trigger.focus();
-  await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog");
-  await dialog.waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "Enter did not open the menu"));
-  await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => h.fail(where, "Escape did not close the menu"));
-  const back = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
-  if (back !== "mobile-menu") h.fail(where, `focus went to ${back ?? "nothing"}, not back to the menu button`);
 }
 
 /** A wallet on another network gets the warning, on every page. */
