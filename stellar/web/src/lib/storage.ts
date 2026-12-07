@@ -1,7 +1,9 @@
 /**
  * Small per-browser lists: vault addresses a follower opened, signal commitments a leader sent.
- * A convenience only; the chain and the relay stay the source of truth. Never stores a signal's
- * size, prices or pair (see `SentSignal` in lib/studio.ts for what a sent signal keeps).
+ * A convenience only; the chain and the relay stay the source of truth. These lists never hold a
+ * signal's size, prices or pair (see `SentSignal` in lib/studio.ts). A leader's full signal details
+ * live in the encrypted notebook (lib/notebook.ts); only while it cannot be saved do they wait in this
+ * browser under `sigmax.notes.<address>`, on the leader's own device.
  *
  * Keys keep the Tranche 1 names so lists saved by the earlier app still load.
  */

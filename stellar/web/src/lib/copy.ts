@@ -44,7 +44,7 @@ export function perBuyLine(pct: string, usd: string): string {
 // -- results -------------------------------------------------------------------------------------
 
 /** The one sentence about performance. Never "win rate", never a return figure. */
-export const RESULTS_NOT_SHOWN = "Results are not shown yet: Sigmax shows only what the chain proves.";
+export const RESULTS_NOT_SHOWN = "Results are shown only for finished trades, from their prices on-chain; there is no average return or ranking yet.";
 
 // -- fees ----------------------------------------------------------------------------------------
 
