@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { deployment, deploymentAssets } from "@/lib/deployment";
 import {
+  endedByFollowersLine,
+  leaderEndedBy,
+  splitFinished,
   fetchLeaderPositions,
   fetchVaultPositions,
   finishedHeading,
@@ -297,5 +300,24 @@ describe("tradeSpan", () => {
     expect(two.sameDay).toBe(false);
     expect(two.from).not.toBe(two.to);
     expect(tradeSpan(null, "2026-12-05T12:00:00Z")).toBeNull();
+  });
+});
+
+describe("leader finished trades are signal-ended (round 4, decision 5)", () => {
+  it("splits by the relay's endedBy, and infers it on an older relay", () => {
+    const bySignal = leaderPos({ id: "s", state: "closed", endedBy: "signal" });
+    const byFollowers = leaderPos({ id: "f", state: "closed", endedBy: "followers", resultPct: null });
+    const open = leaderPos({ id: "o", state: "open" });
+    const old = leaderPos({ id: "x", state: "closed", vaults: 2, exitedByWithdrawal: 1, exitedByOwner: 1 });
+    delete (old as { endedBy?: unknown }).endedBy;
+    const partly = leaderPos({ id: "p", state: "closed", vaults: 2, exitedByWithdrawal: 1 });
+    delete (partly as { endedBy?: unknown }).endedBy;
+    expect(leaderEndedBy(old)).toBe("followers");
+    expect(leaderEndedBy(partly)).toBe("signal");
+    const split = splitFinished([bySignal, byFollowers, open, old, partly]);
+    expect(split.bySignal.map((p) => p.id)).toEqual(["s", "p"]);
+    expect(split.byFollowers.map((p) => p.id)).toEqual(["f", "x"]);
+    expect(endedByFollowersLine(1)).toBe("1 trade ended when followers exited on their own");
+    expect(endedByFollowersLine(3)).toBe("3 trades ended when followers exited on their own");
   });
 });

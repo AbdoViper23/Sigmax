@@ -23,7 +23,7 @@ import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { FEE_NOTES } from "@/lib/copy";
 import { isIndexing } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
-import { POSITIONS_LIMIT, sharedFeeText, useLeaderPositions } from "@/lib/positions";
+import { POSITIONS_LIMIT, sharedFeeText, splitFinished, useLeaderPositions } from "@/lib/positions";
 import { useLeader, useOwnedVaults } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
 import { cn } from "@/lib/utils";
@@ -123,17 +123,44 @@ function Intro({ address }: { address: string }) {
   );
 }
 
+/** The counts newer relays add to `GET /leaders/:address` (round 4, decision 5); absent on older ones. */
+type LeaderCounts = { finishedTrades?: unknown; endedByFollowers?: unknown };
+const countOf = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
+
 function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode }) {
   const isNew = leader.signals === 0 && leader.recentSignals.length === 0;
   const closed = useLeaderPositions(leader.address, "closed", { enabled: !isNew });
-  const finished = closed.isError ? null : closed.data === undefined ? undefined : (closed.data?.positions.length ?? null);
+  // Finished trades are the ones a close signal ended (decision 5): the relay's own count over all
+  // of them (not only the 200 listed); an older relay without it: the signal-ended trades listed.
+  const relayFinished = countOf((leader as LeaderDetail & LeaderCounts).finishedTrades);
+  const finished =
+    relayFinished !== null
+      ? relayFinished
+      : closed.isError || closed.data === null
+        ? null
+        : closed.data === undefined
+          ? undefined
+          : splitFinished(closed.data.positions).bySignal.length;
   const listed = new Set(leader.recentSignals.map((s) => s.seq));
 
+  const copyCard = (className?: string) => (
+    <div className={cn(cardClass, className)}>
+      <h2 className="text-base font-semibold">Copy from a vault you own</h2>
+      <p className="mt-1.5 text-sm text-muted-foreground">
+        Choose a risk level, deposit, and the enclave copies each new signal into your vault within your limits. Pause or withdraw any time.
+      </p>
+      <div className="mt-4 [&>a]:w-full">{copy}</div>
+    </div>
+  );
+
   // Phones read: stats, the Copy card, finished trades (the only results), the trust card, then the
-  // signals. From 1024 px the Copy card and the trust card share the right-hand column, so the
-  // trust card is placed once per layout (the other is display: none).
+  // signals. From 1024 px the Copy card and the trust card share the right-hand column. The main
+  // column comes first in the page's order, so focus reads the record before the sidebar; the Copy
+  // card and the trust card are each placed once per layout (the other copy is display: none), so
+  // the reading and focus order match what is seen in both.
   const main = (
     <div className="flex min-w-0 flex-col gap-10 lg:col-start-1 lg:row-start-1">
+      {!isNew && copyCard("lg:hidden")}
       {isNew ? (
         <div data-testid="leader-new">
           <EmptyState
@@ -152,7 +179,19 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
         </div>
       ) : (
         <>
-          <FinishedTrades closed={closed} renderSignal={(seq) => (listed.has(seq) ? <SignalJumpLink seq={seq}>{seq}</SignalJumpLink> : seq)} />
+          <FinishedTrades
+            closed={closed}
+            renderSignal={(seq) =>
+              listed.has(seq) ? (
+                // At least 24 px wide and tall, so neighbouring signal numbers are easy to hit.
+                <SignalJumpLink seq={seq} className="inline-block min-w-6 py-1 text-center">
+                  {seq}
+                </SignalJumpLink>
+              ) : (
+                seq
+              )
+            }
+          />
           <TrustPanel id="trust-title-narrow" className="lg:hidden" />
           {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} total={leader.signalsTotal ?? leader.signals} />}
         </>
@@ -160,20 +199,11 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
     </div>
   );
 
-  // The aside comes first in the page's order, so on phones the trust card sits right after the
-  // stats (and focus follows what is seen); from 1024 px it moves to the right-hand column.
+  // From 1024 px: the right-hand column. On phones a new leader's trust card follows the empty state.
   const aside = (
-    <aside className="flex flex-col gap-4 lg:col-start-2 lg:row-start-1" aria-label="Copying this leader">
-      {!isNew && (
-        <div className={cardClass}>
-          <h2 className="text-base font-semibold">Copy from a vault you own</h2>
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            Choose a risk level, deposit, and the enclave copies each new signal into your vault within your limits. Pause or withdraw any time.
-          </p>
-          <div className="mt-4 [&>a]:w-full">{copy}</div>
-        </div>
-      )}
-      <TrustPanel className={isNew ? undefined : "max-lg:hidden"} />
+    <aside className={cn("flex flex-col gap-4 lg:col-start-2 lg:row-start-1", !isNew && "max-lg:hidden")} aria-label="Copying this leader">
+      {!isNew && copyCard()}
+      <TrustPanel />
     </aside>
   );
 
@@ -181,7 +211,7 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
     <div className="flex flex-col gap-10">
       {!isNew && (
         <div>
-          <StatRow leader={leader} finished={finished} />
+          <StatRow leader={leader} finished={finished} exact={relayFinished !== null} />
           <p className="mt-3 max-w-[75ch] text-sm text-muted-foreground" data-testid="results-note">
             {finished === 0
               ? "No trade has finished yet. Results appear once a trade is fully sold; trades still open are not listed."
@@ -194,17 +224,8 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
       )}
 
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
-        {isNew ? (
-          <>
-            {main}
-            {aside}
-          </>
-        ) : (
-          <>
-            {aside}
-            {main}
-          </>
-        )}
+        {main}
+        {aside}
       </div>
     </div>
   );
@@ -214,7 +235,7 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
  * The leader's counts. `finished`: finished trades from the relay's closed positions (undefined
  * while loading, null when this relay does not serve them: the tile is left out).
  */
-function StatRow({ leader, finished }: { leader: LeaderDetail; finished: number | null | undefined }) {
+function StatRow({ leader, finished, exact }: { leader: LeaderDetail; finished: number | null | undefined; /** The relay's own count (not capped by the list). */ exact: boolean }) {
   const stats: { term: string; value: React.ReactNode }[] = [
     { term: "Signals committed", value: <span className="tabular-nums">{leader.signals}</span> },
     { term: "Vaults following", value: <span className="tabular-nums">{leader.followers}</span> },
@@ -230,7 +251,7 @@ function StatRow({ leader, finished }: { leader: LeaderDetail; finished: number 
                 <Skeleton className="mt-1 h-7 w-10" />
               ) : (
                 <span className="tabular-nums" data-testid="finished-count">
-                  {finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : finished}
+                  {!exact && finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : finished}
                 </span>
               ),
           },

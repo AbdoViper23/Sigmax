@@ -447,22 +447,38 @@ function mockOwnerExitPosition(vault: string, deployment: ReturnType<typeof load
   };
 }
 
-/** In the open exit dialog: wait for the minimum and the pool's quote; widen the slippage while the pool pays less. */
-async function readyToSell(page: Page, step: (name: string) => Promise<void> | null): Promise<bigint> {
+/**
+ * In the open exit dialog: wait for the pool's quote and the minimum, then check the dialog's own
+ * choice (round 4, decision 1): the slippage it preselected is the smallest one whose minimum the
+ * quote meets, and it says why. Returns the minimum shown.
+ */
+async function readyToSell(page: Page, fail: (what: string) => void): Promise<bigint> {
   const minLine = page.locator('[data-testid="exit-min-out"]');
   await page.waitForFunction(() => !!document.querySelector('[data-testid="exit-min-out"]')?.getAttribute("data-min-out"), undefined, { timeout: 30_000 });
   await page.locator('[data-testid="exit-quote"]').waitFor({ timeout: 30_000 });
-  const minAt = async () => BigInt((await minLine.getAttribute("data-min-out")) || "0");
-  const minDefault = await minAt();
-  for (const bps of [200, 300]) {
-    if (!(await page.locator('[data-testid="exit-quote-short"]').count())) break;
-    console.log(`  exit: the pool quotes under the minimum at ${bps === 200 ? "1%" : "2%"}; choosing ${bps / 100}%`);
-    if (bps === 200) await step("exit-dialog-quote-short");
-    await page.locator(`[data-testid="exit-slippage-${bps}"]`).click();
-    await page.waitForFunction((d) => document.querySelector('[data-testid="exit-min-out"]')?.getAttribute("data-min-out") !== d, String(minDefault), { timeout: 10_000 });
+  const min = BigInt((await minLine.getAttribute("data-min-out")) || "0");
+  const quote = BigInt((await page.locator('[data-testid="exit-quote"]').getAttribute("data-quote")) || "0");
+  const pressed = await page.locator('[data-testid^="exit-slippage-"][aria-pressed="true"], [data-testid^="exit-slippage-"][data-pressed]').first().getAttribute("data-testid").catch(() => null);
+  const bps = Number((pressed ?? "").replace("exit-slippage-", ""));
+  const why = ((await page.locator('[data-testid="exit-slippage-why"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+  console.log(`  exit: pool quote ${quote}, minimum ${min} at ${bps / 100}% preselected: "${why}"`);
+  if (await page.locator('[data-testid="exit-none-clears"]').count()) throw new Error("the pool quotes under the minimum even at 5% slippage; not selling");
+  if (quote < min) fail(`the preselected ${bps / 100}% asks ${min}, more than the pool's quote ${quote}`);
+  if (await page.locator('[data-testid="exit-quote-short"]').count()) fail("the dialog opens on 'The pool pays less than your minimum'");
+  if (!/The pool pays about .* the Reflector price right now/.test(why)) fail(`the dialog does not say why it chose ${bps / 100}%: "${why}"`);
+  // The next smaller option would not clear: min(b) = fair * (1 - (fee + b) / 10000), fee 1%.
+  const smaller = [50, 100, 200, 300, 500].filter((b) => b < bps).pop();
+  if (smaller !== undefined && Number.isFinite(bps)) {
+    const fair = (min * 10_000n) / BigInt(10_000 - (100 + bps));
+    const minSmaller = (fair * BigInt(10_000 - (100 + smaller))) / 10_000n;
+    if (quote >= minSmaller + 2n) fail(`${smaller / 100}% (minimum about ${minSmaller}) would also clear the quote ${quote}; the dialog chose ${bps / 100}%`);
   }
-  if (await page.locator('[data-testid="exit-quote-short"]').count()) throw new Error("the pool quotes under the minimum even at 3% slippage; not selling");
-  return minAt();
+  return min;
+}
+
+/** The kept exits in this browser's localStorage (decision 2). */
+async function keptExits(page: Page): Promise<{ withdrawTx: string; saleTx: string | null; vault: string; symbol: string }[]> {
+  return page.evaluate(() => JSON.parse(localStorage.getItem("sigmax.exits.pending") ?? "[]"));
 }
 
 /** Remove the one console line a refused `POST /exits` leaves (the browser logs every 4xx), among the issues since `from`. */
@@ -542,7 +558,8 @@ async function exitNow(
   if (!/Withdraw all of the vault's XLM \(5\.00 XLM\)/.test(dtext)) fail(`the dialog does not name the full holding: ${dtext.slice(0, 200)}`);
   const titleSize = await dialog.locator('[data-slot="dialog-title"]').evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
   if (titleSize < 18) fail(`the dialog title is ${titleSize}px, smaller than the other dialogs' 18px`);
-  await readyToSell(page, step);
+  await readyToSell(page, fail);
+  await step("exit-dialog-preselected");
   await page.locator('[data-testid="exit-pause"]').click();
   const minLine = page.locator('[data-testid="exit-min-out"]');
   const shownMin = BigInt((await minLine.getAttribute("data-min-out")) || "0");
@@ -552,6 +569,11 @@ async function exitNow(
 
   const usdcBefore = await chain.tokenBalance(usdc, me);
   const issuesBefore = h.issues.length;
+  // Decision 2: the relay is down when the sale is posted (503 once), so the pair must be kept in
+  // this browser and posted again on the next visit.
+  const exitsRe1 = new RegExp(`/vaults/${vault}/exits$`);
+  let downOnce = 0;
+  await page.route(exitsRe1, (route) => (downOnce++ === 0 ? route.fulfill({ status: 503, json: { error: "relay down (e2e)", code: "indexing" } }) : route.continue()));
   await page.locator('[data-testid="exit-start"]').click();
   // Pause runs first, so no signal can buy the asset back while the owner signs.
   const firstStep = await dialog.locator('[data-testid="exit-steps"] [data-testid^="tx-"]').first().getAttribute("data-testid").catch(() => null);
@@ -580,18 +602,19 @@ async function exitNow(
   const vaultUsdc = await chain.tokenBalance(usdc, vault);
   if (vaultUsdc > 0n && !/Your vault still holds [\d,.]+ USDC: resume copying under Copying, or withdraw it under Funds\./.test(leftText)) fail(`the receipt reads "${leftText}"`);
   if (!/into your wallet, not the vault/.test((await done.innerText()).replace(/\s+/g, " "))) fail("the receipt does not say the USDC is in the wallet, not the vault");
-  // The exit is posted to the relay. Deposited XLM is no copied trade: the relay refuses, and the page says so.
+  // The exit is posted to the relay, which is down this once: the page says so and keeps the pair.
   const record = page.locator('[data-testid="exit-record"]');
   await page.locator('[data-testid="exit-record"]:not([data-state="recording"])').waitFor({ timeout: 60_000 }).catch(() => fail("the exit was not posted to the relay"));
   const recState = await record.getAttribute("data-state").catch(() => null);
   const recText = ((await record.innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
-  console.log(`  exit record: ${recState}: ${recText}`);
-  if (recState === "rejected") {
-    // Deposited XLM: no copied trade, so History lists nothing and the page says so; the sale stands.
-    if (!/was not from a copied trade, so History does not list it/.test(recText) || !/Your sale is done either way/.test(recText)) fail(`the refusal reads "${recText}"`);
-    if (/not sold/i.test(recText)) fail(`the refusal says "not sold" after a sale: ${recText}`);
-    dropExpectedRefusal(h, issuesBefore, 422);
-  } else if (recState !== "recorded") fail(`recording the exit ended "${recState}": ${recText}`);
+  console.log(`  exit record (relay down): ${recState}: ${recText}`);
+  if (recState !== "failed") fail(`with the relay down, recording ended "${recState}": ${recText}`);
+  if (/relay down \(e2e\)|HTTP \d/.test(recText)) fail(`the record shows the relay's raw text: ${recText}`);
+  dropExpectedRefusal(h, issuesBefore, 503);
+  const saleHash = (await dialog.locator('[data-testid="tx-sell"] a[href*="/tx/"]').first().getAttribute("href").catch(() => null))?.split("/tx/")[1] ?? "";
+  const keptNow = await keptExits(page);
+  console.log(`  exit: kept in this browser: ${JSON.stringify(keptNow.map((e) => ({ withdrawTx: e.withdrawTx.slice(0, 8), saleTx: e.saleTx?.slice(0, 8) ?? null })))}`);
+  if (!keptNow.some((e) => e.vault === vault && e.saleTx === saleHash)) fail(`the unrecorded sale ${saleHash} is not kept in localStorage`);
   await step("exit-done");
   await page.locator('[data-testid="exit-close"]').click();
   await dialog.waitFor({ state: "hidden" });
@@ -602,6 +625,35 @@ async function exitNow(
   const banner = page.locator('[data-testid="exit-banner"]');
   await banner.waitFor({ timeout: 10_000 }).catch(() => fail("no exit result stays on the page after Done"));
   if (!/You exited XLM: sold for [\d,.]+ USDC/.test(((await banner.innerText().catch(() => "")) ?? "").replace(/\s+/g, " "))) fail("the exit banner does not say what the sale paid");
+  await page.unroute(exitsRe1);
+
+  // A reload between the sale and its record: the next (unlocked) visit posts the kept pair again,
+  // without asking the wallet. The deposited XLM is no copied trade, so the real relay refuses it for
+  // good (422): the page says so in words and this browser forgets it.
+  where = "portfolio 1280px exit retried after a reload";
+  setWhere(where);
+  const issuesReload = h.issues.length;
+  const posted: string[] = [];
+  const onReq = (r: { url(): string; method(): string }) => r.method() === "POST" && exitsRe1.test(r.url()) && posted.push(r.url());
+  page.on("request", onReq);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const pendingRow = page.locator(`[data-testid="pending-record"][data-withdraw]`).first();
+  await page.locator('[data-testid="pending-record"]:not([data-state=""]):not([data-state="recording"])').first().waitFor({ timeout: 60_000 }).catch(() => fail("the kept exit is not posted again on the next visit"));
+  const retryState = await pendingRow.getAttribute("data-state").catch(() => null);
+  const retryText = ((await page.locator('[data-testid="pending-records"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+  console.log(`  exit retry after reload: ${retryState} (${posted.length} POST): ${retryText}`);
+  page.off("request", onReq);
+  if (posted.length < 1) fail("no POST /exits after the reload");
+  if (retryState === "rejected") {
+    if (!/This XLM was not bought by a copied trade, so History does not list the sale\. Your sale is done either way\./.test(retryText)) fail(`the refusal reads "${retryText}"`);
+    if (/relay:|open position in that asset|not sold/i.test(retryText)) fail(`the refusal shows raw relay text: ${retryText}`);
+    dropExpectedRefusal(h, issuesReload, 422);
+  } else if (retryState !== "recorded") fail(`the retry ended "${retryState}": ${retryText}`);
+  await page.waitForFunction((v) => !JSON.parse(localStorage.getItem("sigmax.exits.pending") ?? "[]").some((e: { vault: string }) => e.vault === v), vault, { timeout: 10_000 }).catch(() =>
+    fail("the settled exit is still kept in localStorage"),
+  );
+  await page.locator('[data-testid="pending-records"]').scrollIntoViewIfNeeded();
+  await step("exit-retried");
   await chain.invoke(me, signer, vault, "unpause");
 
   // The accepted path, for real on 2 XLM, with the relay's answer and History mocked: the relay
@@ -631,25 +683,46 @@ async function exitNow(
   });
   await page.goto(`${h.baseUrl}/portfolio/${vault}`, { waitUntil: "domcontentloaded" });
   await exitButton.waitFor({ timeout: 60_000 });
+  // Withdraw only (the sale turned off), then "Sell XLM from your wallet" from the vault page (decision 1).
+  soldAmt = await chain.tokenBalance(xlm, vault);
   await exitButton.click();
   await dialog.waitFor();
-  await readyToSell(page, () => null);
-  usdc2 = await chain.tokenBalance(usdc, me);
-  soldAmt = await chain.tokenBalance(xlm, vault);
-  // The relay ends the owner's session mid-exit: the next two open-trades reads answer 401 (the app
-  // signs in again once without asking, then gives up and locks). The exit must go on to the sale,
-  // and the record must ask for one more signature.
+  await page.locator('[data-testid="exit-sell"]').click();
+  await page.locator('[data-testid="exit-start"]').click();
+  await page.locator('[data-testid="exit-done"], [data-testid="exit-steps"] [data-testid="tx-failure"]').first().waitFor({ timeout: 2 * TX_TIMEOUT });
+  if (!(await done.count())) throw new Error(`withdraw only failed in the UI: ${(await dialog.innerText()).replace(/\s+/g, " ").slice(0, 400)}`);
+  await page.locator('[data-testid="exit-close"]').click();
+  await dialog.waitFor({ state: "hidden" });
+  const sellLater = page.locator('[data-testid="sell-later"][data-asset="XLM"]');
+  await sellLater.waitFor({ timeout: 10_000 }).catch(() => fail('no "Sell XLM from your wallet" after a withdrawal without a sale'));
+  if (!(await keptExits(page)).some((e) => e.vault === vault && e.saleTx === null)) fail("the withdrawal without a sale is not kept in localStorage");
+  // It survives a reload: the asset is in the wallet, the offer stays. Meanwhile the relay ends the
+  // owner's session: the next two open-trades reads answer 401 (the app signs in again once without
+  // asking, then gives up and locks). The sale must still be offered and go through, and its record
+  // must ask for one more signature.
   let refusals = 0;
   await page.route(openRe, (route) =>
     refusals++ < 2 ? route.fulfill({ status: 401, json: { error: "open positions are served only to the vault's owner" } }) : route.continue(),
   );
   const issues2 = h.issues.length;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await sellLater.waitFor({ timeout: 30_000 }).catch(() => fail('"Sell XLM from your wallet" is gone after a reload'));
+  const laterText = ((await sellLater.innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+  if (!/an hour after the withdrawal|not bought by a copied trade/.test(laterText)) fail(`the sell-later card does not say the one-hour link: ${laterText}`);
+  await sellLater.scrollIntoViewIfNeeded();
+  await step("sell-later");
+  await page.locator('[data-testid="sell-from-wallet"]').click();
+  await dialog.waitFor();
+  if ((await dialog.getAttribute("data-mode")) !== "sell") fail("the sell-later dialog is not in sell-only mode");
+  await readyToSell(page, fail);
+  usdc2 = await chain.tokenBalance(usdc, me);
+  if (refusals < 2) fail(`the session was not ended before the sale (${refusals} refused reads)`);
   await page.locator('[data-testid="exit-start"]').click();
   await page.locator('[data-testid="exit-done"], [data-testid="exit-steps"] [data-testid="tx-failure"]').first().waitFor({ timeout: 4 * TX_TIMEOUT });
   if (!(await done.count())) throw new Error(`exit 2 failed in the UI: ${(await dialog.innerText()).replace(/\s+/g, " ").slice(0, 400)}`);
   await page.locator('[data-testid="exit-record"]:not([data-state="recording"])').waitFor({ timeout: 30_000 }).catch(() => undefined);
   const state2 = await page.locator('[data-testid="exit-record"]').getAttribute("data-state").catch(() => null);
-  console.log(`  exit 2: record after the session ended: ${state2}`);
+  console.log(`  exit 2: record after the session was refused twice (${refusals} refused reads): ${state2}`);
   if (state2 === "locked") await page.locator('[data-testid="exit-record-again"]').click();
   await page.locator('[data-testid="exit-record"][data-state="recorded"]').waitFor({ timeout: 30_000 }).catch(() => fail("the accepted exit is not said as recorded"));
   await page.unroute(openRe);

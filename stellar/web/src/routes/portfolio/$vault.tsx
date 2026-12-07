@@ -149,7 +149,7 @@ function VaultBody({ view }: { view: VaultView }) {
           decision 6). From 1024 px the aside moves to the right-hand column. */}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_auto_auto_auto_1fr]">
         <div className="lg:col-start-1 lg:row-start-1">
-          <BalancesCard view={view} />
+          <BalancesCard view={view} owner={manage} />
         </div>
         <div className="lg:col-start-1">
           <OpenTradesCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} session={session} />
@@ -251,8 +251,8 @@ function Notices({
           <AlertTitle>You are viewing this vault as a guest</AlertTitle>
           <AlertDescription className="flex flex-col items-start gap-2">
             <p>
-              Its balances, limits and finished trades are public. Open trades are shown only to the vault&apos;s owner. Only the owner can deposit, withdraw, pause or
-              change the limits: connect the owner&apos;s wallet to manage it.
+              Its balances, limits and finished trades are public. Only the owner can deposit, withdraw, pause or change the limits: connect the owner&apos;s wallet to
+              manage it.
             </p>
             <WalletButton />
             <WalletProblem className="bg-card" />
@@ -263,8 +263,8 @@ function Notices({
           <EyeIcon aria-hidden="true" />
           <AlertTitle>This vault belongs to another account</AlertTitle>
           <AlertDescription>
-            Only its owner, {shortAddress(view.owner)}, can deposit, withdraw, pause or change the limits, and only the owner sees its open trades. You can see what
-            it holds, its limits and its finished trades.
+            Only its owner, {shortAddress(view.owner)}, can deposit, withdraw, pause or change the limits. You can see what it holds, its limits and its finished
+            trades.
           </AlertDescription>
         </Alert>
       ) : null}

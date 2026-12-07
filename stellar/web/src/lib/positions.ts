@@ -5,7 +5,8 @@
  * prices, change and result percentages, the result in words, and the "complete" / "since" notes.
  *
  * Routes (relay as built, POSITIONS.md "Relay as built"):
- * - `GET /leaders/:address/positions?state=closed`: public, newest closed first, at most 200.
+ * - `GET /leaders/:address/positions?state=closed`: public, at most 200: those a signal ended first,
+ *   then those that ended when every follower left (`endedBy`), each group newest closed first.
  * - `GET /leaders/:address/positions?state=open`: the leader's own session only
  *   (`Authorization: Bearer <token>`; 401 otherwise), with `holdings`.
  * - `GET /vaults/:vault/positions?state=closed`: public. `?state=open`: the vault owner's session only
@@ -131,6 +132,13 @@ export interface LeaderPosition extends PositionFigures {
   exitedByWithdrawal: number;
   /** Vaults whose owner exited on their own (Exit now); left out of the leader's realized result. Absent on older relays. */
   exitedByOwner?: number;
+  /**
+   * Closed only (round 4, decision 5): `signal` when a close signal of the leader ended it (a finished
+   * trade of the leader); `followers` when it ended only because every follower left on their own.
+   * A `followers` position always has `resultPct: null`, and its totals may include a partial sale
+   * on a signal: never compute a result from them. Absent on older relays: `leaderEndedBy` infers it.
+   */
+  endedBy?: "signal" | "followers";
   entries: SignalLeg[];
   exits: SignalLeg[];
 }
@@ -223,7 +231,8 @@ export async function fetchVaultPositions(vault: string, state: PositionState, o
 }
 
 /**
- * A leader's positions in `state`, newest first. `open` needs the leader's own session `token`
+ * A leader's positions in `state` (closed: signal-ended first, then followers-ended, each newest
+ * closed first; open: newest first). `open` needs the leader's own session `token`
  * (401 otherwise; the caller signs in again once and retries). `holdings` comes with `open` only.
  */
 export async function fetchLeaderPositions(
@@ -450,6 +459,34 @@ export function resultOf(p: AnyPosition): ResultView {
     tone: pctTone(p.resultPct),
   };
 }
+
+/**
+ * How a closed leader position ended: the relay's `endedBy`, or for an older relay, `followers`
+ * when every vault in it left on its own (withdrawn or Exit now) and `signal` otherwise.
+ */
+export function leaderEndedBy(p: LeaderPosition): "signal" | "followers" {
+  if (p.endedBy === "signal" || p.endedBy === "followers") return p.endedBy;
+  const left = p.exitedByWithdrawal + (p.exitedByOwner ?? 0);
+  return p.vaults > 0 && left >= p.vaults ? "followers" : "signal";
+}
+
+/**
+ * A leader's closed positions split by how they ended (round 4, decision 5): `bySignal` are the
+ * leader's finished trades (counted, listed, with results); `byFollowers` ended only because the
+ * followers exited on their own and never count in the leader's record. Open positions are left out.
+ */
+export function splitFinished<T extends LeaderPosition>(positions: readonly T[]): { bySignal: T[]; byFollowers: T[] } {
+  const bySignal: T[] = [];
+  const byFollowers: T[] = [];
+  for (const p of positions) {
+    if (p.state !== "closed") continue;
+    (leaderEndedBy(p) === "followers" ? byFollowers : bySignal).push(p);
+  }
+  return { bySignal, byFollowers };
+}
+
+/** "2 trades ended when followers exited on their own" (`n` > 0). */
+export const endedByFollowersLine = (n: number): string => `${plural(n, "trade")} ended when followers exited on their own`;
 
 /** True for a sale the owner made from their own wallet (Exit now), not on a signal. */
 export const isWalletExit = (x: Pick<PositionExit, "via">): boolean => x.via === "wallet";

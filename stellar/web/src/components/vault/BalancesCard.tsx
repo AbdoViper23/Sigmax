@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { COMPARE_NET, formatDateOnly, netDeposited, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
+import { COMPARE_NET, formatDateOnly, netDeposited, plusTradesSentence, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
 
@@ -18,8 +18,10 @@ import { Section } from "@/components/sigmax/Section";
  */
 /** Where results are: per trade, from the pool's fills. No single return figure for the vault. */
 const TRADE_RESULTS_WHERE = "Each trade's entry price and result are under Open trades and History, from the pool's own fills.";
+/** The same for anyone but the owner, who cannot open Open trades. */
+const TRADE_RESULTS_WHERE_PUBLIC = "Each finished trade's prices and result are under History, from the pool's own fills.";
 
-export function BalancesCard({ view }: { view: VaultView }) {
+export function BalancesCard({ view, owner = false }: { view: VaultView; /** The viewer manages this vault (sees Open trades). */ owner?: boolean }) {
   const prices = useOraclePrices();
   const assets = viewAssets(view);
   const value = prices.data ? valueUsd(view.balances, assets, prices.data) : null;
@@ -30,7 +32,8 @@ export function BalancesCard({ view }: { view: VaultView }) {
   const netIndexing = summary.error instanceof RelayError && summary.error.status === 503;
   const updating = useSummaryPending(view.vault);
   // Compare the two figures only when the net is current and covers the vault's whole life.
-  const comparable = !!net && net.historyComplete && !updating;
+  // After an Exit now the net leaves out what trades returned ("plus trades"): no comparison then.
+  const comparable = !!net && net.historyComplete && !updating && netDeposited(net, assets, funding).fromTrades.length === 0;
 
   return (
     <Section id="balances" title="Balances">
@@ -58,7 +61,7 @@ export function BalancesCard({ view }: { view: VaultView }) {
         {(net || netPending || netIndexing) && <NetDeposited summary={net} pending={netPending} indexing={netIndexing} updating={updating} assets={assets} funding={funding} />}
       </div>
       <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
-        {TRADE_RESULTS_WHERE}
+        {owner ? TRADE_RESULTS_WHERE : TRADE_RESULTS_WHERE_PUBLIC}
         {comparable && ` ${COMPARE_NET}`}
       </p>
       <Table data-testid="balances-table">
@@ -141,6 +144,11 @@ function NetDeposited({
             <>
               About <Usd value={net.usd} /> at today&apos;s Reflector prices.{" "}
             </>
+          )}
+          {net.fromTrades.length > 0 && (
+            <span className="block pb-1 text-foreground" data-testid="net-plus-trades">
+              {plusTradesSentence(net)}
+            </span>
           )}
           Counts deposits and withdrawals made through Sigmax
           {summary.historyComplete ? "" : summary.since ? ` since ${formatDateOnly(new Date(summary.since))}, when Sigmax's history starts` : " that Sigmax has indexed; older ones are missing"}

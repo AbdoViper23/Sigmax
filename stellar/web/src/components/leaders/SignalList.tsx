@@ -4,11 +4,11 @@ import { MoreButton } from "@/components/sigmax/TradeTable";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { Badge } from "@/components/ui/badge";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
-import { notCopied, reasonsLine, signalOutcome, signalReasons, signalScale, signalsHeading } from "@/lib/leaders";
+import { notCopied, reasonsLine, rowScale, signalOutcome, signalReasons, signalScale, signalsHeading } from "@/lib/leaders";
 import type { LeaderSignal } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 
-const TONE = { success: "bg-success", warning: "bg-warning", danger: "bg-danger" } as const;
+const TONE = { success: "bg-success", neutral: "bg-muted-foreground/40", warning: "bg-warning", danger: "bg-danger" } as const;
 
 /** Rows shown before "Show more": phones (below 768 px) and wider screens. */
 const FIRST = { narrow: 3, wide: 10 } as const;
@@ -60,7 +60,7 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
   const listRef = useRef<HTMLOListElement>(null);
   const max = signalScale(signals);
   const anyZero = signals.some((s) => signalOutcome(s).zero);
-  const anyReasons = signals.some((s) => signalReasons(s).length > 0);
+  const anyReasons = signals.some((s) => signalReasons(s, { heldNone: false }).length > 0);
   const missed = notCopied(signals);
   const all = total === undefined || total <= signals.length;
 
@@ -118,7 +118,7 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
               >
                 Signal {missed.first.seq}
               </a>
-              {signalReasons(missed.first).length > 0 ? ", which says why." : "."}
+              {signalReasons(missed.first, { heldNone: false }).length > 0 ? ", which says why." : "."}
             </>
           )}
         </p>
@@ -179,14 +179,15 @@ export function SignalRow({
 }) {
   const o = signalOutcome(s);
   const reasons = reasonsLine(s);
+  const width = rowScale(s, scale);
   // The dots repeat the headline when every vault copied, so they show only beside a skip or failure.
-  const showDots = o.known && o.parts.some((p) => p.label !== "copied");
+  const showDots = o.known && o.parts.some((p) => p.tone === "warning" || p.tone === "danger");
   return (
     <li
       id={signalRowId(s.seq)}
       tabIndex={-1}
       className={cn(
-        "grid scroll-mt-24 gap-x-6 gap-y-2 px-4 py-3.5 outline-none transition-colors duration-500 target:bg-muted/50 target:shadow-[inset_3px_0_0_var(--color-primary)] focus-visible:bg-muted/50 motion-reduce:transition-none sm:grid-cols-[12.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5",
+        "grid scroll-mt-24 gap-x-6 gap-y-2 px-4 py-3.5 outline-none transition-colors duration-500 target:bg-muted/50 target:shadow-[inset_3px_0_0_var(--color-primary)] focus-visible:bg-muted/50 focus-visible:shadow-[inset_3px_0_0_var(--color-primary)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none sm:grid-cols-[12.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5",
         // A left bar and a muted wash: links in the row keep their contrast.
         marked && "bg-muted/50 shadow-[inset_3px_0_0_var(--color-primary)]",
         className,
@@ -211,7 +212,7 @@ export function SignalRow({
         {o.parts.length > 0 && (
           <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
             {o.parts.map((p) => (
-              <div key={p.label} className={cn("h-full", TONE[p.tone])} style={{ width: `${(p.count / scale) * 100}%` }} />
+              <div key={p.label} className={cn("h-full", TONE[p.tone])} style={{ width: `${Math.min(100, (p.count / width) * 100)}%` }} />
             ))}
           </div>
         )}

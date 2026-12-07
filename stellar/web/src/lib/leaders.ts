@@ -79,11 +79,13 @@ const isReason = (code: string): code is ReasonCode => Object.prototype.hasOwnPr
  * A signal's reasons as `{ reason, count }`, most frequent first (codes the app does not know yet
  * count as "other"). Empty when the relay sent none: a chain-only signal, or an older relay.
  */
-export function signalReasons(s: Pick<LeaderSignal, "reasons">): { reason: ReasonCode; count: number }[] {
+export function signalReasons(s: Pick<LeaderSignal, "reasons">, opts: { heldNone?: boolean } = {}): { reason: ReasonCode; count: number }[] {
   const counts = new Map<ReasonCode, number>();
   for (const [code, n] of Object.entries(s.reasons ?? {})) {
     if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) continue;
     const reason = isReason(code) ? code : "other";
+    // A close's "held none to sell" is not a miss: the row says it in its headline instead.
+    if (reason === "no_balance" && opts.heldNone === false) continue;
     counts.set(reason, (counts.get(reason) ?? 0) + Math.floor(n));
   }
   const order = Object.keys(REASON_TEXT);
@@ -100,7 +102,7 @@ export function signalReasons(s: Pick<LeaderSignal, "reasons">): { reason: Reaso
  * vault copied), so the row says nothing it cannot back.
  */
 export function reasonsLine(s: Pick<LeaderSignal, "reasons"> & Partial<Pick<LeaderSignal, "vaults">>): string | null {
-  const parts = signalReasons(s);
+  const parts = signalReasons(s, { heldNone: false });
   if (parts.length === 0) {
     // The relay ran it and counted misses, but kept no reason (an older run): say so, never guess.
     const missed = s.vaults && s.vaults.source === "relay" ? (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0) : 0;
@@ -117,7 +119,7 @@ export function notCopied(signals: readonly LeaderSignal[]): { count: number; fi
   let count = 0;
   let first: LeaderSignal | null = null;
   for (const s of signals) {
-    const n = (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0);
+    const n = (s.vaults.skipped ?? 0) - heldNoneOf(s) + (s.vaults.failed ?? 0);
     if (s.vaults.source !== "relay" || n === 0) continue;
     count += n;
     first ??= s;
@@ -125,7 +127,18 @@ export function notCopied(signals: readonly LeaderSignal[]): { count: number; fi
   return first ? { count, first } : null;
 }
 
-export type OutcomeTone = "success" | "warning" | "danger";
+/**
+ * Vaults that skipped a close because they held none of the asset (`no_balance`): nothing to sell,
+ * which is not a miss (round 4). Never more than the skips the relay counted.
+ */
+export function heldNoneOf(s: Pick<LeaderSignal, "reasons" | "vaults">): number {
+  const n = s.reasons?.no_balance;
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Math.floor(n), s.vaults.skipped ?? 0);
+}
+
+/** `neutral`: a vault that held nothing to sell (grey, not amber). */
+export type OutcomeTone = "success" | "neutral" | "warning" | "danger";
 
 export interface SignalOutcome {
   /** One line, e.g. "48 of 50 vaults copied", "50 copies seen on-chain", "No copies seen on-chain". */
@@ -161,17 +174,38 @@ export function signalOutcome(s: LeaderSignal): SignalOutcome {
   // 0/0/0 is what a run with no vault following and a run the enclave could not serve both look
   // like: say only what is true in both cases.
   if (total === 0) return { headline: "No vault copied it", parts: [], zero: true, known: true };
+  const heldNone = heldNoneOf(s);
   const parts = (
     [
-      { label: "copied", count: v.submitted, tone: "success" },
-      { label: "skipped", count: v.skipped, tone: "warning" },
+      { label: heldNone > 0 ? "sold" : "copied", count: v.submitted, tone: "success" },
+      { label: "held none", count: heldNone, tone: "neutral" },
+      { label: "skipped", count: v.skipped - heldNone, tone: "warning" },
       { label: "failed", count: v.failed, tone: "danger" },
     ] as const
   ).filter((p) => p.count > 0);
-  return { headline: `${v.submitted} of ${total} ${total === 1 ? "vault" : "vaults"} copied`, parts: [...parts], zero: v.submitted === 0, known: true };
+  // A close where some vaults held none: say what was sold, and that the others had nothing to sell.
+  const headline =
+    heldNone > 0
+      ? v.submitted > 0
+        ? `Sold in ${plural(v.submitted, "vault")}; ${heldNone} held none`
+        : `${heldNone === 1 ? "The vault" : `All ${heldNone} vaults`} held none to sell`
+      : `${v.submitted} of ${total} ${total === 1 ? "vault" : "vaults"} copied`;
+  return { headline, parts: [...parts], zero: v.submitted === 0, known: true };
 }
 
-/** The bar's full width: the busiest signal shown (every vault counted), at least 1. */
+/**
+ * A row's bar width: a signal the relay ran is drawn against its own vault count, so "1 of 1"
+ * fills the bar (round 4); a chain-only count ("18 copies seen on-chain") keeps the list's shared
+ * `scale`, since nothing says how many vaults it could have reached.
+ */
+export function rowScale(s: LeaderSignal, scale: number): number {
+  const o = signalOutcome(s);
+  if (!o.known) return Math.max(1, scale);
+  const total = s.vaults.submitted + (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0);
+  return Math.max(1, total);
+}
+
+/** The bar's full width for chain-only rows: the busiest signal shown (every vault counted), at least 1. */
 export function signalScale(signals: readonly LeaderSignal[]): number {
   return Math.max(1, ...signals.map((s) => s.vaults.submitted + (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0)));
 }

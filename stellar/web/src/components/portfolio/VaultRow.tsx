@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { COPY_TERMS } from "@/lib/copy";
 import { symbolFor } from "@/lib/deployment";
 import { formatDateTime, formatRelative, plural, shortAddress, toDate } from "@/lib/format";
-import { formatDateOnly, formatDateTimeZone, netDeposited, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices, type VaultSummary } from "@/lib/portfolio";
+import { formatDateOnly, formatDateTimeZone, netDeposited, plusTradesList, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices, type VaultSummary } from "@/lib/portfolio";
 import { openTradeCount, symbolsOfOpen, type VaultPosition } from "@/lib/positions";
 import type { CopiedTrade } from "@/lib/relay";
 import { cn } from "@/lib/utils";
@@ -149,6 +149,11 @@ export function VaultRow({
                       {net.showUsd && net.usd !== null && (
                         <span className="block text-xs font-normal text-muted-foreground">
                           about <Usd value={net.usd} /> today
+                        </span>
+                      )}
+                      {net.fromTrades.length > 0 && (
+                        <span className="block text-xs font-normal text-muted-foreground" data-testid="row-net-plus-trades">
+                          plus trades ({plusTradesList(net)} withdrawn)
                         </span>
                       )}
                       {!net.complete && <span className="block text-xs font-normal text-muted-foreground">since Sigmax&apos;s history starts</span>}

@@ -1,5 +1,5 @@
 import { CircleCheckIcon, LockIcon, LogOutIcon, XIcon } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { NoOpenTrades, StillReading } from "@/components/positions/PositionStates";
 import { VaultPositionCard } from "@/components/positions/VaultPositionCard";
@@ -12,7 +12,21 @@ import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { formatToken, plural } from "@/lib/format";
-import { recordExit, useOraclePrices, valueUsd, viewAssets, type ExitRecord } from "@/lib/portfolio";
+import {
+  exitRecordFinal,
+  exitRefusalText,
+  exitRoute,
+  recordExit,
+  removePendingExit,
+  savePendingExit,
+  setPendingExitSale,
+  useOraclePrices,
+  usePendingExits,
+  valueUsd,
+  viewAssets,
+  type ExitRecord,
+  type PendingExit,
+} from "@/lib/portfolio";
 import { openItems, positionAmount, useVaultPositions, type OpenItem } from "@/lib/positions";
 import { useQueryClient } from "@tanstack/react-query";
 import { RelayError } from "@/lib/relay";
@@ -21,6 +35,7 @@ import { cn } from "@/lib/utils";
 import type { VaultView } from "@/lib/vault";
 
 import { ExitDialog } from "./ExitDialog";
+import { PendingRecords, SellLater } from "./PendingExits";
 
 /** The note every visitor but the unlocked owner reads in place of the open trades. */
 export const OWNER_ONLY_OPEN = "Open trades are shown only to the vault's owner.";
@@ -70,21 +85,36 @@ export function OpenTradesCard({
   const fundSym = fundingSymbolOf(view);
 
   const [exit, setExit] = useState<OpenItem | null>(null);
+  /** The asset of the running exit, readable from the dialog's callbacks before a re-render. */
+  const exitRef = useRef<OpenItem | null>(null);
+  exitRef.current = exit;
   const [exitOpen, setExitOpen] = useState(false);
   /** Each opening starts a fresh flow. */
   const [opened, setOpened] = useState(0);
+  /** Set when the dialog sells an asset an earlier exit withdrew ("Sell XLM from your wallet"). */
+  const [resume, setResume] = useState<PendingExit | null>(null);
   const [done, setDone] = useState<ExitDone | null>(null);
-  const [record, setRecord] = useState<ExitRecord | null>(null);
-  const sale = useRef<{ withdrawTx: string; saleTx: string } | null>(null);
   const canExit = isOwner && !!me;
 
+  // Exits kept in this browser (round 4, decision 2): withdrawn but not sold, or sold but not recorded.
+  const kept = usePendingExits(view.vault, canExit ? me : null);
+  /** How recording each sale stands, by withdrawal; and the entries seen this visit (kept after they are settled). */
+  const [records, setRecords] = useState<Record<string, ExitRecord>>({});
+  const [seen, setSeen] = useState<Record<string, PendingExit>>({});
+  const posting = useRef(new Set<string>());
+  const tried = useRef(new Set<string>());
+
   const post = useCallback(
-    async (prompt: boolean) => {
-      const s = sale.current;
-      if (!s) return;
-      setRecord({ state: "recording" });
-      const r = await recordExit(view.vault, s, session, { prompt });
-      setRecord(r);
+    async (e: { withdrawTx: string; saleTx: string }, prompt: boolean) => {
+      if (posting.current.has(e.withdrawTx)) return;
+      posting.current.add(e.withdrawTx);
+      tried.current.add(e.withdrawTx);
+      setRecords((r) => ({ ...r, [e.withdrawTx]: { state: "recording" } }));
+      const r = await recordExit(view.vault, { withdrawTx: e.withdrawTx, saleTx: e.saleTx }, session, { prompt });
+      posting.current.delete(e.withdrawTx);
+      setRecords((rs) => ({ ...rs, [e.withdrawTx]: r }));
+      // Recorded, or refused in a way a retry cannot change: this browser forgets it.
+      if (exitRecordFinal(r)) removePendingExit(e.withdrawTx);
       if (r.state === "recorded") {
         const refresh = () => void qc.invalidateQueries({ queryKey: ["relay", "vaults", view.vault] });
         refresh();
@@ -95,13 +125,64 @@ export function OpenTradesCard({
     [view.vault, session, qc],
   );
 
+  // The owner's next unlocked visit: record every kept sale once, without asking the wallet.
+  const unlockedNow = owner && session.status === "unlocked";
+  useEffect(() => {
+    if (!unlockedNow || !canExit) return;
+    for (const e of kept) {
+      if (!e.saleTx || tried.current.has(e.withdrawTx)) continue;
+      setSeen((s) => (s[e.withdrawTx] ? s : { ...s, [e.withdrawTx]: e }));
+      void post({ withdrawTx: e.withdrawTx, saleTx: e.saleTx }, false);
+    }
+  }, [unlockedNow, canExit, kept, post]);
+
+  const onWithdrawn = useCallback(
+    (w: { withdrawTx: string; amount: bigint }) => {
+      setDone((d) => (d ? { ...d, withdrawTx: w.withdrawTx } : d));
+      const item = exitRef.current;
+      if (!item || !me) return;
+      savePendingExit({
+        vault: view.vault,
+        owner: me,
+        asset: item.asset,
+        symbol: item.symbol,
+        decimals: item.decimals,
+        amount: w.amount.toString(),
+        withdrawTx: w.withdrawTx,
+        saleTx: null,
+        copied: item.position !== null,
+        at: Date.now(),
+      });
+    },
+    [view.vault, me],
+  );
+
   const onSold = useCallback(
     (s: { withdrawTx: string; saleTx: string; received: bigint | null }) => {
-      sale.current = { withdrawTx: s.withdrawTx, saleTx: s.saleTx };
+      // Kept first, then posted: a reload from here on still records it on the next visit.
+      tried.current.add(s.withdrawTx);
+      setPendingExitSale(s.withdrawTx, s.saleTx);
       setDone((d) => (d ? { ...d, received: s.received, sold: true, saleTx: s.saleTx, withdrawTx: s.withdrawTx } : d));
-      void post(false);
+      void post({ withdrawTx: s.withdrawTx, saleTx: s.saleTx }, false);
     },
     [post],
+  );
+
+  const startExit = (item: OpenItem, from: PendingExit | null) => {
+    setExit(item);
+    setResume(from);
+    setOpened((n) => n + 1);
+    setDone({ symbol: item.symbol, copied: from ? from.copied : item.position !== null, fundSym, received: null, sold: false, saleTx: null, withdrawTx: from?.withdrawTx ?? "" });
+    setExitOpen(true);
+  };
+
+  const record = done?.withdrawTx ? (records[done.withdrawTx] ?? null) : null;
+  /** The exit this visit's banner or dialog speaks for: the lists below leave it out. */
+  const current = done?.withdrawTx ?? null;
+  const routeOf = (asset: string) => (view.state && view.state.policy.fundingAsset ? exitRoute(view.state.policy.venues, asset, view.state.policy.fundingAsset) : null);
+  const toSell = kept.filter((e) => !e.saleTx && routeOf(e.asset) !== null && !(exitOpen && e.withdrawTx === current));
+  const toRecord = [...kept.filter((e) => e.saleTx), ...Object.values(seen).filter((e) => !kept.some((k) => k.withdrawTx === e.withdrawTx))].filter(
+    (e) => e.withdrawTx !== current,
   );
 
   /** After the dialog: back to the button when it is still there, else to this section's heading. */
@@ -122,14 +203,7 @@ export function OpenTradesCard({
       <>
         <Button
           variant="outline"
-          onClick={() => {
-            setExit(item);
-            setOpened((n) => n + 1);
-            setRecord(null);
-            sale.current = null;
-            setDone({ symbol: item.symbol, copied: item.position !== null, fundSym, received: null, sold: false, saleTx: null, withdrawTx: "" });
-            setExitOpen(true);
-          }}
+          onClick={() => startExit(item, null)}
           disabled={!canExit}
           data-testid="exit-now"
           data-asset={item.symbol}
@@ -149,7 +223,34 @@ export function OpenTradesCard({
 
   return (
     <Section id="open-trades" title="Open trades" description={description} data-testid="open-trades">
-      {owner && done && !exitOpen && done.withdrawTx && <ExitBanner done={done} record={record} onDismiss={() => setDone(null)} onAgain={(p) => void post(p)} />}
+      {owner && done && !exitOpen && done.withdrawTx && (done.sold || routeOf(exit?.asset ?? "") === null) && (
+        <ExitBanner done={done} record={record} onDismiss={() => setDone(null)} onAgain={(p) => done.saleTx && void post({ withdrawTx: done.withdrawTx, saleTx: done.saleTx }, p)} />
+      )}
+      {canExit && toRecord.length > 0 && (
+        <PendingRecords
+          entries={toRecord}
+          records={records}
+          locked={session.status !== "unlocked"}
+          unlocking={session.status === "unlocking"}
+          onRecord={(e, prompt) => e.saleTx && void post({ withdrawTx: e.withdrawTx, saleTx: e.saleTx }, prompt)}
+          onUnlock={() => void session.start()}
+          onDismiss={(e) => setSeen((s) => {
+            const next = { ...s };
+            delete next[e.withdrawTx];
+            return next;
+          })}
+        />
+      )}
+      {canExit &&
+        toSell.map((e) => (
+          <SellLater
+            key={e.withdrawTx}
+            entry={e}
+            fundSym={fundSym}
+            onSell={() => startExit({ asset: e.asset, symbol: e.symbol, decimals: e.decimals, held: BigInt(e.amount), position: null }, e)}
+            onKeep={() => removePendingExit(e.withdrawTx)}
+          />
+        ))}
 
       {unlocked ? (
         <OwnerTrades view={view} session={session} exitButton={exitButton} />
@@ -161,10 +262,7 @@ export function OpenTradesCard({
       ) : (
         <p className="flex items-start gap-2 text-sm text-muted-foreground" data-testid="open-trades-private">
           <LockIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          <span>
-            {OWNER_ONLY_OPEN} Its balances above and its finished trades below are public. Copied swaps are on Stellar for anyone to read; Sigmax does not list the
-            open ones.
-          </span>
+          <span>{OWNER_ONLY_OPEN} Copied swaps are on Stellar for anyone to read on an explorer; Sigmax does not list the open ones.</span>
         </p>
       )}
 
@@ -181,10 +279,12 @@ export function OpenTradesCard({
             if (!o) setDone((d) => (d && d.withdrawTx ? d : null));
           }}
           onSold={onSold}
-          onWithdrawn={(withdrawTx) => setDone((d) => (d ? { ...d, withdrawTx } : d))}
+          onWithdrawn={onWithdrawn}
           record={record}
-          onRecordAgain={(p) => void post(p)}
+          onRecordAgain={(p) => done?.saleTx && void post({ withdrawTx: done.withdrawTx, saleTx: done.saleTx }, p)}
           finalFocus={finalFocus}
+          resume={resume ? { withdrawTx: resume.withdrawTx, amount: BigInt(resume.amount) } : undefined}
+          copied={resume ? resume.copied : undefined}
         />
       )}
     </Section>
@@ -287,11 +387,9 @@ function ExitBanner({ done, record, onDismiss, onAgain }: { done: ExitDone; reco
         : record?.state === "unsupported"
           ? "This relay does not record exits yet, so History lists it as withdrawn."
           : record?.state === "rejected"
-            ? done.copied
-              ? `Sigmax's relay did not record it as a sale (${record.message ?? "no reason given"}), so History lists it as withdrawn.`
-              : `It was not a copied trade, so History does not list it (Sigmax's relay: ${record.message ?? "no reason given"}).`
+            ? exitRefusalText(record, done.symbol, done.copied)
             : record?.state === "failed" || record?.state === "locked"
-              ? "It is not recorded in your History yet."
+              ? "It is not recorded in your History yet. This page tries again on your next visit."
               : "";
   return (
     <Alert variant="success" data-testid="exit-banner" data-record={record?.state ?? ""}>
@@ -312,7 +410,7 @@ function ExitBanner({ done, record, onDismiss, onAgain }: { done: ExitDone; reco
               Withdrawal <TxLink hash={done.withdrawTx} chars={4} />
             </>
           )}
-          {recordText && <span>{recordText}</span>}
+          {recordText && <span title={record?.message}>{recordText}</span>}
         </p>
         {(record?.state === "failed" || record?.state === "locked") && (
           <Button size="sm" variant="outline" onClick={() => onAgain(record.state === "locked")} data-testid="exit-banner-record">

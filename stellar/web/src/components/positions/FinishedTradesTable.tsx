@@ -8,6 +8,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { plural } from "@/lib/format";
 import {
   assetSymbol,
+  endedByFollowersLine,
   entriesLabel,
   finishedHeading,
   fundingSymbol,
@@ -16,6 +17,7 @@ import {
   isWalletExit,
   POSITIONS_LIMIT,
   signalName,
+  splitFinished,
   tradeSpan,
   type AnyPosition,
   type LeaderPosition,
@@ -30,7 +32,10 @@ import { NoFinishedTrades } from "./PositionStates";
 export type FinishedPerspective = "leader" | "vault";
 
 export interface FinishedTradesTableProps {
-  /** Closed positions as the relay serves them (`?state=closed`), newest closed first. Open ones are ignored. */
+  /**
+   * Closed positions as the relay serves them (`?state=closed`): a vault's newest closed first; a
+   * leader's signal-ended first, then followers-ended, each newest closed first. Open ones are ignored.
+   */
   positions: readonly AnyPosition[];
   perspective: FinishedPerspective;
   /**
@@ -68,6 +73,11 @@ export interface FinishedTradesTableProps {
  * profile's and the vault page's main column on a desktop), a stacked list below. Presentational:
  * the caller fetches, and handles loading, errors and indexing (`PositionsBoundary`).
  *
+ * Leader perspective (round 4, decision 5): only trades a close signal ended are the leader's
+ * finished trades (`splitFinished`); those that ended only because every follower exited on their
+ * own are left out of the list and its count, and named in one collapsed line under it
+ * (`[data-testid="ended-by-followers"]`), never with a result for the leader.
+ *
  * Root: `section[data-testid]` (default "finished-trades"); rows `[data-testid="finished-row"]`
  * (table) and `[data-testid="finished-item"]` (list), each with `data-result` on the result.
  */
@@ -86,7 +96,9 @@ export function FinishedTradesTable({
   "data-testid": testId = "finished-trades",
 }: FinishedTradesTableProps) {
   const [expanded, setExpanded] = useState(false);
-  const rows = positions.filter((p) => p.state === "closed");
+  const split = perspective === "leader" ? splitFinished(positions.filter((p): p is LeaderPosition => !isVaultPosition(p))) : null;
+  const rows: AnyPosition[] = split ? split.bySignal : positions.filter((p) => p.state === "closed");
+  const byFollowers = split?.byFollowers ?? [];
   const count = rows.length;
   const H = `h${headingLevel}` as const;
   const headingText = heading === undefined ? finishedHeading(count, limit) : heading;
@@ -119,7 +131,10 @@ export function FinishedTradesTable({
       )}
 
       {count === 0 ? (
-        (empty ?? <NoFinishedTrades compact />)
+        <>
+          {empty ?? <NoFinishedTrades compact />}
+          {byFollowers.length > 0 && <EndedByFollowers positions={byFollowers} renderSignal={renderSignal} />}
+        </>
       ) : (
         <>
           <div className="hidden overflow-hidden rounded-xl border bg-card @2xl:block">
@@ -229,9 +244,46 @@ export function FinishedTradesTable({
               )}
             </Button>
           )}
+          {byFollowers.length > 0 && <EndedByFollowers positions={byFollowers} renderSignal={renderSignal} />}
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * The leader's trades that ended only because every follower exited on their own: one collapsed
+ * line, opened on demand, never counted as the leader's finished trades and shown without a result.
+ */
+function EndedByFollowers({ positions, renderSignal }: { positions: LeaderPosition[]; renderSignal?: (seq: number) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-2" data-testid="ended-by-followers" data-count={positions.length}>
+      <CollapsibleTrigger
+        render={<Button variant="ghost" size="sm" className="-ml-2.5 self-start text-sm font-normal text-muted-foreground" data-testid="ended-by-followers-toggle" />}
+      >
+        {endedByFollowersLine(positions.length)}
+        <ChevronDownIcon data-icon="inline-end" aria-hidden="true" className={cn("transition-transform", open && "rotate-180")} />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <p className="mb-2 max-w-[65ch] text-xs text-muted-foreground">
+          Every follower in these trades left on their own before a close signal sold it, so they have no result for this leader and are not counted.
+        </p>
+        <ul className="flex flex-col gap-2 text-sm">
+          {positions.map((p) => (
+            <li key={p.id} className="flex flex-col gap-1 rounded-lg border bg-card px-4 py-3" data-testid="ended-by-followers-item" data-asset={assetSymbol(p)}>
+              <span className="font-medium">
+                {assetSymbol(p)} <span className="font-normal text-muted-foreground">· {entriesLabel(p.entries.length)} · {plural(p.vaults, "vault")}</span>
+              </span>
+              <span className="text-muted-foreground">
+                <Dates position={p} inline />
+              </span>
+              <SignalsLine position={p} renderSignal={renderSignal} />
+            </li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

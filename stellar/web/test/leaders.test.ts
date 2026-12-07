@@ -9,6 +9,8 @@ import {
   isIndexing,
   notCopied,
   reasonsLine,
+  heldNoneOf,
+  rowScale,
   signalOutcome,
   signalReasons,
   signalScale,
@@ -85,9 +87,9 @@ describe("signals", () => {
       ["price_band", 1],
       ["other", 1],
     ]);
-    expect(reasonsLine(s)).toBe(
-      "Why vaults did not copy it: the vault held none of the asset to sell (2 vaults); the pool price was too far from the oracle price (1 vault); the copy did not go through (1 vault).",
-    );
+    // "Held none to sell" is not a miss (round 4): the headline says it, the reasons line leaves it out.
+    expect(reasonsLine(s)).toBe("Why vaults did not copy it: the pool price was too far from the oracle price (1 vault); the copy did not go through (1 vault).");
+    expect(reasonsLine(signal({ submitted: 1, skipped: 1, failed: 0, source: "relay" }, { reasons: { no_balance: 1 } }))).toBeNull();
     // Misses counted but no reason kept: "not recorded". Chain-only, `{}` (every vault copied) or zero counts: no line at all.
     expect(reasonsLine(signal({ submitted: 0, skipped: 2, failed: 0, source: "relay" }))).toBe("Reason not recorded: Sigmax kept no outcome for this older signal.");
     expect(reasonsLine(signal({ submitted: 0, skipped: null, failed: null, source: "chain" }))).toBeNull();
@@ -96,6 +98,35 @@ describe("signals", () => {
     // A code this app does not know yet counts as "another reason", never as free text.
     const unknown = signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { reasons: { brand_new: 1 } as never });
     expect(reasonsLine(unknown)).toBe("Why vaults did not copy it: the copy did not go through (1 vault).");
+  });
+
+  it("draws a close's 'held none to sell' as neutral, not as a skip (round 4)", () => {
+    const close = signal({ submitted: 1, skipped: 1, failed: 0, source: "relay" }, { reasons: { no_balance: 1 } });
+    expect(heldNoneOf(close)).toBe(1);
+    const o = signalOutcome(close);
+    expect(o.headline).toBe("Sold in 1 vault; 1 held none");
+    expect(o.parts).toEqual([
+      { label: "sold", count: 1, tone: "success" },
+      { label: "held none", count: 1, tone: "neutral" },
+    ]);
+    // A real skip beside it stays amber; held-none never exceeds the skips counted.
+    const mixed = signalOutcome(signal({ submitted: 0, skipped: 2, failed: 0, source: "relay" }, { reasons: { no_balance: 5, price_band: 1 } }));
+    expect(mixed.parts.map((p) => [p.label, p.count, p.tone])).toEqual([
+      ["held none", 2, "neutral"],
+    ]);
+    expect(signalOutcome(signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { reasons: { no_balance: 1 } })).headline).toBe("The vault held none to sell");
+    // Not a copy that was not made.
+    expect(notCopied([close])).toBeNull();
+  });
+
+  it("fills a relay-run row's bar against its own vaults, a chain-only row against the list (round 4)", () => {
+    const list = [signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" }), signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }), signal({ submitted: 5, skipped: null, failed: null, source: "chain" })];
+    const scale = signalScale(list);
+    expect(scale).toBe(5);
+    // "1 of 1 vault copied" is a full bar.
+    expect(rowScale(list[1]!, scale)).toBe(1);
+    expect(rowScale(list[0]!, scale)).toBe(2);
+    expect(rowScale(list[2]!, scale)).toBe(5);
   });
 
   it("counts copies not made over relay-run signals, newest first", () => {

@@ -7,13 +7,14 @@
 import { swapArgs, type AssetConfig, type TradeMark, type VaultCheck } from "@sigmax/stellar-client";
 import { Address, nativeToScVal, type xdr } from "@stellar/stellar-sdk";
 import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import type { Tone } from "@/components/sigmax/StatusBadge";
 
 import { isAccountAddress } from "./address";
 import { COPY_TERMS, reasonText } from "./copy";
 import { chain, deployment, deploymentAssets, RELAY_URL, symbolFor } from "./deployment";
+import { formatToken } from "./format";
 import { DAY_SECS, delegationState, nowSecs } from "./policy";
 import { qk, useOwnedVaults } from "./queries";
 import { RelayError, relay, type OutcomeReason, type OwnedVault } from "./relay";
@@ -413,10 +414,17 @@ export const useVaultSummaries = (vaults: string[]) =>
  * Net deposited, as every page shows it: the token amounts first (funding asset first), and the USD
  * figure only when it adds something, that is when the net is in more than one asset or in another
  * asset than the funding one. A USDC-only net is said once, in USDC.
+ *
+ * Never a negative amount of a traded asset (round 4): after an Exit now the owner has withdrawn
+ * XLM that copied trades bought, not XLM they deposited, so "-4.97 XLM deposited" would be false.
+ * Such an asset leaves `lines` for `fromTrades` ("plus trades"), and the USD figure, which the relay
+ * computes over every asset, is then left out.
  */
 export interface NetDeposited {
   lines: { token: string; symbol: string; amount: bigint }[];
-  /** At today's Reflector prices, 7-decimal; null when some asset is unpriced. */
+  /** Traded assets withdrawn beyond what was deposited of them (positive amounts): they came from trades. */
+  fromTrades: { token: string; symbol: string; amount: bigint }[];
+  /** At today's Reflector prices, 7-decimal; null when some asset is unpriced or `fromTrades` is not empty. */
   usd: bigint | null;
   /** Show `usd` beside the amounts. */
   showUsd: boolean;
@@ -426,9 +434,23 @@ export interface NetDeposited {
   fundingSymbol: string;
 }
 
-function netShape(lines: NetDeposited["lines"], usd: bigint | null, funding: string | undefined, complete: boolean, fundingSymbol: string): NetDeposited {
-  const showUsd = usd !== null && (lines.length > 1 || (lines.length === 1 && lines[0]!.token !== funding));
-  return { lines, usd, showUsd, complete, fundingSymbol };
+type NetLine = NetDeposited["lines"][number];
+
+/** Split a vault's net lines: a traded asset (not `funding`) below zero came from trades. */
+function splitFromTrades(lines: NetLine[], funding: string | undefined): { kept: NetLine[]; fromTrades: NetLine[] } {
+  const kept: NetLine[] = [];
+  const fromTrades: NetLine[] = [];
+  for (const l of lines) {
+    if (l.amount < 0n && funding !== undefined && l.token !== funding) fromTrades.push({ ...l, amount: -l.amount });
+    else kept.push(l);
+  }
+  return { kept, fromTrades };
+}
+
+function netShape(lines: NetLine[], fromTrades: NetLine[], usd: bigint | null, funding: string | undefined, complete: boolean, fundingSymbol: string): NetDeposited {
+  const u = fromTrades.length ? null : usd;
+  const showUsd = u !== null && (lines.length > 1 || (lines.length === 1 && lines[0]!.token !== funding));
+  return { lines, fromTrades, usd: u, showUsd, complete, fundingSymbol };
 }
 
 const symbolIn = (assets: AssetConfig[], token: string | undefined): string | undefined => assets.find((a) => a.token === token)?.symbol;
@@ -436,32 +458,50 @@ const symbolIn = (assets: AssetConfig[], token: string | undefined): string | un
 /** One vault's net deposited, for display. */
 export function netDeposited(summary: VaultSummary, assets: AssetConfig[], funding?: string): NetDeposited {
   const fundingSymbol = symbolIn(assets, funding) ?? (funding ? symbolFor(funding) : (assets[0]?.symbol ?? ""));
-  return netShape(netDepositedLines(summary, assets, funding), summary.netDepositedUsd === null ? null : BigInt(summary.netDepositedUsd), funding, summary.historyComplete, fundingSymbol);
+  const { kept, fromTrades } = splitFromTrades(netDepositedLines(summary, assets, funding), funding);
+  return netShape(kept, fromTrades, summary.netDepositedUsd === null ? null : BigInt(summary.netDepositedUsd), funding, summary.historyComplete, fundingSymbol);
 }
 
 /**
  * Every vault's net deposited added up, per asset, or null until every vault's summary is known (a
  * vault whose relay serves no summary leaves the total out). The funding asset is the one all the
- * vaults share; vaults funded in different assets always show the USD figure.
+ * vaults share; vaults funded in different assets always show the USD figure. Each vault's traded
+ * assets below zero go to `fromTrades` before the sum, so one vault's exit never cancels another's deposit.
  */
 export function combinedNetDeposited(items: { summary: VaultSummary | null | undefined; assets: AssetConfig[]; funding?: string }[]): NetDeposited | null {
   if (items.length === 0 || items.some((i) => !i.summary)) return null;
   const fundings = new Set(items.map((i) => i.funding));
   const funding = fundings.size === 1 ? items[0]!.funding : undefined;
-  const byToken = new Map<string, { token: string; symbol: string; amount: bigint }>();
+  const byToken = new Map<string, NetLine>();
+  const tradedByToken = new Map<string, NetLine>();
+  const add = (m: Map<string, NetLine>, l: NetLine) => {
+    const cur = m.get(l.token);
+    m.set(l.token, { ...l, amount: (cur?.amount ?? 0n) + l.amount });
+  };
   let usd: bigint | null = 0n;
-  for (const { summary, assets } of items) {
-    for (const l of netDepositedLines(summary!, assets)) {
-      const cur = byToken.get(l.token);
-      byToken.set(l.token, { ...l, amount: (cur?.amount ?? 0n) + l.amount });
-    }
+  for (const { summary, assets, funding: own } of items) {
+    const { kept, fromTrades } = splitFromTrades(netDepositedLines(summary!, assets), own);
+    for (const l of kept) add(byToken, l);
+    for (const l of fromTrades) add(tradedByToken, l);
     usd = usd === null || summary!.netDepositedUsd === null ? null : usd + BigInt(summary!.netDepositedUsd);
   }
-  const lines = [...byToken.values()]
-    .filter((l) => l.amount !== 0n)
-    .sort((a, b) => (a.token === funding ? -1 : b.token === funding ? 1 : a.symbol.localeCompare(b.symbol)));
+  const order = (a: NetLine, b: NetLine) => (a.token === funding ? -1 : b.token === funding ? 1 : a.symbol.localeCompare(b.symbol));
+  const lines = [...byToken.values()].filter((l) => l.amount !== 0n).sort(order);
+  const fromTrades = [...tradedByToken.values()].sort(order);
   const fundingSymbol = symbolIn(items[0]!.assets, funding) ?? (funding ? symbolFor(funding) : (items[0]!.assets[0]?.symbol ?? ""));
-  return netShape(lines, usd, funding, items.every((i) => i.summary!.historyComplete), fundingSymbol);
+  return netShape(lines, fromTrades, usd, funding, items.every((i) => i.summary!.historyComplete), fundingSymbol);
+}
+
+/** The traded assets of `fromTrades` in a list: "4.97 XLM" or "4.97 XLM and 0.01 BTC"; null when there is none. */
+export function plusTradesList(net: Pick<NetDeposited, "fromTrades">): string | null {
+  if (!net.fromTrades.length) return null;
+  return net.fromTrades.map((l) => `${formatToken(l.amount)} ${l.symbol}`).join(" and ");
+}
+
+/** The sentence under a net that left traded assets out: what the owner withdrew from trades. */
+export function plusTradesSentence(net: Pick<NetDeposited, "fromTrades">): string | null {
+  const list = plusTradesList(net);
+  return list ? `Plus trades: you also withdrew ${list} that copied trades bought, which is not a deposit, so it is not counted here.` : null;
 }
 
 /** The one sentence that invites the comparison, said the same way on the portfolio and the vault page. */
@@ -578,8 +618,10 @@ export type ExitRecordState = "idle" | "recording" | "recorded" | "unsupported" 
 
 export interface ExitRecord {
   state: ExitRecordState;
-  /** The relay's own words for `rejected` and `failed`. */
+  /** The relay's own words for `rejected` and `failed`: for a `title` or the console, never the page text. */
   message?: string;
+  /** The relay's refusal code (`agent/src/exits.ts` `ExitCode`), when it sent one. */
+  code?: string;
   /** `recorded`, but History shows it only once the relay's index has read the withdrawal (a minute or so). */
   pending?: boolean;
 }
@@ -591,12 +633,38 @@ export function exitRecordFailure(e: unknown): ExitRecord {
     if (e.status === 404) return { state: "unsupported" };
     if (e.status === 401) return { state: "locked", message: "Your private session ended." };
     // The relay's RPC can be a ledger behind the wallet: "not found yet" is worth asking again.
-    const code = (e.body as { code?: unknown } | undefined)?.code;
-    if (code === "withdraw_not_found" || code === "sale_not_found") return { state: "failed", message: e.message };
-    if (e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) return { state: "rejected", message: e.message };
-    return { state: "failed", message: e.message };
+    const raw = (e.body as { code?: unknown } | undefined)?.code;
+    const code = typeof raw === "string" ? raw : undefined;
+    if (code === "withdraw_not_found" || code === "sale_not_found") return { state: "failed", message: e.message, code };
+    if (e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) return code ? { state: "rejected", message: e.message, code } : { state: "rejected", message: e.message };
+    return code ? { state: "failed", message: e.message, code } : { state: "failed", message: e.message };
   }
   return { state: "failed", message: e instanceof Error ? e.message : String(e) };
+}
+
+/**
+ * Why the relay did not record a sale, in words (never its raw text, which stays in `message`). The
+ * sale itself is done either way; this says how History lists the trade.
+ */
+export function exitRefusalText(record: Pick<ExitRecord, "code">, symbol: string, copied: boolean): string {
+  switch (record.code) {
+    case "no_open_position":
+      return copied
+        ? `Sigmax found no open copied trade in ${symbol} for this vault to link the sale to, so History lists it as withdrawn.`
+        : `This ${symbol} was not bought by a copied trade, so History does not list the sale.`;
+    case "sale_too_late":
+      return `The sale came more than an hour after the withdrawal, so it can't be linked to the trade. History lists the ${symbol} as withdrawn.`;
+    case "already_recorded":
+      return "These transactions are already recorded with another exit.";
+    case "not_owner":
+      return "Only the vault's owner can record its exits, and this wallet no longer owns it.";
+    case "sold_more_than_withdrawn":
+      return `The sale sold more ${symbol} than the withdrawal took out, so it can't be linked to the trade. History lists it as withdrawn.`;
+    default:
+      return copied
+        ? `Sigmax could not link the sale to the trade, so History lists the ${symbol} as withdrawn.`
+        : `This ${symbol} was not bought by a copied trade, so History does not list the sale.`;
+  }
 }
 
 /** Post the exit with the owner's session; never throws. */
@@ -644,10 +712,103 @@ export const managesVault = (v: Viewer): boolean => v === "owner" || v === "owne
 // the vault trades on, with a minimum output from the Reflector price less a slippage the owner
 // sees. A spot swap between two whitelisted tokens, nothing else (hard rule 1).
 
-/** Slippage choices the owner picks from (basis points, on top of the pool's fee). */
-export const EXIT_SLIPPAGE_BPS = [50, 100, 200, 300] as const;
-/** The default: 1% on top of the pool's fee. */
+/** Slippage choices the owner picks from (basis points, on top of the pool's fee), up to 5%. */
+export const EXIT_SLIPPAGE_BPS = [50, 100, 200, 300, 500] as const;
+/** The choice shown before the pool's quote is known: 1% on top of the pool's fee. */
 export const DEFAULT_EXIT_SLIPPAGE_BPS = 100;
+
+// -- pool quotes (stable API: the studio imports these for "If closed now") -----------------------
+
+/**
+ * POOL QUOTE HELPER. Keep these signatures stable: `routes/studio.tsx` / `components/studio/**`
+ * import them.
+ *
+ * - `sellRoute(asset, funding, venues?)`: the first allowlisted pool that holds both tokens, with
+ *   their indices (`ExitRoute`). `venues` defaults to the deployment's (`deployment.venues`), so a
+ *   caller without a vault policy (the studio) can use it. Null when no pool holds both.
+ * - `fetchSaleQuote(route, asset, funding, amountIn)`: the pool's own `estimate_swap` for selling
+ *   `amountIn` base units of `asset`: base units of `funding` it would pay out, NET of the pool's
+ *   fee (what a sale of that size receives right now, before price moves). The pool's live token
+ *   order is checked first; resolves null when it does not match `route` (never quote a wrong
+ *   pair) or `amountIn` is not positive. Throws when the chain cannot be read.
+ * - `usePoolSaleQuote({ asset, funding, amount, route?, enabled?, refetchMs? })`: the same as a
+ *   TanStack query under `["chain", "pool", ...]` (a `chain` prefix invalidation reaches it).
+ *   `data`: bigint, or null (no pool, token order mismatch, nothing to sell). `route` defaults to
+ *   `sellRoute(asset, funding)`; pass a vault's own `exitRoute(...)` to quote its policy's pool.
+ * - `quoteGapBps(quote, fair)`: how far `quote` is under `fair` (for example the Reflector value
+ *   from `fairValue`), in basis points, rounded up; negative when the pool pays more. Null when
+ *   `fair` is not positive.
+ * - `fairValue(...)`: `amountIn` at the Reflector prices, in base units of the funding asset
+ *   (`exitMinOut` with no cuts).
+ */
+export function sellRoute(asset: string, funding: string, venues: readonly { pool: string; tokens: readonly string[] }[] = deployment.venues): ExitRoute | null {
+  return exitRoute(venues, asset, funding);
+}
+
+/** See "POOL QUOTE HELPER" above. */
+export async function fetchSaleQuote(route: ExitRoute, asset: string, funding: string, amountIn: bigint): Promise<bigint | null> {
+  if (amountIn <= 0n) return null;
+  const state = await chain.poolState(route.pool);
+  if (state.tokens[route.inIdx] !== asset || state.tokens[route.outIdx] !== funding) return null;
+  return chain.estimateSwap(route.pool, route.inIdx, route.outIdx, amountIn);
+}
+
+/** Query key of a sale quote (under the pool's chain key). */
+export const saleQuoteKey = (route: ExitRoute | null, amountIn: bigint) =>
+  ["chain", "pool", route?.pool ?? "", "quote", route?.inIdx ?? -1, route?.outIdx ?? -1, amountIn.toString()] as const;
+
+/** See "POOL QUOTE HELPER" above. */
+export function usePoolSaleQuote(o: { asset: string; funding: string; amount: bigint | null | undefined; route?: ExitRoute | null; enabled?: boolean; refetchMs?: number | false }) {
+  const route = o.route === undefined ? sellRoute(o.asset, o.funding) : o.route;
+  const amount = o.amount ?? 0n;
+  return useQuery({
+    queryKey: saleQuoteKey(route, amount),
+    queryFn: () => (route ? fetchSaleQuote(route, o.asset, o.funding, amount) : Promise.resolve(null)),
+    enabled: (o.enabled ?? true) && !!route && amount > 0n,
+    staleTime: 15 * SECOND,
+    refetchInterval: o.refetchMs ?? false,
+  });
+}
+
+/** See "POOL QUOTE HELPER" above. */
+export function fairValue(o: { amountIn: bigint; priceIn: bigint; priceOut: bigint; decimalsIn: number; decimalsOut: number }): bigint {
+  return exitMinOut({ ...o, slippageBps: 0, feeBps: 0 });
+}
+
+/** See "POOL QUOTE HELPER" above. */
+export function quoteGapBps(quote: bigint, fair: bigint): number | null {
+  if (fair <= 0n) return null;
+  const diff = (fair - quote) * 10_000n;
+  // Round away from zero toward "worse": a gap of 2.01% reads as 2.01%, never 2.00%.
+  const bps = diff >= 0n ? (diff + fair - 1n) / fair : diff / fair;
+  return Number(bps);
+}
+
+/**
+ * The exit dialog's slippage choice from the pool's live quote (round 4, decision 1): the smallest
+ * option whose minimum (`exitMinOut` at that option) the quote meets, so the sale the owner signs
+ * is one the pool pays right now. `bps` null: no option up to the largest clears (the pool pays
+ * too far under the Reflector price), so selling now would fail. `gapBps`: how far the quote is
+ * under the Reflector value, fee included (what the dialog explains).
+ */
+export function pickExitSlippage(o: {
+  quote: bigint;
+  amountIn: bigint;
+  priceIn: bigint;
+  priceOut: bigint;
+  decimalsIn: number;
+  decimalsOut: number;
+  feeBps: number;
+  options?: readonly number[];
+}): { bps: number | null; gapBps: number | null } {
+  const options = [...(o.options ?? EXIT_SLIPPAGE_BPS)].sort((a, b) => a - b);
+  const gapBps = quoteGapBps(o.quote, fairValue(o));
+  for (const bps of options) {
+    const min = exitMinOut({ ...o, slippageBps: bps });
+    if (min > 0n && o.quote >= min) return { bps, gapBps };
+  }
+  return { bps: null, gapBps };
+}
 
 /** Where the sell goes: an allowlisted pool holding both tokens, and their indices in it. */
 export interface ExitRoute {
@@ -712,3 +873,150 @@ export function sellCall(account: string, route: ExitRoute, tokenIn: string, tok
 
 /** Step 3 (optional): `vault.pause()`. */
 export const pauseCall = (vault: string): ExitCall => ({ contract: vault, method: "pause", args: [] });
+
+// -- exits kept in this browser (round 4, decision 2) ---------------------------------------------
+//
+// An Exit now is two transactions, and its record at the relay is a third request. Each step that
+// lands is written to localStorage at once, so a reload, a closed tab or a relay that is down
+// loses nothing:
+// - the withdrawal confirmed, no sale yet: the vault page offers "Sell XLM from your wallet";
+// - the sale confirmed: the pair is posted to the relay, and posted again on the owner's next
+//   unlocked visit, until the relay records it (201/200) or refuses it for good (422/409/403/404).
+
+/** One Exit now this browser has not finished telling the relay about, or whose sale did not happen yet. */
+export interface PendingExit {
+  vault: string;
+  /** The vault's owner when the exit ran: only that wallet is offered the entry. */
+  owner: string;
+  /** Token contract of the asset withdrawn. */
+  asset: string;
+  symbol: string;
+  decimals: number;
+  /** Base units the withdrawal took out (the most a later sale may sell). */
+  amount: string;
+  withdrawTx: string;
+  /** Null until the sale from the wallet is confirmed. */
+  saleTx: string | null;
+  /** The asset was a copied trade's (the relay can record its sale). */
+  copied: boolean;
+  /** When the withdrawal confirmed, ms since the epoch. */
+  at: number;
+}
+
+/** The storage this store reads (localStorage in the app; a stub in tests). */
+export type KeyValueStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+const PENDING_EXITS_KEY = "sigmax.exits.pending";
+/** How long an entry is kept: past this, a sale is no longer linked and the RPC forgets old transactions. */
+export const PENDING_EXIT_TTL_MS = 7 * DAY_SECS * SECOND;
+/** The relay links a sale to its withdrawal only within this time (`agent/src/exits.ts`, `sale_too_late`). */
+export const SALE_LINK_WINDOW_MS = 3_600 * SECOND;
+
+const HASH = /^[0-9a-f]{64}$/;
+
+function isPendingExit(v: unknown): v is PendingExit {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.vault === "string" &&
+    typeof o.owner === "string" &&
+    typeof o.asset === "string" &&
+    typeof o.symbol === "string" &&
+    typeof o.decimals === "number" &&
+    typeof o.amount === "string" &&
+    /^\d+$/.test(o.amount) &&
+    typeof o.withdrawTx === "string" &&
+    HASH.test(o.withdrawTx) &&
+    (o.saleTx === null || (typeof o.saleTx === "string" && HASH.test(o.saleTx))) &&
+    typeof o.copied === "boolean" &&
+    typeof o.at === "number"
+  );
+}
+
+const browserStore = (): KeyValueStore | null => {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+};
+
+/** Every kept exit that is readable and younger than the TTL; anything else is dropped on read. */
+export function readPendingExits(store: KeyValueStore | null = browserStore(), now = Date.now()): PendingExit[] {
+  if (!store) return [];
+  try {
+    const v = JSON.parse(store.getItem(PENDING_EXITS_KEY) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter(isPendingExit).filter((e) => now - e.at < PENDING_EXIT_TTL_MS) : [];
+  } catch {
+    return [];
+  }
+}
+
+const exitListeners = new Set<() => void>();
+const notifyExits = () => {
+  for (const l of exitListeners) l();
+};
+
+function writePendingExits(list: PendingExit[], store: KeyValueStore | null) {
+  if (!store) return;
+  try {
+    if (list.length) store.setItem(PENDING_EXITS_KEY, JSON.stringify(list));
+    else store.removeItem(PENDING_EXITS_KEY);
+  } catch {
+    // Storage full or blocked: the exit itself is done; only the reminder is lost.
+  }
+  notifyExits();
+}
+
+/** Keep (or update, by withdrawal) an exit. A known sale is never forgotten by a later write without one. */
+export function savePendingExit(e: PendingExit, store: KeyValueStore | null = browserStore(), now = Date.now()): void {
+  const list = readPendingExits(store, now);
+  const i = list.findIndex((x) => x.withdrawTx === e.withdrawTx);
+  if (i >= 0) list[i] = { ...list[i]!, ...e, saleTx: e.saleTx ?? list[i]!.saleTx };
+  else list.push(e);
+  writePendingExits(list, store);
+}
+
+/** Set the sale of a kept exit (no-op when the withdrawal is not kept). */
+export function setPendingExitSale(withdrawTx: string, saleTx: string, store: KeyValueStore | null = browserStore(), now = Date.now()): void {
+  const list = readPendingExits(store, now);
+  const i = list.findIndex((x) => x.withdrawTx === withdrawTx);
+  if (i < 0) return;
+  list[i] = { ...list[i]!, saleTx };
+  writePendingExits(list, store);
+}
+
+/** Forget an exit (recorded, refused for good, or the owner keeps the asset). */
+export function removePendingExit(withdrawTx: string, store: KeyValueStore | null = browserStore(), now = Date.now()): void {
+  const list = readPendingExits(store, now);
+  const next = list.filter((x) => x.withdrawTx !== withdrawTx);
+  if (next.length !== list.length) writePendingExits(next, store);
+}
+
+/** A kept exit's next step, for the vault page: sell the withdrawn asset, or record the sale. */
+export const pendingExitStage = (e: PendingExit): "sell" | "record" => (e.saleTx ? "record" : "sell");
+
+/** True when the relay's answer settles the record for good: recorded, or refused in a way a retry cannot change. */
+export const exitRecordFinal = (r: ExitRecord): boolean => r.state === "recorded" || r.state === "rejected" || r.state === "unsupported";
+
+/** The kept exits of `vault` for `owner` (none for anyone else), oldest first; re-renders on every change in this tab or another. */
+export function usePendingExits(vault: string, owner: string | null): PendingExit[] {
+  const raw = useSyncExternalStore(subscribePendingExits, pendingExitsSnapshot, () => "[]");
+  return useMemo(() => {
+    if (!owner) return [];
+    return (JSON.parse(raw) as PendingExit[]).filter((e) => e.vault === vault && e.owner === owner).sort((a, b) => a.at - b.at);
+  }, [raw, vault, owner]);
+}
+
+function subscribePendingExits(cb: () => void) {
+  exitListeners.add(cb);
+  const onStorage = (e: StorageEvent) => e.key === PENDING_EXITS_KEY && cb();
+  window.addEventListener("storage", onStorage);
+  return () => {
+    exitListeners.delete(cb);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/** A string snapshot, so React compares by value. */
+const pendingExitsSnapshot = () => JSON.stringify(readPendingExits());

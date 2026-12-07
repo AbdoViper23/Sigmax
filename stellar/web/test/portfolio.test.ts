@@ -28,7 +28,21 @@ import {
   vaultStatus,
   vaultViewer,
   DEFAULT_EXIT_SLIPPAGE_BPS,
+  EXIT_SLIPPAGE_BPS,
   exitMinOut,
+  exitRecordFinal,
+  exitRefusalText,
+  fairValue,
+  pickExitSlippage,
+  PENDING_EXIT_TTL_MS,
+  quoteGapBps,
+  readPendingExits,
+  removePendingExit,
+  savePendingExit,
+  sellRoute,
+  setPendingExitSale,
+  type KeyValueStore,
+  type PendingExit,
   exitRecordFailure,
   exitRoute,
   recordExit,
@@ -412,5 +426,151 @@ describe("exit now: transaction builders", () => {
     expect(describeTxError(new Error("HostError: Error(Contract, #2006)"), "sell").message).toMatch(/pay less than your minimum/);
     expect(describeTxError(new Error("HostError: Error(Contract, #13)"), "sell").message).toMatch(/no trustline/);
     expect(describeTxError(new Error("HostError: Error(Contract, #10)"), "sell").message).toMatch(/holds less of this asset/);
+  });
+});
+
+describe("exit slippage from the pool's quote (round 4, decision 1)", () => {
+  // 5 XLM at 0.12 USD, USDC at 1.0 USD: fair 0.6 USDC. Pool fee 1%.
+  const base = { amountIn: 50_000_000n, priceIn: 12_000_000_000_000n, priceOut: 100_000_000_000_000n, decimalsIn: 7, decimalsOut: 7, feeBps: 100 };
+  const minAt = (bps: number) => exitMinOut({ ...base, slippageBps: bps });
+
+  it("offers up to 5%", () => {
+    expect([...EXIT_SLIPPAGE_BPS]).toEqual([50, 100, 200, 300, 500]);
+    expect(fairValue(base)).toBe(6_000_000n);
+  });
+
+  it("preselects the smallest option whose minimum the live quote meets", () => {
+    // The demo pool's case: about 2.47% under the oracle. 1% slippage (2% with the fee) fails, 2% clears.
+    const quote = 5_851_788n;
+    const p = pickExitSlippage({ ...base, quote });
+    expect(p.bps).toBe(200);
+    expect(quote >= minAt(200)).toBe(true);
+    expect(quote < minAt(100)).toBe(true);
+    expect(p.gapBps).toBe(248); // 2.47% rounded toward worse
+    // A quote at exactly the minimum clears; one unit under does not.
+    expect(pickExitSlippage({ ...base, quote: minAt(50) }).bps).toBe(50);
+    expect(pickExitSlippage({ ...base, quote: minAt(50) - 1n }).bps).toBe(100);
+    // A pool paying more than the oracle: the smallest option, a negative gap.
+    expect(pickExitSlippage({ ...base, quote: 6_100_000n })).toEqual({ bps: 50, gapBps: -166 });
+  });
+
+  it("says when no option clears, so the dialog offers Withdraw only", () => {
+    const p = pickExitSlippage({ ...base, quote: minAt(500) - 1n });
+    expect(p.bps).toBeNull();
+    expect(p.gapBps).toBeGreaterThan(600);
+    expect(pickExitSlippage({ ...base, quote: 0n }).bps).toBeNull();
+  });
+
+  it("measures the gap rounded toward worse, and finds the deployment's pool for the studio", () => {
+    expect(quoteGapBps(5_879_999n, 6_000_000n)).toBe(201);
+    expect(quoteGapBps(5_880_000n, 6_000_000n)).toBe(200);
+    expect(quoteGapBps(1n, 0n)).toBeNull();
+    const venue = deployment.venues[0]!;
+    expect(sellRoute(XLM, USDC)).toMatchObject({ pool: venue.pool, inIdx: venue.tokens.indexOf(XLM), outIdx: venue.tokens.indexOf(USDC) });
+    expect(sellRoute(XLM, XLM)).toBeNull();
+  });
+});
+
+describe("exits kept in this browser (round 4, decision 2)", () => {
+  const memory = (): KeyValueStore & { data: Map<string, string> } => {
+    const data = new Map<string, string>();
+    return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) };
+  };
+  const T0 = 1_800_000_000_000;
+  const entry = (over: Partial<PendingExit> = {}): PendingExit => ({
+    vault: VAULT,
+    owner: OWNER,
+    asset: XLM,
+    symbol: "XLM",
+    decimals: 7,
+    amount: String(5n * U),
+    withdrawTx: "a".repeat(64),
+    saleTx: null,
+    copied: true,
+    at: T0,
+    ...over,
+  });
+
+  it("keeps the withdrawal, then its sale, until it is settled", () => {
+    const store = memory();
+    savePendingExit(entry(), store, T0);
+    expect(readPendingExits(store, T0)).toEqual([entry()]);
+    setPendingExitSale("a".repeat(64), "b".repeat(64), store, T0);
+    expect(readPendingExits(store, T0)[0]!.saleTx).toBe("b".repeat(64));
+    // A later write without the sale never forgets it.
+    savePendingExit(entry(), store, T0);
+    expect(readPendingExits(store, T0)[0]!.saleTx).toBe("b".repeat(64));
+    savePendingExit(entry({ withdrawTx: "c".repeat(64) }), store, T0);
+    expect(readPendingExits(store, T0)).toHaveLength(2);
+    removePendingExit("a".repeat(64), store, T0);
+    expect(readPendingExits(store, T0).map((e) => e.withdrawTx)).toEqual(["c".repeat(64)]);
+    removePendingExit("c".repeat(64), store, T0);
+    expect(store.data.size).toBe(0);
+  });
+
+  it("drops entries past their time, unreadable ones, and survives broken storage", () => {
+    const store = memory();
+    store.setItem("sigmax.exits.pending", JSON.stringify([entry(), entry({ withdrawTx: "not a hash" }), { junk: true }]));
+    expect(readPendingExits(store, T0)).toHaveLength(1);
+    expect(readPendingExits(store, T0 + PENDING_EXIT_TTL_MS)).toHaveLength(0);
+    store.setItem("sigmax.exits.pending", "{not json");
+    expect(readPendingExits(store, T0)).toEqual([]);
+    expect(readPendingExits(null, T0)).toEqual([]);
+    const full: KeyValueStore = { getItem: () => null, setItem: () => { throw new Error("quota"); }, removeItem: () => undefined };
+    expect(() => savePendingExit(entry(), full, T0)).not.toThrow();
+  });
+
+  it("retries until recorded or refused for good", () => {
+    expect(exitRecordFinal({ state: "recorded" })).toBe(true);
+    expect(exitRecordFinal({ state: "rejected", code: "no_open_position" })).toBe(true);
+    expect(exitRecordFinal({ state: "unsupported" })).toBe(true);
+    // No answer, a server error, "not found yet" on the relay's RPC, or a session that ended: kept and tried again.
+    expect(exitRecordFinal(exitRecordFailure(new RelayError("down", 0)))).toBe(false);
+    expect(exitRecordFinal(exitRecordFailure(new RelayError("busy", 503)))).toBe(false);
+    expect(exitRecordFinal(exitRecordFailure(new RelayError("sale not found", 422, { code: "sale_not_found" })))).toBe(false);
+    expect(exitRecordFinal(exitRecordFailure(new RelayError("sign in", 401)))).toBe(false);
+    expect(exitRecordFinal(exitRecordFailure(new RelayError("already", 409, { code: "already_recorded" })))).toBe(true);
+    expect(exitRecordFinal(exitRecordFailure(new RelayError("no position", 422, { code: "no_open_position" })))).toBe(true);
+  });
+
+  it("says a refusal in words, never the relay's raw text", () => {
+    const r = exitRecordFailure(new RelayError("the withdrawal is not of an open trade of this vault: it holds no open position in that asset", 422, { code: "no_open_position" }));
+    expect(r).toMatchObject({ state: "rejected", code: "no_open_position" });
+    expect(exitRefusalText(r, "XLM", false)).toBe("This XLM was not bought by a copied trade, so History does not list the sale.");
+    expect(exitRefusalText({ code: "sale_too_late" }, "XLM", true)).toMatch(/more than an hour after the withdrawal, so it can't be linked to the trade/);
+    for (const code of ["no_open_position", "sale_too_late", "already_recorded", "not_owner", "wrong_pair", undefined]) {
+      const t = exitRefusalText({ code }, "XLM", true);
+      expect(t).not.toMatch(/relay:|\(|: it holds/);
+    }
+  });
+});
+
+describe("net deposited after an exit (round 4)", () => {
+  const summary = (net: Record<string, string>, usd: string | null = "0") =>
+    parseVaultSummary({ vault: VAULT, deposits: [], withdrawals: [], netDeposited: net, netDepositedUsd: usd, historyComplete: true, since: null })!;
+
+  it("never shows a negative amount of a traded asset: the funding net, plus trades", () => {
+    const n = netDeposited(summary({ [USDC]: String(20n * U), [XLM]: String(-49_700_000n) }, String(19n * U)), deploymentAssets(), USDC);
+    expect(n.lines.map((l) => [l.symbol, l.amount])).toEqual([["USDC", 20n * U]]);
+    expect(n.fromTrades.map((l) => [l.symbol, l.amount])).toEqual([["XLM", 49_700_000n]]);
+    // The relay's USD counts the withdrawn XLM against the deposit: left out.
+    expect(n).toMatchObject({ usd: null, showUsd: false });
+    // A negative funding net is still said (more was taken out than put in).
+    expect(netDeposited(summary({ [USDC]: String(-2n * U) }), deploymentAssets(), USDC).lines[0]!.amount).toBe(-2n * U);
+  });
+
+  it("adds vaults up after splitting each, so one vault's exit never cancels another's deposit", () => {
+    const a = summary({ [USDC]: String(10n * U), [XLM]: String(-5n * U) });
+    const b = summary({ [USDC]: String(10n * U), [XLM]: String(5n * U) });
+    const c = combinedNetDeposited([
+      { summary: a, assets: deploymentAssets(), funding: USDC },
+      { summary: b, assets: deploymentAssets(), funding: USDC },
+    ])!;
+    expect(c.lines.map((l) => [l.symbol, l.amount])).toEqual([
+      ["USDC", 20n * U],
+      ["XLM", 5n * U],
+    ]);
+    expect(c.fromTrades.map((l) => [l.symbol, l.amount])).toEqual([["XLM", 5n * U]]);
+    expect(c.usd).toBeNull();
   });
 });

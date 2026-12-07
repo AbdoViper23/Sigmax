@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { Amount, Usd } from "@/components/sigmax/Amount";
 import { Skeleton } from "@/components/ui/skeleton";
-import { COMPARE_NET, type NetDeposited } from "@/lib/portfolio";
+import { COMPARE_NET, plusTradesList, type NetDeposited } from "@/lib/portfolio";
 import { cn } from "@/lib/utils";
 
 /**
@@ -61,6 +61,7 @@ export function PortfolioSummary({
                       (about <Usd value={net.usd} /> today)
                     </>
                   )}
+                  {net.fromTrades.length > 0 && <>, plus trades ({plusTradesList(net)} withdrawn)</>}
                   {!net.complete && " (partial: some deposits predate Sigmax's history)"}.
                 </span>
               </>
@@ -80,7 +81,7 @@ export function PortfolioSummary({
       </dl>
       <p className="mt-3 max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
         Each trade&apos;s entry price and result are on its vault&apos;s page, under Open trades and History.
-        {net?.complete && ` ${COMPARE_NET}`}
+        {net?.complete && net.fromTrades.length === 0 && ` ${COMPARE_NET}`}
       </p>
     </section>
   );
