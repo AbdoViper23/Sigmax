@@ -31,6 +31,7 @@ import {
   indexLagging,
   invalidateLeader,
   invalidateRecord,
+  newestUnlistedSignal,
   openTradesSignature,
   pairPosition,
   relayFinishedTrades,
@@ -241,6 +242,13 @@ function Studio({ address }: { address: string }) {
   /** A signal's commitment by its number, from the leader's record (for the private details of a trade). */
   const bySeq = useMemo(() => new Map((leader.data?.recentSignals ?? []).map((s) => [s.seq, s.commitment])), [leader.data]);
   const commitmentOf = useCallback((seq: number | null) => (seq === null ? undefined : bySeq.get(seq)), [bySeq]);
+  // An open trade names a signal newer than the record lists (its swap was indexed after the record
+  // was last read): read the record again, so that signal's details show on the trade at once.
+  const unlistedSignal = newestUnlistedSignal(openTrades.data?.positions, leader.data?.recentSignals);
+  const { refetch: refetchRecord } = leader;
+  useEffect(() => {
+    if (unlistedSignal !== null) void refetchRecord();
+  }, [unlistedSignal, refetchRecord]);
 
   // Details kept in this browser because the relay did not know the leader yet: retry once it does.
   const indexedSignals = leader.data?.signals ?? 0;

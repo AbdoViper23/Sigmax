@@ -255,8 +255,8 @@ function Legs({ position: p, noteOf }: { position: LeaderPosition; noteOf: (seq:
         {legs.map(({ side, leg, inSym, outSym, inDec, outDec }) => {
           const note = noteOf(leg.signalSeq);
           return (
-            <li key={`${side}-${leg.signalSeq}-${leg.at}`} className="flex flex-col gap-1 px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3" data-testid="position-leg" data-side={side.toLowerCase()}>
-              <span className="min-w-28 font-medium whitespace-nowrap">
+            <li key={`${side}-${leg.signalSeq}-${leg.at}`} className="flex flex-col gap-1 px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3" data-testid="position-leg" data-side={side.toLowerCase()} data-signal={leg.signalSeq ?? undefined}>
+              <span className="min-w-28 font-medium whitespace-nowrap" data-testid="leg-signal">
                 {side} · {signalName(leg.signalSeq)}
               </span>
               <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 tabular-nums">

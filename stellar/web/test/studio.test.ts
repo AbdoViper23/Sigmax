@@ -12,7 +12,9 @@ import {
   closeVerdict,
   finishedCount,
   ifClosedNowPct,
+  newestUnlistedSignal,
   openTradesSignature,
+  RECORD_REFRESH_MS,
   stuckHoldersText,
   tradeClosing,
   countResults,
@@ -343,6 +345,26 @@ describe("outcomes", () => {
     expect(ogImageUrl(G, { signals: 0, followers: 0, copiedTrades: 0, finishedTrades: 0 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=new");
   });
 
+  it("asks for the image under the exact ?v= the relay's /l/ page serves, from the record's public counts", () => {
+    // What the relay answered for one leader: `GET /leaders/:a` and the `og:image` of `GET /l/:a`.
+    const G = "GAWDI7743MHYYHXL3NXTQWQ76WZJOLQZXPC7DU4MORMRZT6TMK75JV4P";
+    const served = `http://localhost:8788/l/${G}/og.png?v=79-1-13-4`;
+    const detail = { address: G, signals: 79, followers: 1, copiedTrades: 13, finishedTrades: 4, endedByFollowers: 3 };
+    const own = { ...detail, holdings: { XLM: { vaults: 1 } } };
+    const url = (d: typeof detail) => new URL(ogImageUrl(G, { signals: d.signals, followers: d.followers, copiedTrades: d.copiedTrades, finishedTrades: d.finishedTrades }, "http://127.0.0.1:8788"));
+    for (const d of [detail, own]) {
+      // Same path and query; only the origin may differ (the relay names its public origin).
+      expect(url(d).pathname + url(d).search).toBe(new URL(served).pathname + new URL(served).search);
+    }
+    // Followers' own exits are not finished trades of the leader: they stay out of the version.
+    expect(url({ ...detail, endedByFollowers: 9 }).search).toBe("?v=79-1-13-4");
+  });
+
+  it("reads the record again while the studio is open, so a signal from another browser moves the counts and the image", () => {
+    expect(RECORD_REFRESH_MS).toBeGreaterThan(0);
+    expect(RECORD_REFRESH_MS).toBeLessThanOrEqual(30_000);
+  });
+
   it("shares the relay's /l/ page, never the SPA profile path", () => {
     const G = "GAWDI7743MHYYHXL3NXTQWQ76WZJOLQZXPC7DU4MORMRZT6TMK75JV4P";
     expect(profileUrl(G, "https://share.example")).toBe(`https://share.example/l/${G}`);
@@ -533,6 +555,28 @@ describe("a trade being closed from the studio", () => {
     expect(openTradesSignature([lpos({ vaultsOpen: 1 })])).not.toBe(a);
     expect(openTradesSignature([])).not.toBe(a);
     expect(openTradesSignature(undefined)).toBeNull();
+  });
+});
+
+describe("an open trade's signals and the record", () => {
+  const leg = (signalSeq: number | null) => ({ signalSeq, at: "2026-12-07T07:40:29Z", vaults: 1, amountIn: "20888830", amountOut: "175058000" });
+  const listed = (...seqs: number[]) => seqs.map((seq) => ({ seq }));
+
+  it("names a just-published signal the record does not list yet, so the record is read again", () => {
+    // The live case: Signal 79's swap was indexed after the studio last read its record (up to 78).
+    expect(newestUnlistedSignal([lpos({ entries: [leg(79)] })], listed(78, 77, 76))).toBe(79);
+    expect(newestUnlistedSignal([lpos({ entries: [leg(79)], exits: [leg(80)] }), lpos({ id: "p2", entries: [leg(81)] })], listed(78))).toBe(81);
+  });
+
+  it("asks nothing once the record lists it, or for a trade older than the record's window", () => {
+    expect(newestUnlistedSignal([lpos({ entries: [leg(79)] })], listed(79, 78))).toBeNull();
+    // An open trade whose first entry is older than the newest 200 signals the record lists.
+    expect(newestUnlistedSignal([lpos({ entries: [leg(6), leg(25)] })], listed(300, 299))).toBeNull();
+    expect(newestUnlistedSignal([lpos({ entries: [leg(null)] })], listed(3))).toBeNull();
+    expect(newestUnlistedSignal([], listed(3))).toBeNull();
+    expect(newestUnlistedSignal(undefined, listed(3))).toBeNull();
+    // No record yet: it is being read anyway.
+    expect(newestUnlistedSignal([lpos({ entries: [leg(79)] })], undefined)).toBeNull();
   });
 });
 

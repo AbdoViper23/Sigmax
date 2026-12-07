@@ -206,6 +206,9 @@ export function useOwnJob(commitment: string | null, token: string | null) {
   });
 }
 
+/** How often the studio reads the leader's record again while it is open (more often while a publish is being indexed: `INDEX_POLL_MS`). */
+export const RECORD_REFRESH_MS = 30_000;
+
 /**
  * The leader's record for the studio. With the session `token`: the leader's own answer (adds
  * `holdings`, and its open trades' swaps), under the studio's own key. Without it: the public
@@ -219,7 +222,37 @@ export function useStudioLeader(address: string, token: string | null) {
     queryKey: own ? studioKeys.leader(address) : qk.leader(address),
     queryFn: ({ signal }) => relay.leader(address, { signal, token: own ? tokenRef.current : null }),
     staleTime: 30_000,
+    // The record changes without this page: a signal sent from another browser or device, a
+    // follower who joins or leaves. Read it again, so the counts and the link preview's `?v=`
+    // follow the relay's (this observer only; the app's default stays off).
+    refetchInterval: RECORD_REFRESH_MS,
+    refetchOnWindowFocus: true,
   });
+}
+
+/**
+ * The newest signal number an open trade names that the leader's record does not list yet (an
+ * entry just published, whose swap the index read before the record was read again), or null
+ * when the record lists every one. Only numbers above the newest listed signal count: an old
+ * trade's first signal can be older than the record's window, and is never "about to appear".
+ * The studio reads the record again when this changes, so the trade's private details (looked
+ * up by signal number through the record) show as soon as the trade does.
+ */
+export function newestUnlistedSignal(
+  positions: readonly Pick<LeaderPosition, "entries" | "exits">[] | null | undefined,
+  recentSignals: readonly Pick<LeaderSignal, "seq">[] | null | undefined,
+): number | null {
+  if (!positions?.length || !recentSignals) return null;
+  let listed = -1;
+  for (const s of recentSignals) if (typeof s.seq === "number" && s.seq > listed) listed = s.seq;
+  let newest: number | null = null;
+  for (const p of positions) {
+    for (const leg of [...p.entries, ...p.exits]) {
+      const seq = leg.signalSeq;
+      if (typeof seq === "number" && seq > listed && (newest === null || seq > newest)) newest = seq;
+    }
+  }
+  return newest;
 }
 
 /**

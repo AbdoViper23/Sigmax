@@ -214,14 +214,19 @@ export const exitJourney: Journey = {
       // The unlock button asks for the session, then the key; a publish asks for the key first (to save the details), then the session.
       if (prompts.length !== 2 || !prompts.some((m) => /^Sigmax (leader )?session$/.test(m)) || !prompts.includes("Sigmax notebook key v1")) fail(`publishing and unlocking asked the wallet for ${JSON.stringify(prompts)}, expected one session and one notebook key`);
       else note(`studio: the wallet signed ${JSON.stringify(prompts)} (nothing else)`);
-      const leaderCard = leaderPage.locator(`[data-testid="open-trade"][data-asset="XLM"][data-e2e-signal="${seq}"]`);
+      // The card by its content, not by a marker set from the test: a re-render that replaces the card keeps finding it.
+      const leaderCard = leaderPage.locator(`[data-testid="open-trade"][data-asset="XLM"]:has([data-testid="position-leg"][data-signal="${seq}"])`);
       const shown = await markCard(leaderPage, '[data-testid="open-trade"][data-asset="XLM"]', seq, 120_000);
       if (!shown) fail(`no open XLM trade with Signal ${seq} in the studio within 2 min, without a reload`);
       if (shown) {
         const text = flat(await leaderCard.innerText());
         for (const want of ["Average entry", "Current price", "Value in vaults now", "Close now"]) if (!text.includes(want)) fail(`the studio card lacks "${want}": ${text.slice(0, 300)}`);
-        // The signal is listed once, its private details on its own row.
-        const legNote = leaderCard.locator('[data-testid="position-leg"]').filter({ hasText: new RegExp(`Signal ${seq}(?![0-9])`) }).locator('[data-testid="leg-note"]');
+        // The signal is listed once, its private details on its own row. The row is found by its
+        // signal number: its text runs "Signal 79" straight into the amount ("Signal 792.0888 USDC"),
+        // so a text match on "Signal 79" not followed by a digit never finds it.
+        const legRow = leaderCard.locator(`[data-testid="position-leg"][data-signal="${seq}"]`);
+        if ((await legRow.count()) !== 1) fail(`the studio card lists Signal ${seq} ${await legRow.count()} times, expected once`);
+        const legNote = legRow.locator('[data-testid="leg-note"]');
         await legNote.first().waitFor({ timeout: 30_000 }).catch(() => undefined);
         const notes = flat(await legNote.first().innerText().catch(() => ""));
         if (!new RegExp(`(^|: )${ENTRY_PCT}% of USDC`).test(notes)) fail(`the studio card's details on Signal ${seq}'s row read "${notes}", expected ${ENTRY_PCT}% of USDC`);

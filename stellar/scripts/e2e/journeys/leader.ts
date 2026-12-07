@@ -148,6 +148,8 @@ interface MockState {
   next: Plan | null;
   /** Every follower left the open trade on their own (Exit now): the mocked index ends it, not a close. */
   ownerExited?: boolean;
+  /** Signals the mocked index counts that no studio in this journey sent (another device). */
+  elsewhere?: number;
 }
 
 /** True when the request carries a session token (the mocks only check that one is sent; the relay checks it). */
@@ -489,7 +491,7 @@ async function mockedStudio(h: Harness) {
     }
     await page.locator('[data-testid="open-trade"][data-asset="XLM"]').waitFor({ timeout: 40_000 }).catch(() => h.fail(where, "the entry's trade does not appear in Open trades without a reload"));
     // The signal is listed once: its private details on its own row.
-    await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-leg"]:has-text("Signal 254") [data-testid="leg-note"]', /(^|: )10% of USDC$/);
+    await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-leg"][data-signal="254"] [data-testid="leg-note"]', /(^|: )10% of USDC$/);
     if (await page.locator('[data-testid="trade-notes"]').count()) h.fail(where, "the card lists its signals a second time");
     await page.locator('[data-testid="stat-trades"]:not([data-updating])').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the Copied trades count stays 'Updating…'"));
     await expectText(h, page, where, '[data-testid="stat-trades"]', /^Copied trades\s*10$/);
@@ -526,7 +528,7 @@ async function mockedStudio(h: Harness) {
   const notesShown = await page2.locator('[data-testid="recent-signals"] [data-testid="signal-note"]').count();
   if (notesShown < 4) h.fail(where, `the record shows ${notesShown} signals with details, expected the 4 sent from the first browser`);
   await page2.locator('[data-testid="open-trade"] [data-testid="leg-note"]').first().waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the open trade shows no details in the fresh browser"));
-  await expectText(h, page2, where, '[data-testid="open-trade"] [data-testid="position-leg"]:has-text("Signal 254") [data-testid="leg-note"]', /(^|: )10% of USDC$/);
+  await expectText(h, page2, where, '[data-testid="open-trade"] [data-testid="position-leg"][data-signal="254"] [data-testid="leg-note"]', /(^|: )10% of USDC$/);
   await both(h, page2, where, "leader-mocked-fresh-notebook");
 
   // A follower exits on their own while the studio sits in the background: the trade leaves Open
@@ -551,6 +553,23 @@ async function mockedStudio(h: Harness) {
   await page2.locator('[data-testid="trade-history"] [data-testid="ended-by-followers-item"]').first().waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "the trade that followers ended is not listed under its line"));
   if (await page2.locator('[data-testid="trade-history"] [data-testid="finished-row"], [data-testid="trade-history"] [data-testid="finished-item"]').filter({ hasText: "254" }).count()) h.fail(where, "the trade that followers ended is among the leader's finished trades");
   await both(h, page2, where, "leader-mocked-owner-exit");
+
+  // A signal sent from another device: the studio, left open, reads its record again by itself, so
+  // the link preview moves to the relay's new version without a reload.
+  where = "leader mocked signal elsewhere";
+  const previewSrc = () => page2.locator('[data-testid="link-preview-image"]').getAttribute("src");
+  const before = new URL((await previewSrc()) ?? "http://x.invalid/").searchParams.get("v") ?? "";
+  const [n, ...rest] = before.split("-");
+  const after = [String(Number(n) + 1), ...rest].join("-");
+  if (!/^\d+-\d+-\d+-\d+$/.test(before)) h.fail(where, `the preview image carries "?v=${before}", expected four counts`);
+  state.elsewhere = 1;
+  const t1 = Date.now();
+  await page2
+    .waitForFunction((v) => new URL(document.querySelector('[data-testid="link-preview-image"]')?.getAttribute("src") ?? "http://x.invalid/").searchParams.get("v") === v, after, { timeout: 45_000, polling: 1_000 })
+    .then(() => console.log(`  a signal from elsewhere moved the preview to ?v=${after} after ${((Date.now() - t1) / 1000).toFixed(1)} s`))
+    .catch(async () => h.fail(where, `the preview image stays at "${await previewSrc()}" 45 s after the relay counted a signal from another device, expected ?v=${after}`));
+  if (!(await page2.evaluate(() => (window as unknown as { __noReload?: number }).__noReload === 1))) h.fail(where, "the page reloaded");
+  state.elsewhere = 0;
   await ctx2.close();
   // The next browser starts from the open trade again.
   state.ownerExited = false;
@@ -652,7 +671,7 @@ async function mockRelay(ctx: BrowserContext, address: string, state: MockState)
       .reverse();
   const detail = (own: boolean) => {
     const recentSignals = [...posted(), ...fake];
-    const signals = 250 + state.committed.length;
+    const signals = 250 + state.committed.length + (state.elsewhere ?? 0);
     const closed = positionsOf(address, now, state).closed;
     const endedByFollowers = closed.filter((p) => p.endedBy === "followers").length;
     return {
@@ -908,8 +927,11 @@ async function liveStudio(h: Harness) {
   if (copied !== expected) h.fail(where, `the clipboard holds "${copied}", expected "${expected}"`);
   const x = await page.locator('[data-testid="share-x"]').getAttribute("href");
   if (!x?.startsWith("https://twitter.com/intent/tweet?") || !x.includes(encodeURIComponent(expected))) h.fail(where, "the X link does not carry the share link");
-  const src = await page.locator('[data-testid="link-preview-image"]').getAttribute("src");
-  if (!src || !new RegExp(`/l/${address}/og\\.png\\?v=(new|\\d+-\\d+-\\d+)$`).test(src)) h.fail(where, `the preview image "${src}" does not carry the relay's ?v= version`);
+  // The preview image under the version the relay's own /l/ page puts on og:image now. This page did
+  // not send the close (the second browser did): it catches up when it reads its record again.
+  const preview = await sameVersionAsRelay(page, address, 60_000);
+  if (!preview.ok) h.fail(where, `the preview image "${preview.src}" does not carry the relay's ?v=${preview.relay} (its /l/ page's og:image) after 60 s`);
+  else console.log(`  ${where}: the preview image carries the relay's ?v=${preview.relay}`);
   await both(h, page, where, "leader-share");
   await ctx2.close();
 
@@ -966,6 +988,31 @@ async function expectText(h: Harness, page: Page, where: string, selector: strin
 }
 
 /** The record settles from loading to stats, the first-signal steps, or the still-indexing note. */
+/** The `?v=` of the `og:image` the relay's share page `/l/<address>` serves now; null when it has none. */
+async function relayShareVersion(address: string): Promise<string | null> {
+  const res = await fetch(`${RELAY}/l/${address}`);
+  if (!res.ok) return null;
+  const m = /<meta property="og:image" content="([^"]+)"/.exec(await res.text());
+  return m ? new URL(m[1]!.replace(/&amp;/g, "&")).searchParams.get("v") : null;
+}
+
+/**
+ * Wait until the studio's link preview image is `/l/<address>/og.png?v=<the relay's version>`
+ * (path and query only: the relay names its public origin, the studio the share origin). The
+ * relay's version is read again on each try, since its index moves too.
+ */
+async function sameVersionAsRelay(page: Page, address: string, timeout: number): Promise<{ ok: boolean; src: string | null; relay: string | null }> {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const src = await page.locator('[data-testid="link-preview-image"]').getAttribute("src");
+    const relay = await relayShareVersion(address).catch(() => null);
+    const url = src ? new URL(src, page.url()) : null;
+    if (relay && url && url.pathname === `/l/${address}/og.png` && url.search === `?v=${encodeURIComponent(relay)}`) return { ok: true, src, relay };
+    if (Date.now() > end) return { ok: false, src, relay };
+    await page.waitForTimeout(2_000);
+  }
+}
+
 async function settleRecord(page: Page) {
   await page
     .locator('[data-testid="leader-stats"], [data-testid="first-signal"], [data-testid="leader-record"] [role="status"]:not(:has(.sr-only))')
