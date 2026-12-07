@@ -105,7 +105,7 @@ export function OwnershipCard({
       id="ownership"
       title="Ownership"
       description="The owner is the only account that can withdraw, pause or change the limits."
-      // Folded unless a handover is pending (the page mounts this card once that read has settled).
+      // Folded unless a handover is pending (the page mounts this card once that read has settled); it opens when one becomes pending.
       collapsible={{
         defaultOpen: !!pending,
         summary: (

@@ -1,5 +1,5 @@
 import { ChevronDownIcon, PauseIcon, PlayIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Hint } from "@/components/sigmax/Hint";
 import { Figure, Section } from "@/components/sigmax/Section";
@@ -70,7 +70,7 @@ export function CopyingCard({
   const showReceipt = renewed && tx.run?.action === "renew" && tx.run.phase === "confirmed";
 
   return (
-    <Section id="copying" title={<CopyingTitle status={status} />}>
+    <Section id="copying" title="Copying" hint={copyingHint(status, true)}>
       <p className="text-sm text-muted-foreground">{statusHint[status]}</p>
       <dl>
         {policy && d ? (
@@ -118,16 +118,14 @@ export function CopyingCard({
   );
 }
 
-/** "Copying", with what to do about the status in a hint beside it when there is something to do. */
-export function CopyingTitle({ status }: { status: VaultStatusKind }) {
+/**
+ * What to do about the status, as a hint beside the Copying heading, when there is something to do.
+ * `manage`: the owner's layout; visitors are not told to renew (only the owner can).
+ */
+export function copyingHint(status: VaultStatusKind, manage: boolean): ReactNode {
   const more = statusMore[status];
-  if (!more) return "Copying";
-  return (
-    <span className="inline-flex items-center gap-1">
-      Copying
-      <Hint label="copying">{more}</Hint>
-    </span>
-  );
+  if (!more || (!manage && (status === "expired" || status === "ending"))) return null;
+  return <Hint label="copying">{more}</Hint>;
 }
 
 /** An end date: absolute with its time zone, then how far away it is. */

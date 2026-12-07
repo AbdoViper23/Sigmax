@@ -23,14 +23,12 @@ export function HistoryCard({ vault }: { vault: string }) {
   return (
     <Section
       id="history"
-      title={
-        <span className="inline-flex items-center gap-1">
-          History
-          <Hint label="history">
-            Finished trades only, newest first: opened on a signal, then fully sold on a signal or with Exit now, or withdrawn and kept. Prices come from the
-            pool&apos;s own fills, on-chain.
-          </Hint>
-        </span>
+      title="History"
+      hint={
+        <Hint label="history">
+          Finished trades only, newest first: opened on a signal, then fully sold on a signal or with Exit now, or withdrawn and kept. Prices come from the
+          pool&apos;s own fills, on-chain.
+        </Hint>
       }
       description={count ? `${countLine}${FEE_NOTES.resultsLine(sharedFeeText(q.data ?? []))}` : undefined}
       data-testid="history"

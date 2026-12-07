@@ -100,13 +100,8 @@ export function LimitsCard({
   return (
     <Section
       id="limits"
-      title={
-        <span className="inline-flex items-center gap-1">
-          Limits
-          <Hint label="limits">{COPY_TERMS.sellBack}.</Hint>
-        </span>
-      }
-      description={manage ? "Enforced by your vault contract." : "Enforced by the vault contract."}
+      title="Limits"
+      description={manage ? "Enforced by your vault contract; selling back is never limited." : "Enforced by the vault contract; selling back is never limited."}
       action={
         manage &&
         !editing && (
@@ -149,14 +144,16 @@ function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy })
     <div className="flex flex-col gap-5" data-testid="limits-summary">
       <div className="flex flex-col gap-3">
         <Meter
-          label={<Labelled label="Buys, last 24 h" hint={LIMIT_LABELS.maxDailyTrades}>{LIMIT_HINTS.maxDailyTrades}</Labelled>}
+          label="Buys, last 24 h"
+          hint={<Hint label={LIMIT_LABELS.maxDailyTrades.toLowerCase()}>{LIMIT_HINTS.maxDailyTrades}</Hint>}
           valueText={`${usage.buys.used} of ${usage.buys.max}`}
           ratio={usage.buys.ratio}
           tone={usage.buys.near ? "warning" : "default"}
           testId="usage-buys"
         />
         <Meter
-          label={<Labelled label="Dollars, last 24 h" hint={LIMIT_LABELS.maxDailyUsd}>{LIMIT_HINTS.maxDailyUsd}</Labelled>}
+          label="Dollars, last 24 h"
+          hint={<Hint label={LIMIT_LABELS.maxDailyUsd.toLowerCase()}>{LIMIT_HINTS.maxDailyUsd}</Hint>}
           valueText={`${formatUsd(usage.usd.used)} of ${formatUsd(usage.usd.max)}`}
           ratio={usage.usd.ratio}
           tone={usage.usd.near ? "warning" : "default"}
@@ -183,13 +180,13 @@ function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy })
   );
 }
 
-/** A label with its explanation behind an info button (`hint`: what the button is about, default the label). */
-function Labelled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+/** A label with its explanation behind an info button. */
+function Labelled({ label, children }: { label: string; children: ReactNode }) {
   return (
     <span>
       {label}{" "}
       <span className="inline-block align-middle">
-        <Hint label={(hint ?? label).toLowerCase()}>{children}</Hint>
+        <Hint label={label.toLowerCase()}>{children}</Hint>
       </span>
     </span>
   );

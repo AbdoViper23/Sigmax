@@ -46,8 +46,9 @@ export function BalancesCard({ view, owner = false }: { view: VaultView; /** The
     <Section id="balances" title="Balances">
       <div className="grid gap-x-8 gap-y-4 sm:grid-cols-[auto_1fr]">
         <div className="flex flex-col gap-1">
-          <h3 className="flex items-center gap-1 text-sm font-normal text-muted-foreground">
-            Total value
+          {/* The hint sits beside the h3, not in it, so the heading's name is "Total value" alone. */}
+          <div className="flex items-center gap-1 text-sm text-muted-foreground" data-testid="total-value-hint">
+            <h3 className="text-sm font-normal">Total value</h3>
             <Hint label="total value">
               <p>At the Reflector oracle price, the one the vault checks every trade against.</p>
               <p data-testid="results-note">
@@ -55,7 +56,7 @@ export function BalancesCard({ view, owner = false }: { view: VaultView; /** The
                 {comparable && ` ${COMPARE_NET}`}
               </p>
             </Hint>
-          </h3>
+          </div>
           <div className="text-4xl font-semibold tracking-tight tabular-nums" data-testid="vault-total">
             {value ? <Usd value={value.usd} /> : prices.isError ? <span className="text-muted-foreground">—</span> : <Skeleton className="h-10 w-40" />}
           </div>
@@ -146,7 +147,7 @@ function NetDeposited({
   const counts = <>Counts deposits and withdrawals made through Sigmax{partialSince}.</>;
   return (
     <div className="flex flex-col gap-1" data-testid="net-deposited" data-updating={updating ? "true" : undefined}>
-      {/* The hint sits beside the h3, not in it: the Total value h3 holds this card's other hint. */}
+      {/* The hint sits beside the h3, not in it, so the heading's name is "Net deposited" alone. */}
       <div className="flex items-center gap-1 text-sm text-muted-foreground">
         <h3 className="text-sm font-normal">Net deposited</h3>
         {summary && net && (
