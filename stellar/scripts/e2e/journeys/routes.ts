@@ -19,7 +19,7 @@
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page } from "playwright-core";
 
-import { openTab, ticketSubmitProblem, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
+import { openTab, shareCardCounts, ticketSubmitProblem, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
 
 /** A vault from the README's verified Testnet run; any C... address renders the page. */
 const SAMPLE_VAULT = "CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72";
@@ -402,7 +402,8 @@ async function sharePage(page: Page, url: string): Promise<{ status: number; bod
 async function expectDialogTitle(h: Harness, page: Page, where: string) {
   const title = (await page.getByRole("dialog").locator('[data-slot="dialog-title"]').innerText().catch(() => "")).trim();
   if (title !== "Your link") h.fail(where, `the Share dialog is titled "${title}", expected "Your link"`);
-  if (await page.locator('[data-testid="share-stats"]').count()) h.fail(where, "the Share dialog repeats the record's counts");
+  const repeated = await shareCardCounts(page);
+  if (repeated) h.fail(where, `the Share dialog repeats the record's counts (${repeated})`);
 }
 
 /**

@@ -142,7 +142,7 @@ export const portfolioJourney: Journey = {
       await h.checkTitle(page, where, `Vault ${short(vault)} – Sigmax`);
       await page.locator('[data-testid="verified-badge"]').waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "the vault did not show as verified"));
       // The results sentence sits in the hint beside Total value.
-      await page.locator('#balances h3 [data-testid="hint"]').click();
+      await page.locator('#balances [data-testid="total-value-hint"] [data-testid="hint"]').click();
       await page
         .locator('[data-testid="results-note"]')
         .waitFor({ state: "visible", timeout: 10_000 })
@@ -497,7 +497,7 @@ async function readyToSell(page: Page, fail: (what: string) => void): Promise<bi
   if (await page.locator('[data-testid="exit-none-clears"]').count()) throw new Error("the pool quotes under the minimum even at 5% slippage; not selling");
   if (quote < min) fail(`the preselected ${bps / 100}% asks ${min}, more than the pool's quote ${quote}`);
   if (await page.locator('[data-testid="exit-quote-short"]').count()) fail("the dialog opens on 'The pool pays less than your minimum'");
-  if (!/The pool pays about .* the Reflector price right now/.test(why)) fail(`the dialog does not say why it chose ${bps / 100}%: "${why}"`);
+  if (!/The pool pays about (.* )?the Reflector price right now/.test(why)) fail(`the dialog does not say why it chose ${bps / 100}%: "${why}"`);
   // The next smaller option would not clear: min(b) = fair * (1 - (fee + b) / 10000), fee 1%.
   const smaller = [50, 100, 200, 300, 500].filter((b) => b < bps).pop();
   if (smaller !== undefined && Number.isFinite(bps)) {

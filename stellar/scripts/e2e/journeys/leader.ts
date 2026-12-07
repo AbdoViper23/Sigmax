@@ -49,7 +49,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page, Request } from "playwright-core";
 
 import { fundWithFriendbot, loadDeployment } from "../../lib.js";
-import { expandSection, installWalletBridge, openTab, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
+import { expandSection, installWalletBridge, openTab, shareCardCounts, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
 
 /** The relay the app reads (its index is asked directly for the leaders' signal counts). */
 const RELAY = (process.env.RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
@@ -398,11 +398,11 @@ async function mockedStudio(h: Harness) {
   if (!(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload === 1))) h.fail(where, "the page reloaded");
   await both(h, page, where, "leader-mocked-close-now-indexed");
 
-  // The record: "Latest 26 of 251", 10 rows wide, 3 on phones, "Show N more"; the close's details on its row.
+  // The record: "Latest 26" (the total is in the record's stats), 10 rows wide, 3 on phones, "Show N more"; the close's details on its row.
   where = "leader mocked studio";
   await page.locator('[data-testid="recent-signals"] [data-testid="signal-note"]').first().waitFor({ timeout: 15_000 }).catch(() => undefined);
   const listed = (await page.locator('[data-testid="signals-window"]').innerText().catch(() => "")).trim();
-  if (listed !== "Latest 26 of 251") h.fail(where, `the record says "${listed}", expected "Latest 26 of 251"`);
+  if (listed !== "Latest 26") h.fail(where, `the record says "${listed}", expected "Latest 26"`);
   await expectVisibleRows(h, page, where, 10);
   await expectText(h, page, where, '[data-testid="record-more"]', /^Show 16 more$/);
   await expectText(h, page, where, '[data-testid="recent-signals"] > li:first-child [data-testid="signal-note"]', /Sell 100% of XLM for USDC/);
@@ -413,7 +413,8 @@ async function mockedStudio(h: Harness) {
   // The domain in full, on the card and in the post text; the preview at the relay's version.
   await page.locator('[data-testid="share-open"]').click();
   await page.locator('[data-testid="share-domain"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the verified domain is not on the share card"));
-  if (await page.locator('[data-testid="share-stats"]').count()) h.fail(where, "the Share dialog repeats the record's counts");
+  const repeated = await shareCardCounts(page);
+  if (repeated) h.fail(where, `the Share dialog repeats the record's counts (${repeated})`);
   await expectText(h, page, where, '[data-testid="share-domain"]', new RegExp(`${MOCK_DOMAIN.replace(/\./g, "\\.")} \\(verified\\)`));
   const x = new URL((await page.locator('[data-testid="share-x"]').getAttribute("href")) ?? "https://x.invalid");
   if (!x.searchParams.get("text")?.includes(`as ${MOCK_DOMAIN} (verified)`)) h.fail(where, `the post text does not name the verified domain: "${x.searchParams.get("text")}"`);

@@ -151,6 +151,22 @@ export async function openTab(page: Page, id: string, timeout = 30_000): Promise
  * screen, inside the column's visible part, and not covered (the sticky header included). The
  * viewport is left at 1280 x 900.
  */
+/**
+ * What, if anything, makes the open Share dialog repeat the record's counts: a stats list (`dl`) on
+ * the share card, or "copied trades" in its text outside the link preview (the preview mirrors the
+ * unfurl's description, which names them). Null when it holds no counts of its own.
+ */
+export async function shareCardCounts(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    const card = document.querySelector('[data-testid="share-card"]');
+    if (!card) return "no share card is open";
+    if (card.querySelector("dl")) return "a stats list";
+    const copy = card.cloneNode(true) as HTMLElement;
+    copy.querySelector('[data-testid="link-preview"]')?.remove();
+    return /copied trades?/i.test(copy.textContent ?? "") ? "copied trades in its text" : null;
+  });
+}
+
 export async function ticketSubmitProblem(page: Page): Promise<string | null> {
   await page.setViewportSize({ width: 1280, height: 600 });
   await page.evaluate(() => window.scrollTo(0, 0));
