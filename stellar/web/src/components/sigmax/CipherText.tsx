@@ -24,7 +24,7 @@ const FRAMES = 12;
 
 /**
  * Illustrative ciphertext: random hex, never derived from any real value (only `length` and `seed`
- * shape it, so a caller must not pass a value's length either). While `running` it scrambles for
+ * shape it, so a caller must never pass a real value's length). While `running` it scrambles for
  * 900 ms, then settles on the hex its seed gives. With reduced motion it shows the settled hex at
  * once. Decorative: callers hide it from assistive technology and say what it stands for in words.
  */

@@ -58,7 +58,7 @@ export function RecordStats({
         <h2 id="record-title" className="text-xl font-semibold tracking-tight">
           Your record
         </h2>
-        <Hint label="Your record">
+        <Hint label="your record">
           <p>
             Funds following is what those vaults hold now, at the Reflector price. {RESULTS_NOT_SHOWN}
           </p>
