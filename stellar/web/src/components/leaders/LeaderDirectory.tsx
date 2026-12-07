@@ -2,7 +2,6 @@ import { Link } from "@tanstack/react-router";
 import { ChevronRightIcon } from "lucide-react";
 
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
-import { Hint } from "@/components/sigmax/Hint";
 import { CopyButton } from "@/components/sigmax/CopyButton";
 import { Usd } from "@/components/sigmax/Amount";
 import { VerifiedDomain } from "@/components/leaders/VerifiedDomain";
@@ -11,12 +10,9 @@ import { fundsShare, LEADER_SORTS, type LeaderSort } from "@/lib/leaders";
 import type { LeaderSummary } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 
-/** What the bar under "Funds following" measures; said once, in the hint on the first card. */
-const BAR_SCALE = "The bar compares each leader with the one most funds follow.";
-
 /**
  * The leaders as one grid of cards. Each card is one stretched link to the leader's profile (the
- * whole surface opens it); the copy-address button, a verified domain and the bar's hint sit above
+ * whole surface opens it); the copy-address button and a verified domain sit above
  * it. The one visual: a thin bar under "Funds following", each leader's funds against the largest,
  * so the directory reads at a glance without a ranking badge.
  */
@@ -25,7 +21,7 @@ export function LeaderDirectory({ leaders, all, sort }: { leaders: LeaderSummary
   const sortLabel = LEADER_SORTS.find((s) => s.value === sort)!.label.toLowerCase();
   return (
     <ul className="grid gap-3 md:grid-cols-2 lg:grid-cols-3" aria-label={`Leaders, ${sortLabel} first`}>
-      {leaders.map((l, i) => (
+      {leaders.map((l) => (
         <li
           key={l.address}
           className="relative rounded-xl border bg-card p-4 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-offset-2 has-[a:focus-visible]:ring-offset-background"
@@ -42,14 +38,7 @@ export function LeaderDirectory({ leaders, all, sort }: { leaders: LeaderSummary
           </dl>
           <div className="mt-3 flex items-end justify-between gap-3 border-t pt-3 text-sm">
             <div className="min-w-0 flex-1">
-              <div className="mb-1 flex items-center gap-1 text-muted-foreground">
-                Funds following
-                {i === 0 && (
-                  <span className="relative z-10">
-                    <Hint label="the funds bar">{BAR_SCALE}</Hint>
-                  </span>
-                )}
-              </div>
+              <div className="mb-1 text-muted-foreground">Funds following</div>
               <FundsBar value={l.delegatedUsd} share={share.get(l.address) ?? 0} />
             </div>
             <div className="text-right">

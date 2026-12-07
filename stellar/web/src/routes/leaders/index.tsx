@@ -5,7 +5,6 @@ import { useCallback, useMemo, useState } from "react";
 import { LeaderDirectory } from "@/components/leaders/LeaderDirectory";
 import { IndexingState } from "@/components/leaders/IndexingState";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
-import { PageAction } from "@/components/sigmax/PageAction";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { Section } from "@/components/sigmax/Section";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
@@ -52,11 +51,9 @@ function LeadersPage() {
         title="Leaders"
         description="Pick a leader to see their signals and finished trades."
         actions={
-          <PageAction>
-            <ButtonLink to="/studio" variant="outline">
-              Become a leader
-            </ButtonLink>
-          </PageAction>
+          <ButtonLink to="/studio" variant="outline">
+            Become a leader
+          </ButtonLink>
         }
       />
 
@@ -145,7 +142,7 @@ function LeadersPage() {
 const TERMS = [
   ["Signals", "Sealed signals the leader committed to the Signal Registry. The contents stay secret; the commitment and its time are public."],
   ["Vaults following", "Follower vaults whose limits name this leader right now."],
-  ["Funds following", "What those vaults hold, valued at the Reflector oracle price."],
+  ["Funds following", "What those vaults hold, valued at the Reflector oracle price. The bar compares each leader with the one most funds follow."],
   ["Copied trades", "Swaps follower vaults made on this leader's signals, each one a transaction you can open."],
 ] as const;
 

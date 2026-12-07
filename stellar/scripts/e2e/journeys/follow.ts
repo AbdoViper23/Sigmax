@@ -91,7 +91,7 @@ export const followJourney: Journey = {
     await both("leaders");
     await checkStretchedRows(h, page);
 
-    // 3. The leader's profile (opened by a click far from the address: the whole row is the link).
+    // 3. The leader's profile (opened by a click far from the address: the whole card is the link).
     await clickCentre(page, row.locator("dl"));
     await h.checkTitle(page, "follow profile", `Leader ${short(LEADER)} – Sigmax`);
     await page.locator('[data-testid="signal-list"]').waitFor({ timeout: 60_000 });
@@ -345,12 +345,12 @@ async function emptyProfile(h: Harness, page: Page, both: (name: string) => Prom
 }
 
 /**
- * Directory rows are one stretched link: a click on a far cell opens that leader (not another one,
- * as it would if the link's overlay escaped its row), and the copy button above it copies without
+ * Directory cards are one stretched link: a click on a far part of the card opens that leader (not another one,
+ * as it would if the link's overlay escaped its card), and the copy button above it copies without
  * navigating.
  */
 async function checkStretchedRows(h: Harness, page: Page) {
-  const where = "follow leaders rows";
+  const where = "follow leaders cards";
   const rows = page.locator('ul [data-testid^="leader-G"]');
   const n = Math.min(await rows.count(), 3);
   for (let i = 0; i < n; i++) {
