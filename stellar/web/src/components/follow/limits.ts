@@ -2,7 +2,11 @@ import { LIMIT_LABELS, type LimitKey } from "@/lib/copy";
 import { formatUsdCap } from "@/lib/format";
 import type { PolicyForm } from "@/lib/policy";
 
-/** Each limit in the follower's words: a name, one plain sentence, and the familiar analogy. */
+/**
+ * Each limit in the follower's words: a name, one plain sentence, and a familiar analogy where one
+ * is true. The price band has none: it is measured against the oracle at trade time (the vault's
+ * `min_amount_out` check), so "near the leader's price" would be wrong.
+ */
 export const LIMITS: { key: LimitKey; label: string; unit: "%" | "$" | "buys" | "days"; explain: string; inputMode: "decimal" | "numeric" }[] = [
   {
     key: "maxTradePct",
@@ -36,7 +40,8 @@ export const LIMITS: { key: LimitKey; label: string; unit: "%" | "$" | "buys" | 
     key: "bandPct",
     label: LIMIT_LABELS.bandPct,
     unit: "%",
-    explain: "How far a fill may be from the Reflector oracle price before your vault refuses the trade, like OKX copying a buy only near the leader’s price.",
+    explain:
+      "How far below the Reflector oracle price, at the moment of the trade, a copied trade may fill, pool fee included: the most one trade can lose to a pushed price. Your vault refuses any trade outside it. It is not tied to the price the leader got.",
     inputMode: "decimal",
   },
   {

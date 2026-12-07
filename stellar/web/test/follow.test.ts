@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { deploymentAssets, deployment } from "@/lib/deployment";
-import { dailyLine, matchingPreset, PRESETS, presetForm, workedExample } from "@/lib/follow";
+import { dailyLine, friendbotOutcome, matchingPreset, PRESETS, presetForm, testFundsStage, workedExample } from "@/lib/follow";
 import { buildPolicy, MAX_BAND_PCT, policyErrors } from "@/lib/policy";
 
 const LEADER = "GB4WD4GAGH2IX2MZI5MSTTI4AU5UPOMRZDTMWKYJMQ4LLY7LCHP6EEXD";
@@ -74,5 +74,27 @@ describe("worked example", () => {
     const big = workedExample(balanced, 1_000, 1)!;
     expect(dailyLine(big, "1,000.00 USDC", "$400")).toBe("In any 24 hours: at most 6 buys, adding up to at most $400 of your 1,000.00 USDC.");
     expect(dailyLine({ ...big, dailyTrades: 1 }, "1,000.00 USDC", "$400")).toContain("at most 1 buy,");
+  });
+});
+
+describe("test funds", () => {
+  it("names the next step for a new Testnet account", () => {
+    expect(testFundsStage({ funded: false, trusted: false, balance: 0n })).toBe("fund");
+    expect(testFundsStage({ funded: true, trusted: false, balance: 0n })).toBe("trust");
+    expect(testFundsStage({ funded: true, trusted: true, balance: 0n })).toBe("get");
+    expect(testFundsStage({ funded: true, trusted: true, balance: 1n })).toBe("ready");
+  });
+
+  it("reads Friendbot's answer, treating an existing account as funded", () => {
+    expect(friendbotOutcome(200, "{}")).toBe("funded");
+    expect(friendbotOutcome(400, '{"extras":{"result_codes":{"operations":["op_already_exists"]}}}')).toBe("exists");
+    expect(friendbotOutcome(400, "createAccountAlreadyExist")).toBe("exists");
+    expect(friendbotOutcome(502, "Bad Gateway")).toBe("failed");
+  });
+
+  it("gets test USDC from the issuer the deployment names (Circle's, on Testnet)", () => {
+    const usdc = deployment.assets.USDC!;
+    expect(usdc.code).toBe("USDC");
+    expect(usdc.issuer).toBe("GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
   });
 });

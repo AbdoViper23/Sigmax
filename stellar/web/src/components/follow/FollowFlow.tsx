@@ -7,7 +7,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
-import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { TxSteps, type TxStep } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -18,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { LIMIT_LABELS } from "@/lib/copy";
 import { chain, deployment, deploymentAssets, IS_TESTNET } from "@/lib/deployment";
 import { matchingPreset, presetById, presetForm, workedExample, type PresetId } from "@/lib/follow";
-import { amountError, errorMessage, formatToken, parseAmount, shortAddress } from "@/lib/format";
+import { amountError, errorMessage, formatDateTime, formatToken, parseAmount, shortAddress } from "@/lib/format";
 import { buildPolicy, policyErrors, type PolicyForm } from "@/lib/policy";
 import { qk, useOwnedVaults, useTokenBalance } from "@/lib/queries";
 import { loadList, saveList, storageKeys } from "@/lib/storage";
@@ -26,9 +25,10 @@ import { useTx, type TxPhase, type TxProblem } from "@/lib/tx";
 import type { OwnedVault } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 import { checkVault, loadVault } from "@/lib/vault";
-import { useWallet } from "@/lib/wallet/context";
+import { useWallet, walletName } from "@/lib/wallet/context";
 
 import { AmountStep } from "./AmountStep";
+import { ConnectPanel, WhatYouNeed } from "./ConnectPanel";
 import { limitText } from "./limits";
 import { LimitsStep, type Choice } from "./LimitsStep";
 import { ReviewStep } from "./ReviewStep";
@@ -61,6 +61,8 @@ export function FollowFlow({ leader }: { leader: string }) {
   const depositTx = useTx();
   const [check, setCheck] = useState<Check>(CHECK_IDLE);
   const [vault, setVault] = useState<string | null>(null);
+  /** When the new vault's copying period ends (Unix seconds), fixed when its policy is built. */
+  const [endsAt, setEndsAt] = useState<number | null>(null);
   const [verified, setVerified] = useState(false);
   const [running, setRunning] = useState(false);
   // Guards the whole create, check, deposit sequence against a second click in the same frame.
@@ -135,6 +137,7 @@ export function FollowFlow({ leader }: { leader: string }) {
       let v = vault;
       if (!v) {
         const policy = buildPolicy(form); // now: the copying period starts at signing
+        setEndsAt(Number(policy.expiresAt));
         const r = await createTx.start({
           action: "create",
           label: "Create your vault",
@@ -214,7 +217,7 @@ export function FollowFlow({ leader }: { leader: string }) {
   return (
     <div className={cn("grid gap-10", showSummary && "lg:grid-cols-[minmax(0,1fr)_18rem]")}>
       <div className="flex min-w-0 flex-col gap-8">
-        <Stepper steps={STEPS} current={step} canGoBack={!signingStarted && step < 4} onSelect={setStep} />
+        <Stepper steps={STEPS} current={step} finished={step === STEPS.length - 1} canGoBack={!signingStarted && step < 4} onSelect={setStep} />
 
         {already.length > 0 && step < 4 && <AlreadyFollowing vaults={already} full={step === 0} />}
 
@@ -222,14 +225,15 @@ export function FollowFlow({ leader }: { leader: string }) {
 
         <div ref={panelRef} className="min-w-0" data-testid={`follow-step-${step}`}>
           {needsWallet ? (
-            <ConnectWalletState
-              title="Connect your wallet to continue"
-              description="Your vault is owned by the account you connect. Creating it costs a small Testnet fee and moves no funds; the deposit comes from the same wallet."
-            />
+            <ConnectPanel />
           ) : step === 0 ? (
-            <LimitsStep choice={choice} form={form} errors={errors} showErrors={tried[0]} onChoose={choose} onChange={edit} />
+            <div className="flex flex-col gap-8">
+              <LimitsStep choice={choice} form={form} errors={errors} showErrors={tried[0]} onChoose={choose} onChange={edit} />
+              {!owner && <WhatYouNeed />}
+            </div>
           ) : step === 1 ? (
             <AmountStep
+              account={owner}
               assets={assets}
               form={form}
               amount={amount}
@@ -261,15 +265,24 @@ export function FollowFlow({ leader }: { leader: string }) {
                   <TriangleAlertIcon aria-hidden="true" />
                   <AlertTitle>Switch your wallet to {IS_TESTNET ? "Testnet" : "Mainnet"} to sign</AlertTitle>
                   <AlertDescription>
-                    Your wallet is on another network, so signing is turned off. Open Varial, choose {IS_TESTNET ? "Testnet" : "Mainnet"}, then come back to
-                    this tab.
+                    Your wallet is on another network, so signing is turned off. Open {walletName(wallet.kind)}, choose {IS_TESTNET ? "Testnet" : "Mainnet"}, then
+                    come back to this tab.
                   </AlertDescription>
                 </Alert>
               )}
               <TxSteps steps={items} data-testid="tx-progress" />
             </section>
           ) : (
-            <Done leader={leader} vault={vault!} amount={amount.trim()} symbol={symbol} createTx={createTx.run?.hash} depositTx={depositTx.run?.hash} />
+            <Done
+              leader={leader}
+              vault={vault!}
+              amount={amount.trim()}
+              symbol={symbol}
+              endsAt={endsAt}
+              days={form.days.trim()}
+              createTx={createTx.run?.hash}
+              depositTx={depositTx.run?.hash}
+            />
           )}
         </div>
 
@@ -347,7 +360,7 @@ function MobileSummary({ choice, form, amount, symbol }: SummaryProps) {
   const deposit = amount && Number(amount) > 0 ? `, ${amount} ${symbol}` : "";
   return (
     <Collapsible className={cn(cardClass, "p-0 lg:hidden")} data-testid="mobile-summary">
-      <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+      <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
         <span>
           <span className="text-muted-foreground">Summary: </span>
           <span className="font-medium">
@@ -393,7 +406,7 @@ function AlreadyFollowing({ vaults, full }: { vaults: OwnedVault[]; full: boolea
       <AlertTitle>You already have {count} copying this leader</AlertTitle>
       <AlertDescription>
         <p>
-          You can add funds to{" "}
+          You can add funds to {vaults.length === 1 ? "it" : vaults.length <= 3 ? "one of them" : `one of your ${vaults.length} vaults`} (
           {shown.map((v, i) => (
             <span key={v.vault}>
               {i > 0 && (i === shown.length - 1 && vaults.length <= 3 ? " or " : ", ")}
@@ -408,7 +421,7 @@ function AlreadyFollowing({ vaults, full }: { vaults: OwnedVault[]; full: boolea
               </Link>
             </span>
           ))}
-          {vaults.length > 3 && `, or ${vaults.length - 3} more`} instead, or carry on to create another with different limits. {portfolio}.
+          {vaults.length > 3 && ` and ${vaults.length - 3} more`}) instead, or carry on to create another with different limits. {portfolio}.
         </p>
       </AlertDescription>
     </Alert>
@@ -437,6 +450,8 @@ function Done({
   vault,
   amount,
   symbol,
+  endsAt,
+  days,
   createTx,
   depositTx,
 }: {
@@ -444,6 +459,10 @@ function Done({
   vault: string;
   amount: string;
   symbol: string;
+  /** End of the copying period (Unix seconds), when known. */
+  endsAt: number | null;
+  /** The copying period in days, as chosen. */
+  days: string;
   createTx?: string;
   depositTx?: string;
 }) {
@@ -458,6 +477,11 @@ function Done({
           It holds {amount} {symbol}. The next signal this leader commits is copied into it within your limits. You can pause, change limits or withdraw from
           your vault page at any time.
         </p>
+        {endsAt !== null && (
+          <p className="mt-2 max-w-[60ch] text-muted-foreground" data-testid="follow-done-ends">
+            Copying ends {formatDateTime(endsAt)} (your time, {days === "1" ? "1 day" : `${days} days`}). Renew it from your vault page to keep copying.
+          </p>
+        )}
       </div>
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
         <dt className="text-muted-foreground">Your vault</dt>

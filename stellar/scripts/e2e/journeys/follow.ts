@@ -13,6 +13,11 @@
  *   E2E_WALLET_SECRET=S... WEB_URL=http://localhost:5181 E2E_JOURNEYS=follow pnpm e2e:web
  *
  * `E2E_FOLLOW_DRY=1` stops at the signing step without signing (for working on the pages).
+ *
+ * Also, for a newcomer from X: a visitor with no wallet sees the install notice inline, next to the
+ * Connect button they tapped (390 px); and a brand-new random Testnet account goes through "Get
+ * test funds" on the amount step (Friendbot, then a USDC trustline signed through the bridge) until
+ * the card explains where test USDC comes from. `E2E_FOLLOW_NEWCOMER=0` skips the newcomer part.
  */
 
 import { Chain } from "@sigmax/stellar-client";
@@ -20,7 +25,7 @@ import { Keypair } from "@stellar/stellar-sdk";
 import type { Page } from "playwright-core";
 
 import { loadDeployment } from "../../lib.js";
-import type { Harness, Journey, Width } from "../harness.js";
+import { installWalletBridge, type Harness, type Journey, type Width } from "../harness.js";
 
 /** A leader with signals and copied trades on Testnet. */
 const LEADER = "GB4WD4GAGH2IX2MZI5MSTTI4AU5UPOMRZDTMWKYJMQ4LLY7LCHP6EEXD";
@@ -170,8 +175,125 @@ export const followJourney: Journey = {
     // 9. A leader with no signals still gets a real profile.
     await emptyProfile(h, page, both);
     await ctx.close();
+
+    // 10. Newcomers: no wallet at all, then a brand-new account with nothing in it.
+    await noWallet(h);
+    if (process.env.E2E_FOLLOW_NEWCOMER !== "0") await newcomer(h, chain, usdc);
   },
 };
+
+/**
+ * A visitor with no wallet extension, on a phone: Connect in the step panel must answer in the
+ * panel itself (not only at the page top, scrolled out of view), and say first what is needed.
+ */
+async function noWallet(h: Harness) {
+  const where = "follow no wallet 390px";
+  const ctx = await h.context(390, { wallet: false });
+  const page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}/leaders/${LEADER}/follow`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="follow-step-0"]').waitFor();
+  if (!(await page.locator('[data-testid="follow-needs"]').count())) h.fail(where, 'no "What you need" note for a visitor without a wallet');
+  await page.locator('[data-testid="follow-continue"]').click();
+  await page.locator('[data-testid="wallet-needed"]').waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "the connect panel does not say a Stellar wallet is needed"));
+  const connect = page.locator('[data-testid="follow-step-1"] [data-testid="wallet-connect"]');
+  await connect.scrollIntoViewIfNeeded();
+  await connect.click();
+  const notice = page.locator('[data-testid="follow-wallet-error"]');
+  await notice.waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "tapping Connect without a wallet shows nothing in the panel"));
+  if (await notice.count()) {
+    const text = await notice.innerText();
+    if (!/No wallet found/.test(text) || !/Install Varial/.test(text)) h.fail(where, `the inline notice reads "${text.slice(0, 120)}"`);
+    const box = await notice.boundingBox();
+    const height = page.viewportSize()!.height;
+    if (!box || box.y < 0 || box.y > height) h.fail(where, "the inline wallet notice is not in view after the tap");
+  }
+  await page.waitForTimeout(300);
+  await h.checkNoSideScroll(page, where);
+  await h.checkA11y(page, where);
+  await h.shot(page, "follow-390-no-wallet", { fullPage: false });
+  await h.shot(page, "follow-390-no-wallet-full");
+  await ctx.close();
+}
+
+/**
+ * A brand-new Testnet account (random keypair, never funded) on the amount step: "Get test funds"
+ * funds it with Friendbot, adds the USDC trustline (signed through the test-wallet bridge), and
+ * ends on where test USDC comes from, with the amount field saying what to do next.
+ */
+async function newcomer(h: Harness, chain: Chain, usdc: string) {
+  let where = "follow newcomer";
+  const kp = Keypair.random();
+  console.log(`  newcomer account ${kp.publicKey()}`);
+  const ctx = await h.browser.newContext({ viewport: { width: 1280, height: HEIGHT[1280] }, reducedMotion: "reduce", deviceScaleFactor: 1 });
+  await installWalletBridge(ctx, kp);
+  const page = await h.page(ctx, () => where);
+  const shotBoth = async (name: string) => {
+    for (const width of [1280, 390] as const) {
+      where = `follow newcomer ${width}px ${name}`;
+      await page.setViewportSize({ width, height: HEIGHT[width] });
+      await page.locator('[data-testid="test-funds"]').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      if (width === 390) await h.checkNoSideScroll(page, where);
+      await h.checkA11y(page, where);
+      await h.shot(page, `follow-${width}-newcomer-${name}`);
+    }
+    await page.setViewportSize({ width: 1280, height: HEIGHT[1280] });
+    where = "follow newcomer";
+  };
+
+  await page.goto(`${h.baseUrl}/leaders/${LEADER}/follow`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="wallet-account"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the newcomer's test wallet did not connect"));
+  await page.locator('[data-testid="follow-continue"]').click();
+  await page.locator('[data-testid="follow-step-1"]').waitFor();
+  const card = page.locator('[data-testid="test-funds"]');
+  const stage = () => card.getAttribute("data-stage");
+  const waitStage = async (want: string, timeout: number) => {
+    await page.waitForFunction((w) => document.querySelector('[data-testid="test-funds"]')?.getAttribute("data-stage") === w, want, { timeout }).catch(() => undefined);
+    return (await stage()) === want;
+  };
+
+  if (!(await waitStage("fund", 30_000))) {
+    h.fail(where, `a new account shows test-funds stage "${await stage()}", expected "fund"`);
+    await ctx.close();
+    return;
+  }
+  const hint = await page.locator("#deposit-balance").innerText();
+  if (!/Get test USDC with the steps above/.test(hint)) h.fail(where, `the amount hint does not point at the test-funds steps: "${hint}"`);
+  await shotBoth("fund");
+
+  // 1. Friendbot.
+  await page.locator('[data-testid="test-funds-friendbot"]').click();
+  if (!(await waitStage("trust", 60_000))) {
+    h.fail(where, `after Friendbot the card shows "${await stage()}", expected "trust" (${await card.innerText().catch(() => "")})`);
+    await ctx.close();
+    return;
+  }
+  await shotBoth("trust");
+
+  // 2. The trustline, signed through the bridge.
+  await page.locator('[data-testid="test-funds-trust"]').click();
+  if (!(await waitStage("get", 90_000))) {
+    h.fail(where, `after adding USDC the card shows "${await stage()}", expected "get" (${await card.innerText().catch(() => "")})`);
+    await ctx.close();
+    return;
+  }
+  const text = await card.innerText();
+  if (!text.includes("Test USDC comes from Circle's faucet (faucet.circle.com), on Stellar Testnet.")) h.fail(where, "the card does not say where test USDC comes from");
+  if ((await page.locator('[data-testid="test-funds-faucet"]').getAttribute("href")) !== "https://faucet.circle.com") h.fail(where, "no link to Circle's faucet");
+  await page.locator('[data-testid="test-funds-check"]').click();
+  await page
+    .locator('[data-testid="test-funds-status"]', { hasText: "No USDC in your wallet yet" })
+    .waitFor({ timeout: 20_000 })
+    .catch(() => h.fail(where, '"Check again" with no USDC does not say so'));
+  const after = await page.locator("#deposit-balance").innerText();
+  if (!/Get test USDC with the steps above, then enter an amount/.test(after)) h.fail(where, `the amount step does not explain the next step: "${after}"`);
+  await shotBoth("get");
+
+  // On-chain: the account exists and trusts USDC (a balance of 0, not "no trustline").
+  const held = await chain.tokenBalance(usdc, kp.publicKey()).catch((e: unknown) => `error: ${e instanceof Error ? e.message : String(e)}`);
+  if (held !== 0n) h.fail(where, `the new account's USDC balance reads ${String(held)}, expected 0 with a trustline`);
+  await ctx.close();
+}
 
 /**
  * The e2e leader's profile, whatever it holds by now (the leader journey publishes with it), and a
@@ -243,6 +365,16 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   }
   const list = await page.locator('[data-testid="signal-list"]').innerText();
   if (/not known|skips not/i.test(list)) h.fail(where, "a signal row still says 'not known'");
+  // Decision 4: no public success rate anywhere on the profile.
+  if (/went through|success rate|\d+%/i.test(list)) h.fail(where, "the signal list still shows a success rate");
+  const signalsHeading = (await page.locator('[data-testid="signals-heading"]').innerText()).trim();
+  if (!/^(Latest \d[\d,]* of \d[\d,]* signals|\d[\d,]* signals?)$/.test(signalsHeading)) h.fail(where, `signals heading reads "${signalsHeading}"`);
+  const more = (await page.locator('[data-testid="signals-more"]:visible').innerText().catch(() => "")).trim();
+  if (signalsHeading.startsWith("Latest") && /Show all/.test(more)) h.fail(where, `"${more}" on a partial signal list ("${signalsHeading}")`);
+  // "Latest N of M": M is the same count as the "Signals committed" tile.
+  const ofTotal = /of (\d[\d,]*) signals/.exec(signalsHeading)?.[1]?.replace(/,/g, "");
+  const tile = (await page.locator('[data-testid="leader-stats"] dd').first().innerText()).replace(/,/g, "").trim();
+  if (ofTotal && ofTotal !== tile) h.fail(where, `"${signalsHeading}" while the tile says ${tile}`);
   const zero = page.locator('[data-testid="signal-row"][data-copies="0"]');
   if ((await zero.count()) > 0) {
     if (!(await page.locator('[data-testid="zero-copies-note"]').count())) h.fail(where, "0-copy signals without the footnote");

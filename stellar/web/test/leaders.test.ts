@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import { deployment } from "@/lib/deployment";
+import * as leaders from "@/lib/leaders";
 import {
-  copyRate,
   filterLeaders,
   fundsShare,
   indexProgress,
   isIndexing,
-  plainPercent,
+  notCopied,
+  reasonsLine,
   signalOutcome,
+  signalReasons,
   signalScale,
+  signalsHeading,
   sortLeaders,
+  tradeSignalLabel,
   tradeView,
   verifiedDomain,
   type LeaderIdentity,
@@ -29,7 +33,15 @@ const A = leader("GAAA", 1, "500", "2026-12-06T10:00:00Z");
 const B = leader("GBBB", 5, "100", "2026-12-06T09:00:00Z");
 const C = leader("GCCC", 5, "900", null);
 
-const signal = (vaults: LeaderSignal["vaults"]): LeaderSignal => ({ commitment: "ab", seq: 1, committedAt: "2026-12-06T10:00:00Z", ledger: 1, tx: "cd", vaults });
+const signal = (vaults: LeaderSignal["vaults"], extra: Partial<LeaderSignal> = {}): LeaderSignal => ({
+  commitment: "ab",
+  seq: 1,
+  committedAt: "2026-12-06T10:00:00Z",
+  ledger: 1,
+  tx: "cd",
+  vaults,
+  ...extra,
+});
 
 describe("directory", () => {
   it("sorts by followers, funds and recent activity with stable tie-breaks", () => {
@@ -52,15 +64,51 @@ describe("directory", () => {
 });
 
 describe("signals", () => {
-  it("computes copies that went through over relay-run signals only", () => {
-    const rate = copyRate([
-      signal({ submitted: 48, skipped: 1, failed: 1, source: "relay" }),
-      signal({ submitted: 50, skipped: null, failed: null, source: "chain" }),
-      signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" }),
-    ])!;
-    expect(rate).toEqual({ submitted: 50, total: 52, ratio: 50 / 52, signals: 2 });
-    expect(copyRate([signal({ submitted: 50, skipped: null, failed: null, source: "chain" })])).toBeNull();
-    expect(copyRate([signal({ submitted: 0, skipped: 0, failed: 0, source: "relay" })])).toBeNull();
+  it("never computes a public success rate (decision 4)", () => {
+    expect("copyRate" in leaders).toBe(false);
+    expect("plainPercent" in leaders).toBe(false);
+  });
+
+  it("says 'Latest N of M' only when the list is partial, and works without a total", () => {
+    expect(signalsHeading(20, 26)).toBe("Latest 20 of 26 signals");
+    expect(signalsHeading(20, 20)).toBe("20 signals");
+    expect(signalsHeading(1)).toBe("1 signal");
+    // An older relay sends no signalsTotal: the count shown, never "all".
+    expect(signalsHeading(20, undefined)).toBe("20 signals");
+    expect(signalsHeading(200, 1_218)).toBe("Latest 200 of 1,218 signals");
+  });
+
+  it("puts the relay's reason counts into words, and says nothing without them", () => {
+    const s = signal({ submitted: 0, skipped: 3, failed: 1, source: "relay" }, { reasons: { price_band: 1, no_balance: 2, other: 1 } });
+    expect(signalReasons(s).map((r) => [r.reason, r.count])).toEqual([
+      ["no_balance", 2],
+      ["price_band", 1],
+      ["other", 1],
+    ]);
+    expect(reasonsLine(s)).toBe(
+      "Why vaults did not copy it: the vault held none of the asset to sell (2 vaults); the pool price was too far from the oracle price (1 vault); the copy did not go through (1 vault).",
+    );
+    // Absent (no outcomes kept), `{}` (every vault copied) or zero counts: no line at all.
+    expect(reasonsLine(signal({ submitted: 0, skipped: 2, failed: 0, source: "relay" }))).toBeNull();
+    expect(reasonsLine(signal({ submitted: 0, skipped: null, failed: null, source: "chain" }))).toBeNull();
+    expect(reasonsLine(signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }, { reasons: {} }))).toBeNull();
+    expect(reasonsLine(signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }, { reasons: { paused: 0 } }))).toBeNull();
+    // A code this app does not know yet counts as "another reason", never as free text.
+    const unknown = signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { reasons: { brand_new: 1 } as never });
+    expect(reasonsLine(unknown)).toBe("Why vaults did not copy it: the copy did not go through (1 vault).");
+  });
+
+  it("counts copies not made over relay-run signals, newest first", () => {
+    const list = [
+      signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" }, { seq: 9 }),
+      signal({ submitted: 0, skipped: null, failed: null, source: "chain" }, { seq: 8 }),
+      signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { seq: 7 }),
+      signal({ submitted: 1, skipped: 1, failed: 1, source: "relay" }, { seq: 5 }),
+    ];
+    const m = notCopied(list)!;
+    expect(m.count).toBe(3);
+    expect(m.first.seq).toBe(7);
+    expect(notCopied([signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" })])).toBeNull();
   });
 
   it("describes one signal's outcome", () => {
@@ -94,10 +142,9 @@ describe("signals", () => {
     for (const o of [chain, skipped, none]) expect(o.headline).not.toMatch(/not known/);
   });
 
-  it("scales bars to the busiest signal and states rates without a sign", () => {
+  it("scales bars to the busiest signal", () => {
     expect(signalScale([signal({ submitted: 2, skipped: 1, failed: null, source: "relay" }), signal({ submitted: 0, skipped: null, failed: null, source: "chain" })])).toBe(3);
     expect(signalScale([])).toBe(1);
-    expect(plainPercent(50 / 52)).toBe("96%");
   });
 });
 
@@ -184,5 +231,18 @@ describe("verified domain", () => {
       expect(verifiedDomain(id({ homeDomain: bad }), G), String(bad)).toBeNull();
     }
     expect(verifiedDomain(id({ homeDomain: "xn--bcher-kva.example" }), G)?.domain).toBe("xn--bcher-kva.example");
+  });
+});
+
+describe("trade signal labels", () => {
+  const map = (c: string) => (c === "known" ? "Signal 3" : undefined);
+  it("uses the relay's signalSeq first, then the caller's map, else nothing", () => {
+    expect(tradeSignalLabel({ signal: "known", signalSeq: 6 }, map)).toBe("Signal 6");
+    expect(tradeSignalLabel({ signal: "f548", signalSeq: 0 })).toBe("Signal 0");
+    // An older relay (no field) or an unindexed signal (null): fall back.
+    expect(tradeSignalLabel({ signal: "known" }, map)).toBe("Signal 3");
+    expect(tradeSignalLabel({ signal: "known", signalSeq: null }, map)).toBe("Signal 3");
+    expect(tradeSignalLabel({ signal: "f548" }, map)).toBeUndefined();
+    expect(tradeSignalLabel({ signal: "f548", signalSeq: null })).toBeUndefined();
   });
 });

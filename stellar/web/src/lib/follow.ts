@@ -142,3 +142,38 @@ export function dailyLine(e: Pick<WorkedExample, "dailyTrades" | "dailyUsd" | "d
   if (e.dailyUsd < e.depositUsd) return `In any 24 hours: at most ${buys}, adding up to at most ${cap} of your ${deposit}.`;
   return `In any 24 hours: at most ${buys}, each spending only part of what the vault holds at the time. With ${deposit} in it, your ${cap} daily cap would matter only for a larger vault.`;
 }
+
+// -- test funds ----------------------------------------------------------------------------------
+
+/** What a Testnet account has of what it needs to deposit an issued asset (USDC). */
+export interface TestFundsStatus {
+  /** The account exists on the network (Friendbot or a payment created it). */
+  funded: boolean;
+  /** It has a trustline to the asset, so it can hold it. */
+  trusted: boolean;
+  /** Its balance of the asset, base units; 0 without a trustline. */
+  balance: bigint;
+}
+
+/**
+ * The next thing the account needs: `fund` (test XLM from Friendbot), `trust` (add the asset to the
+ * wallet), `get` (test USDC from the faucet), or `ready` (it holds some).
+ */
+export type TestFundsStage = "fund" | "trust" | "get" | "ready";
+
+export function testFundsStage(s: TestFundsStatus): TestFundsStage {
+  if (!s.funded) return "fund";
+  if (!s.trusted) return "trust";
+  return s.balance > 0n ? "ready" : "get";
+}
+
+/**
+ * Friendbot's answer, read: `funded` (it created the account), `exists` (the account was already
+ * there, which is just as good), or `failed`. Friendbot answers 400 with `op_already_exists` (or
+ * `createAccountAlreadyExist`) for an account it cannot create because it exists.
+ */
+export function friendbotOutcome(status: number, body: string): "funded" | "exists" | "failed" {
+  if (status >= 200 && status < 300) return "funded";
+  if (/op_already_exists|createAccountAlreadyExist|already exists/i.test(body)) return "exists";
+  return "failed";
+}

@@ -62,7 +62,7 @@ export interface TxProblem {
 }
 
 /** Every write the app signs. Contract errors are read in the light of the action. */
-export type TxAction = "create" | "deposit" | "withdraw" | "pause" | "resume" | "limits" | "renew" | "propose" | "cancel" | "accept" | "commit";
+export type TxAction = "create" | "deposit" | "withdraw" | "pause" | "resume" | "limits" | "renew" | "propose" | "cancel" | "accept" | "commit" | "trust";
 
 /** What each action does, as the end of "Could not …" and "Try again to …". */
 export const TX_VERB: Record<TxAction, string> = {
@@ -77,6 +77,7 @@ export const TX_VERB: Record<TxAction, string> = {
   cancel: "cancel the proposal",
   accept: "accept ownership",
   commit: "commit the signal",
+  trust: "add the asset to your wallet",
 };
 
 const VAULT_OWNER_ACTIONS: TxAction[] = ["deposit", "withdraw", "pause", "resume", "limits", "renew", "propose", "cancel"];

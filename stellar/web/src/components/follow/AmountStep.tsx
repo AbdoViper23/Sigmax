@@ -1,5 +1,6 @@
 import { TriangleAlertIcon } from "lucide-react";
 
+import { TestFunds, useTestFunds } from "@/components/sigmax/TestFunds";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
@@ -19,6 +20,7 @@ const QUOTE = "USDC";
  * to move from the wallet into the vault, with the worked example on that amount.
  */
 export function AmountStep({
+  account,
   assets,
   form,
   amount,
@@ -30,6 +32,8 @@ export function AmountStep({
   onAsset,
   onAmount,
 }: {
+  /** The connected account, which the deposit comes from. */
+  account: string | null;
   assets: AssetConfig[];
   form: PolicyForm;
   amount: string;
@@ -44,6 +48,9 @@ export function AmountStep({
 }) {
   const symbol = assets.find((a) => a.token === form.fundingAsset)?.symbol ?? "";
   const shown = !!error && (showError || amount.trim() !== "");
+  // A new Testnet account: no XLM, no USDC trustline or no USDC yet. The card says what to do next.
+  const funds = useTestFunds(account, symbol);
+  const needsFunds = funds.stage !== undefined && funds.stage !== "ready";
   return (
     <div className="flex flex-col gap-8">
       <section aria-labelledby="amount-title" className="flex flex-col gap-6">
@@ -89,6 +96,8 @@ export function AmountStep({
           )}
         </Field>
 
+        {funds.applies && <TestFunds account={account} symbol={symbol} />}
+
         <Field data-invalid={shown || undefined} className="max-w-sm">
           <FieldLabel htmlFor="deposit-amount">Amount to deposit</FieldLabel>
           <InputGroup>
@@ -116,7 +125,9 @@ export function AmountStep({
             </InputGroupAddon>
           </InputGroup>
           <FieldDescription id="deposit-balance" className="tabular-nums">
-            {balanceError ? (
+            {needsFunds ? (
+              `Your wallet holds no ${symbol} yet. Get test ${symbol} with the steps above, then enter an amount.`
+            ) : balanceError ? (
               `Your wallet balance could not be read: ${balanceError}`
             ) : balance === undefined ? (
               "Reading your wallet balance…"

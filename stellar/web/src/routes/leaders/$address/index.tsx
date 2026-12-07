@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRightIcon, SproutIcon } from "lucide-react";
-import { useCallback, useMemo } from "react";
+import { Fragment, useCallback, useMemo } from "react";
 
 import { IndexingState } from "@/components/leaders/IndexingState";
 import { ShareActions } from "@/components/leaders/ShareActions";
@@ -11,6 +11,7 @@ import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { Usd } from "@/components/sigmax/Amount";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
+import { CopyButton } from "@/components/sigmax/CopyButton";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { NoResultsYet } from "@/components/sigmax/RiskList";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
@@ -101,12 +102,19 @@ function Intro({ address }: { address: string }) {
           How it works
         </Link>
       </p>
-      <p className="max-w-[75ch] text-muted-foreground">
-        Check that the leader links this exact address from their own X or Telegram:{" "}
-        <code className="rounded bg-background px-1 py-0.5 font-mono text-xs break-all text-foreground" translate="no" data-testid="leader-full-address">
-          {address}
+      <p className="max-w-[75ch] text-muted-foreground">Check that the leader links this exact address from their own X or Telegram:</p>
+      <div className="flex min-w-0 items-start gap-1">
+        {/* Groups of 4 to compare by eye; copying the text gives the address without spaces. */}
+        <code className="min-w-0 rounded bg-background px-1.5 py-1 font-mono text-xs leading-relaxed text-foreground" translate="no" data-testid="leader-full-address">
+          {address.match(/.{1,4}/g)!.map((g, i) => (
+            <Fragment key={i}>
+              {i > 0 && <wbr />}
+              <span className="mr-[0.6ch] last:mr-0">{g}</span>
+            </Fragment>
+          ))}
         </code>
-      </p>
+        <CopyButton value={address} label="Copy the full address" />
+      </div>
     </aside>
   );
 }
@@ -136,7 +144,7 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
         </div>
       ) : (
         <>
-          {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} />}
+          {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} total={leader.signalsTotal ?? leader.signals} />}
           <TradeTable
             trades={leader.recentTrades}
             perspective="leader"

@@ -18,7 +18,8 @@ const origin = (url: string) => new URL(url).origin;
  * and inline styles, and HMR talks over `ws:`, none of which a strict policy allows. The build
  * emits only external scripts and stylesheets, so scripts need no `unsafe-*` source.
  *
- * `connect-src` lists the Soroban RPC of the deployment file and the relay (`VITE_RELAY_URL`);
+ * `connect-src` lists the Soroban RPC of the deployment file and the relay (`VITE_RELAY_URL`), and
+ * on Testnet Friendbot (the "Get test funds" card);
  * `img-src` adds the share origin (`VITE_SHARE_ORIGIN`, default the relay) for the studio's preview
  * of a leader's link card.
  * The wallet extension talks to the page by `postMessage`, and Stellar Expert is only linked, so
@@ -35,18 +36,20 @@ const origin = (url: string) => new URL(url).origin;
 function contentSecurityPolicy(relayUrl: string | undefined, shareOrigin: string | undefined): Plugin {
   const deployment = JSON.parse(
     readFileSync(fileURLToPath(new URL("../deployments/testnet.json", import.meta.url)), "utf-8"),
-  ) as { rpcUrl: string };
+  ) as { rpcUrl: string; network: string };
   // The relay's default address answers on both loopback names.
   const relay = relayUrl ? [origin(relayUrl)] : [origin(DEFAULT_RELAY_URL), "http://localhost:8788"];
   // The studio shows the leader's link preview image, served at the share origin (default: the relay).
   const share = shareOrigin ? [origin(shareOrigin)] : relay;
+  // Testnet only: the "Get test funds" card calls Friendbot to create a new account.
+  const friendbot = deployment.network === "testnet" ? " https://friendbot.stellar.org" : "";
   const policy = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self'",
     `img-src 'self' data: ${[...new Set(share)].join(" ")}`,
     "font-src 'self'",
-    `connect-src 'self' ${origin(deployment.rpcUrl)} ${relay.join(" ")}`,
+    `connect-src 'self' ${origin(deployment.rpcUrl)} ${relay.join(" ")}${friendbot}`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

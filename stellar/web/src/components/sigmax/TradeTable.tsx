@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateTime, formatPrice, formatRelative, plural, shortAddress } from "@/lib/format";
-import { tradeView } from "@/lib/leaders";
+import { tradeSignalLabel, tradeView } from "@/lib/leaders";
 import type { CopiedTrade } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 
@@ -34,8 +34,9 @@ export interface TradeTableProps {
    */
   initial?: { wide?: number; narrow?: number };
   /**
-   * The signal each trade copied, as a short label ("Signal 12"), from its commitment. Return
-   * undefined when not known; the commitment's first characters show instead.
+   * The signal each trade copied, as a short label ("Signal 12"), from its commitment, for trades
+   * the relay sent without `signalSeq` (which always wins). Return undefined when not known; the
+   * commitment's first characters show instead.
    */
   signalLabel?: (commitment: string) => string | undefined;
   /** The heading level and text. Defaults to an h2 that counts the trades ("Latest 50 of 218 copied trades"). */
@@ -127,7 +128,7 @@ export function TradeTable({
                   <TableRow key={`${t.tx}-${t.vault}`} data-testid="trade-row">
                     <TableCell className="py-2.5 pl-5">
                       <div className="flex flex-col">
-                        <SignalName commitment={t.signal} label={signalLabel?.(t.signal)} />
+                        <SignalName commitment={t.signal} label={tradeSignalLabel(t, signalLabel)} />
                         <When at={t.at} className="text-xs" />
                       </div>
                     </TableCell>
@@ -175,7 +176,7 @@ export function TradeTable({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
                   <span className="flex flex-wrap items-center gap-x-3">
-                    <SignalName commitment={t.signal} label={signalLabel?.(t.signal)} />
+                    <SignalName commitment={t.signal} label={tradeSignalLabel(t, signalLabel)} />
                     {showVault && (
                       <span>
                         Vault <VaultLink vault={t.vault} />
@@ -195,6 +196,7 @@ export function TradeTable({
             all={all}
             expanded={expanded}
             onToggle={() => setExpanded((e) => !e)}
+            data-testid="trades-more"
           />
         </>
       )}
@@ -203,23 +205,27 @@ export function TradeTable({
 }
 
 /**
- * "Show 40 more" (or "Show all 12" when every trade is here), worded for each layout, and only in
- * a layout that hides rows; "Show fewer" once open.
+ * "Show 40 more" (or "Show all 12" when every item is here), worded for each layout, and only in
+ * a layout that hides rows; "Show fewer" once open. Shared by the trade table and the profile's
+ * signal list, so both lists say "all" only when the list is complete.
  */
-function MoreButton({
+export function MoreButton({
   count,
   wideLimit,
   narrowLimit,
   all,
   expanded,
   onToggle,
+  "data-testid": testId,
 }: {
   count: number;
   wideLimit?: number;
   narrowLimit?: number;
+  /** Every item exists in the list (none left on the relay). */
   all: boolean;
   expanded: boolean;
   onToggle: () => void;
+  "data-testid"?: string;
 }) {
   const hiddenWide = wideLimit === undefined ? 0 : Math.max(0, count - wideLimit);
   const hiddenNarrow = narrowLimit === undefined ? 0 : Math.max(0, count - narrowLimit);
@@ -231,7 +237,7 @@ function MoreButton({
       className={cn("self-start", hiddenWide === 0 && "md:hidden", hiddenNarrow === 0 && "max-md:hidden")}
       onClick={onToggle}
       aria-expanded={expanded}
-      data-testid="trades-more"
+      data-testid={testId}
     >
       {expanded ? (
         "Show fewer"

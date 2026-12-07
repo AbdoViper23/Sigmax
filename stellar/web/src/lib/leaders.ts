@@ -1,13 +1,16 @@
 /**
- * Pure helpers for the leader directory and profile: search and sort, per-signal copy counts,
- * the share of copies that went through, how a copied trade reads (side, pair, price), the
- * relay's indexing progress, and the leader's verified domain. Every number comes from the relay's
+ * Pure helpers for the leader directory and profile: search and sort, per-signal copy counts and
+ * the reasons vaults did not copy, how a copied trade reads (side, pair, price, signal number), the
+ * relay's indexing progress, and the leader's verified domain. No success rate is computed: a skip
+ * by a follower vault's own rules is not a miss (decision 4). Every number comes from the relay's
  * read API, which derives it from chain data; nothing here invents one.
  */
 
 import { useQuery } from "@tanstack/react-query";
 
+import { REASON_TEXT, reasonText, type ReasonCode } from "./copy";
 import { symbolFor } from "./deployment";
+import { plural } from "./format";
 import { qk } from "./queries";
 import type { CopiedTrade, IndexStatus, LeaderSignal, LeaderSummary } from "./relay";
 import { RelayError, request } from "./relay";
@@ -60,38 +63,61 @@ export function fundsShare(list: readonly LeaderSummary[]): Map<string, number> 
 
 // -- signals -------------------------------------------------------------------------------------
 
-export interface CopyRate {
-  submitted: number;
-  /** submitted + skipped + failed. */
-  total: number;
-  /** submitted / total, 0..1. */
-  ratio: number;
-  /** How many signals the rate covers (only those this relay ran itself). */
-  signals: number;
+/**
+ * The heading of a leader's signal list: "Latest 20 of 26 signals" when the relay lists only the
+ * latest of them, else "26 signals" ("all" is said only when every signal is listed). Without a
+ * total, the count of those shown.
+ */
+export function signalsHeading(shown: number, total?: number): string {
+  if (total !== undefined && total > shown) return `Latest ${shown.toLocaleString("en-US")} of ${plural(total, "signal")}`;
+  return plural(shown, "signal");
+}
+
+const isReason = (code: string): code is ReasonCode => Object.prototype.hasOwnProperty.call(REASON_TEXT, code);
+
+/**
+ * A signal's reasons as `{ reason, count }`, most frequent first (codes the app does not know yet
+ * count as "other"). Empty when the relay sent none: a chain-only signal, or an older relay.
+ */
+export function signalReasons(s: Pick<LeaderSignal, "reasons">): { reason: ReasonCode; count: number }[] {
+  const counts = new Map<ReasonCode, number>();
+  for (const [code, n] of Object.entries(s.reasons ?? {})) {
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) continue;
+    const reason = isReason(code) ? code : "other";
+    counts.set(reason, (counts.get(reason) ?? 0) + Math.floor(n));
+  }
+  const order = Object.keys(REASON_TEXT);
+  return [...counts]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || order.indexOf(a.reason) - order.indexOf(b.reason));
 }
 
 /**
- * Share of vault copies that went through, over the signals whose every vault outcome is known
- * (`source: "relay"`). Signals known only from the chain have no skipped or failed count and are
- * left out rather than counted as perfect. Null when no signal qualifies or no vault was tried.
+ * The reasons in words, for a signal row, through the shared public wording (`reasonText`): "Why
+ * vaults did not copy it: the vault held none of the asset to sell (2 vaults); the pool price was
+ * too far from the oracle price (1 vault)." Null when no reason is known (absent, or `{}` when every
+ * vault copied), so the row says nothing it cannot back.
  */
-export function copyRate(signals: readonly LeaderSignal[]): CopyRate | null {
-  let submitted = 0;
-  let total = 0;
-  let counted = 0;
-  for (const s of signals) {
-    if (s.vaults.source !== "relay" || s.vaults.skipped === null || s.vaults.failed === null) continue;
-    counted++;
-    submitted += s.vaults.submitted;
-    total += s.vaults.submitted + s.vaults.skipped + s.vaults.failed;
-  }
-  if (counted === 0 || total === 0) return null;
-  return { submitted, total, ratio: submitted / total, signals: counted };
+export function reasonsLine(s: Pick<LeaderSignal, "reasons">): string | null {
+  const parts = signalReasons(s);
+  if (parts.length === 0) return null;
+  return `Why vaults did not copy it: ${parts.map((p) => `${reasonText(p.reason, "public")} (${plural(p.count, "vault")})`).join("; ")}.`;
 }
 
-/** A ratio as a whole percentage without a sign: 0.9615 -> "96%". */
-export function plainPercent(ratio: number): string {
-  return new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 0 }).format(ratio);
+/**
+ * Vaults that skipped or failed, over the signals the relay ran itself, and the newest such
+ * signal, for the list's lead line ("2 copies were not made: see Signal 7"). Null when there are none.
+ */
+export function notCopied(signals: readonly LeaderSignal[]): { count: number; first: LeaderSignal } | null {
+  let count = 0;
+  let first: LeaderSignal | null = null;
+  for (const s of signals) {
+    const n = (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0);
+    if (s.vaults.source !== "relay" || n === 0) continue;
+    count += n;
+    first ??= s;
+  }
+  return first ? { count, first } : null;
 }
 
 export type OutcomeTone = "success" | "warning" | "danger";
@@ -146,6 +172,15 @@ export function signalScale(signals: readonly LeaderSignal[]): number {
 }
 
 // -- trades --------------------------------------------------------------------------------------
+
+/**
+ * The signal a copied trade came from, as "Signal 6": the relay's own number (`signalSeq`) first,
+ * then `fallback` (for example the profile's map of listed signals); undefined when neither knows.
+ */
+export function tradeSignalLabel(t: Pick<CopiedTrade, "signal" | "signalSeq">, fallback?: (commitment: string) => string | undefined): string | undefined {
+  if (typeof t.signalSeq === "number" && Number.isSafeInteger(t.signalSeq) && t.signalSeq >= 0) return `Signal ${t.signalSeq}`;
+  return fallback?.(t.signal);
+}
 
 export interface TradeView {
   /** "Buy" when the vault spent USDC (or another quote), "Sell" when it received it. */

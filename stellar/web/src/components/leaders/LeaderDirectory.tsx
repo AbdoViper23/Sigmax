@@ -84,7 +84,7 @@ export function LeaderDirectory({ leaders, all, sort }: { leaders: LeaderSummary
         {leaders.map((l) => (
           <li
             key={l.address}
-            className="relative rounded-xl border bg-card p-4 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50"
+            className="relative rounded-xl border bg-card p-4 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-offset-2 has-[a:focus-visible]:ring-offset-background"
             data-testid={`leader-${l.address}`}
           >
             <div className="flex items-center justify-between gap-3">
@@ -152,7 +152,7 @@ function FundsBar({ value, share, align = "start" }: { value: string; share: num
     <div className={cn("flex flex-col gap-1.5", align === "end" && "items-end")}>
       <Usd value={value} className="font-medium" />
       <div className="h-1 w-full max-w-40 overflow-hidden rounded-full bg-muted" aria-hidden="true" title={BAR_SCALE}>
-        <div className={cn("h-full rounded-full bg-primary", share === 0 && "hidden", align === "end" && "ml-auto")} style={{ width: `${Math.max(share * 100, 2)}%` }} />
+        <div className={cn("h-full rounded-full bg-primary", share === 0 && "hidden")} style={{ width: `${Math.max(share * 100, 2)}%` }} />
       </div>
     </div>
   );

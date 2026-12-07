@@ -9,6 +9,7 @@
  * milliseconds; read-API times are ISO-8601 strings. `toDate` in `format.ts` reads all of them.
  */
 
+import type { ReasonCode } from "./copy";
 import { RELAY_URL } from "./deployment";
 
 // -- wire types: existing API -------------------------------------------------------------------
@@ -107,13 +108,23 @@ export interface LeaderSignal {
    * `source: "chain"`: only swaps seen on-chain are known; `skipped` and `failed` are null.
    */
   vaults: { submitted: number; skipped: number | null; failed: number | null; source: "relay" | "chain" };
+  /**
+   * How many vaults did not copy it, per reason code (skipped or failed). Absent: no outcomes were
+   * kept for this signal (chain-only, or an older relay). `{}`: every vault copied it.
+   */
+  reasons?: Partial<Record<OutcomeReason, number>>;
 }
+
+/** Why a vault did not copy a signal: the relay's fixed reason codes, defined once in `copy.ts`. */
+export type OutcomeReason = ReasonCode;
 
 /** A copied trade: one swap a vault made on a leader's signal. */
 export interface CopiedTrade {
   vault: string;
   /** Commitment (hex) of the signal it copied. */
   signal: string;
+  /** That signal's number in the leader's record ("Signal 6"); null when it is before the indexed history, absent on older relays. */
+  signalSeq?: number | null;
   leader: string;
   pool: string;
   tokenIn: string;
@@ -137,6 +148,8 @@ export interface LeaderDetail extends LeaderSummary {
   homeDomain: string | null;
   /** True when that domain's stellar.toml lists this address in `ACCOUNTS` (SEP-1). False until checked. */
   verified: boolean;
+  /** Every signal of this leader (same as `signals`); `recentSignals` may list only the latest of them. Absent on older relays. */
+  signalsTotal?: number;
   recentSignals: LeaderSignal[];
   recentTrades: CopiedTrade[];
 }

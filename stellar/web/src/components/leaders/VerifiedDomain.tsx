@@ -11,6 +11,10 @@ import { cn } from "@/lib/utils";
  * check passed (`useVerifiedDomain`); nothing otherwise, never an "unverified" badge. The line is
  * a button: hovering, focusing or tapping it explains what the check proves and when it ran. In
  * the directory it sits above the row's stretched link (`relative z-10`), like the copy button.
+ *
+ * The domain is never shortened (decision 3): the end of a name is what identifies it, so a long
+ * one wraps instead. `compact` (the directory) drops the "verified by stellar.toml" words for the
+ * check icon, which keeps "verified" in the accessible name, so the domain gets the width.
  */
 export function VerifiedDomain({ address, compact = false, className }: { address: string; compact?: boolean; className?: string }) {
   const verified = useVerifiedDomain(address);
@@ -26,20 +30,21 @@ export function VerifiedDomainBadge({ verified, compact = false, className }: { 
         openOnHover
         delay={150}
         className={cn(
-          "relative z-10 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-11",
-          // A table cell grows with its content: cap the badge there, the domain truncates first.
-          compact ? "text-xs sm:max-w-72" : "text-sm",
+          "relative z-10 inline-flex max-w-full min-w-0 items-start gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background max-sm:min-h-11 max-sm:items-center",
+          compact ? "text-xs" : "text-sm",
           className,
         )}
         aria-label={`${domain} · verified by stellar.toml`}
         data-testid="verified-domain"
       >
-        <BadgeCheckIcon aria-hidden="true" className={cn("shrink-0 text-primary", compact ? "size-3.5" : "size-4")} />
-        {/* A long domain (up to 32 characters) shortens; "verified by stellar.toml" always shows. */}
-        <span className="min-w-0 truncate font-medium text-foreground" translate="no" title={domain}>
-          {domain}
+        <BadgeCheckIcon aria-hidden="true" className={cn("shrink-0 text-primary", compact ? "mt-px size-3.5" : "mt-0.5 size-4")} />
+        <span className="min-w-0">
+          {/* Never truncated: a long domain wraps, anywhere, so its end always shows. */}
+          <span className="font-medium break-all text-foreground" translate="no" data-testid="verified-domain-name">
+            {domain}
+          </span>
+          {!compact && <span className="text-muted-foreground"> · verified by stellar.toml</span>}
         </span>
-        <span className="shrink-0 whitespace-nowrap text-muted-foreground">· verified by stellar.toml</span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] gap-2" data-testid="verified-domain-detail">
         <p className="font-medium">

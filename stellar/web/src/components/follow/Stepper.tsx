@@ -10,11 +10,14 @@ import { cn } from "@/lib/utils";
 export function Stepper({
   steps,
   current,
+  finished = false,
   canGoBack,
   onSelect,
 }: {
   steps: readonly string[];
   current: number;
+  /** The flow is complete: the current (last) step shows a check like the others. */
+  finished?: boolean;
   canGoBack: boolean;
   onSelect: (index: number) => void;
 }) {
@@ -22,13 +25,13 @@ export function Stepper({
     <nav aria-label="Steps to copy this leader">
       <ol className="flex items-center gap-2 sm:gap-3">
         {steps.map((label, i) => {
-          const done = i < current;
+          const done = i < current || (finished && i === current);
           const active = i === current;
           const dot = (
             <span
               className={cn(
                 "flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium tabular-nums transition-colors",
-                active && "border-foreground bg-foreground text-background",
+                active && !done && "border-foreground bg-foreground text-background",
                 done && "border-primary bg-primary text-primary-foreground",
                 !active && !done && "bg-card text-muted-foreground",
               )}
@@ -44,11 +47,11 @@ export function Stepper({
           );
           return (
             <li key={label} className="flex min-w-0 items-center gap-2 sm:gap-3" aria-current={active ? "step" : undefined}>
-              {done && canGoBack ? (
+              {done && !active && canGoBack ? (
                 <button
                   type="button"
                   onClick={() => onSelect(i)}
-                  className="flex items-center gap-2 rounded-md outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="flex items-center gap-2 rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                   aria-label={`Step ${i + 1}, ${label}: done. Go back to it`}
                 >
                   {dot}
