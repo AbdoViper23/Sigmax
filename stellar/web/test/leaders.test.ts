@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { deployment } from "@/lib/deployment";
-import { copyRate, filterLeaders, fundsShare, indexProgress, isIndexing, signalOutcome, sortLeaders, tradeView } from "@/lib/leaders";
+import { copyRate, filterLeaders, fundsShare, indexProgress, isIndexing, plainPercent, signalOutcome, signalScale, sortLeaders, tradeView } from "@/lib/leaders";
 import { RelayError, type CopiedTrade, type IndexStatus, type LeaderSignal, type LeaderSummary } from "@/lib/relay";
 
 const leader = (address: string, followers: number, usd: string, last: string | null): LeaderSummary => ({
@@ -51,10 +51,38 @@ describe("signals", () => {
   });
 
   it("describes one signal's outcome", () => {
-    expect(signalOutcome(signal({ submitted: 1, skipped: null, failed: null, source: "chain" })).headline).toBe("1 copy seen on-chain");
+    const one = signalOutcome(signal({ submitted: 1, skipped: null, failed: null, source: "chain" }));
+    expect(one.headline).toBe("1 copy seen on-chain");
+    expect(one.parts).toEqual([{ label: "copied", count: 1, tone: "success" }]);
     const o = signalOutcome(signal({ submitted: 3, skipped: 1, failed: 0, source: "relay" }));
     expect(o.headline).toBe("3 of 4 vaults copied");
-    expect(o.parts.map((p) => p.count)).toEqual([3, 1, 0]);
+    // Only segments with a count: never an empty one.
+    expect(o.parts.map((p) => [p.label, p.count])).toEqual([
+      ["copied", 3],
+      ["skipped", 1],
+    ]);
+    expect(o.zero).toBe(false);
+  });
+
+  it("says what is proven when no vault copied, never 'skips not known', with no bar", () => {
+    const chain = signalOutcome(signal({ submitted: 0, skipped: null, failed: null, source: "chain" }));
+    expect(chain).toEqual({ headline: "No copies seen on-chain", parts: [], zero: true, known: false });
+
+    const skipped = signalOutcome(signal({ submitted: 0, skipped: 2, failed: 1, source: "relay" }));
+    expect(skipped.headline).toBe("0 of 3 vaults copied");
+    expect(skipped.zero).toBe(true);
+    expect(skipped.parts.map((p) => p.label)).toEqual(["skipped", "failed"]);
+
+    const none = signalOutcome(signal({ submitted: 0, skipped: 0, failed: 0, source: "relay" }));
+    expect(none).toEqual({ headline: "No vault was following when it ran", parts: [], zero: true, known: true });
+
+    for (const o of [chain, skipped, none]) expect(o.headline).not.toMatch(/not known/);
+  });
+
+  it("scales bars to the busiest signal and states rates without a sign", () => {
+    expect(signalScale([signal({ submitted: 2, skipped: 1, failed: null, source: "relay" }), signal({ submitted: 0, skipped: null, failed: null, source: "chain" })])).toBe(3);
+    expect(signalScale([])).toBe(1);
+    expect(plainPercent(50 / 52)).toBe("96%");
   });
 });
 
@@ -69,11 +97,20 @@ describe("trades", () => {
     expect(v.side).toBe("Sell");
     expect(v.asset).toBe("XLM");
     expect(v.price).toBeCloseTo(0.11319, 4);
+    expect(v.bound).toBe("exact");
   });
 
-  it("reads a buy and an unknown output", () => {
-    const t: CopiedTrade = { ...base, tokenIn: usdc, tokenOut: xlm, amountIn: "50000000", amountOut: null };
-    expect(tradeView(t)).toEqual({ side: "Buy", asset: "XLM", quote: "USDC", price: null });
+  it("reads a buy with an unknown output as a bound from the vault's floor", () => {
+    const t: CopiedTrade = { ...base, tokenIn: usdc, tokenOut: xlm, amountIn: "50000000", amountOut: null, minOut: "400000000" };
+    expect(tradeView(t)).toEqual({ side: "Buy", asset: "XLM", quote: "USDC", price: 0.125, bound: "at most" });
+    expect(tradeView({ ...t, minOut: "0" }).price).toBeNull();
+  });
+
+  it("reads a sell with an unknown output as an 'at least' price", () => {
+    const t: CopiedTrade = { ...base, tokenIn: xlm, tokenOut: usdc, amountIn: "100000000", amountOut: null, minOut: "11000000" };
+    const v = tradeView(t);
+    expect(v.bound).toBe("at least");
+    expect(v.price).toBeCloseTo(0.11, 6);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { deploymentAssets, deployment } from "@/lib/deployment";
-import { matchingPreset, PRESETS, presetForm, workedExample } from "@/lib/follow";
+import { dailyLine, matchingPreset, PRESETS, presetForm, workedExample } from "@/lib/follow";
 import { buildPolicy, MAX_BAND_PCT, policyErrors } from "@/lib/policy";
 
 const LEADER = "GB4WD4GAGH2IX2MZI5MSTTI4AU5UPOMRZDTMWKYJMQ4LLY7LCHP6EEXD";
@@ -60,5 +60,19 @@ describe("worked example", () => {
   it("returns null for missing input", () => {
     expect(workedExample(balanced, 0, 1)).toBeNull();
     expect(workedExample({ ...balanced, maxTradeUsd: "" }, 20, 1)).toBeNull();
+  });
+
+  it("states the daily limit in the deposit's own terms", () => {
+    const small = workedExample(balanced, 20, 1)!;
+    const line = dailyLine(small, "20.00 USDC", "$400");
+    expect(line).toContain("at most 6 buys");
+    expect(line).toContain("With 20.00 USDC in it");
+    // Never "never more than your deposit": selling back refills the vault.
+    expect(line).not.toMatch(/never more than your/);
+    expect(line).not.toMatch(/adding up to at most \$400/);
+
+    const big = workedExample(balanced, 1_000, 1)!;
+    expect(dailyLine(big, "1,000.00 USDC", "$400")).toBe("In any 24 hours: at most 6 buys, adding up to at most $400 of your 1,000.00 USDC.");
+    expect(dailyLine({ ...big, dailyTrades: 1 }, "1,000.00 USDC", "$400")).toContain("at most 1 buy,");
   });
 });

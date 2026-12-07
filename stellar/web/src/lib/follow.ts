@@ -130,3 +130,15 @@ export function workedExample(
     tooSmall: entryUsd < MIN_TRADE_USD,
   };
 }
+
+/**
+ * The worked example's daily line, in the deposit's own terms. When the daily cap is above the
+ * deposit it cannot bind on this vault, so the line says what does: each buy spends from what the
+ * vault holds. It never says "never more than your deposit": selling back refills the vault, so a
+ * day's buys can add up to more than the deposit, but never to more than the vault holds at each buy.
+ */
+export function dailyLine(e: Pick<WorkedExample, "dailyTrades" | "dailyUsd" | "depositUsd">, deposit: string, cap: string): string {
+  const buys = e.dailyTrades === 1 ? "1 buy" : `${e.dailyTrades} buys`;
+  if (e.dailyUsd < e.depositUsd) return `In any 24 hours: at most ${buys}, adding up to at most ${cap} of your ${deposit}.`;
+  return `In any 24 hours: at most ${buys}, each spending only part of what the vault holds at the time. With ${deposit} in it, your ${cap} daily cap would matter only for a larger vault.`;
+}

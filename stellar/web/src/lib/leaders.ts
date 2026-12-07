@@ -1,7 +1,7 @@
 /**
  * Pure helpers for the leader directory and profile: search and sort, per-signal copy counts,
- * "copies that went through" (with the formula the page shows next to it), how a copied trade
- * reads (side, pair, price), and the relay's indexing progress. Every number comes from the relay's
+ * the share of copies that went through, how a copied trade reads (side, pair, price), and the
+ * relay's indexing progress. Every number comes from the relay's
  * read API, which derives it from chain data; nothing here invents one.
  */
 
@@ -57,9 +57,6 @@ export function fundsShare(list: readonly LeaderSummary[]): Map<string, number> 
 
 // -- signals -------------------------------------------------------------------------------------
 
-/** The formula shown next to "copies that went through". */
-export const COPY_RATE_FORMULA = "submitted ÷ (submitted + skipped + failed)";
-
 export interface CopyRate {
   submitted: number;
   /** submitted + skipped + failed. */
@@ -89,19 +86,58 @@ export function copyRate(signals: readonly LeaderSignal[]): CopyRate | null {
   return { submitted, total, ratio: submitted / total, signals: counted };
 }
 
-/** One signal's outcome in words, e.g. "48 copied, 2 skipped" or "50 copies seen on-chain". */
-export function signalOutcome(s: LeaderSignal): { headline: string; parts: { label: string; count: number; tone: "success" | "warning" | "danger" }[] } {
+/** A ratio as a whole percentage without a sign: 0.9615 -> "96%". */
+export function plainPercent(ratio: number): string {
+  return new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 0 }).format(ratio);
+}
+
+export type OutcomeTone = "success" | "warning" | "danger";
+
+export interface SignalOutcome {
+  /** One line, e.g. "48 of 50 vaults copied", "50 copies seen on-chain", "No copies seen on-chain". */
+  headline: string;
+  /**
+   * The bar's segments, only those with a count. Empty means no bar at all: a signal nobody copied
+   * shows words, never an empty track.
+   */
+  parts: { label: string; count: number; tone: OutcomeTone }[];
+  /** No vault copied it. The list's footnote explains why that is not necessarily an error. */
+  zero: boolean;
+  /** Per-vault outcomes are known (this relay ran the signal). */
+  known: boolean;
+}
+
+/**
+ * One signal's outcome in words and bar segments. Signals this relay ran itself carry every
+ * vault's outcome (copied, skipped, failed); others carry only the copies seen on-chain, so a
+ * 0 there says nothing about why (decision 7: "No copies seen on-chain", never "skips not known").
+ */
+export function signalOutcome(s: LeaderSignal): SignalOutcome {
   const v = s.vaults;
   if (v.source === "chain" || v.skipped === null || v.failed === null) {
-    return { headline: v.submitted === 1 ? "1 copy seen on-chain" : `${v.submitted} copies seen on-chain`, parts: [] };
+    if (v.submitted === 0) return { headline: "No copies seen on-chain", parts: [], zero: true, known: false };
+    return {
+      headline: v.submitted === 1 ? "1 copy seen on-chain" : `${v.submitted} copies seen on-chain`,
+      parts: [{ label: "copied", count: v.submitted, tone: "success" }],
+      zero: false,
+      known: false,
+    };
   }
-  const parts = [
-    { label: "copied", count: v.submitted, tone: "success" as const },
-    { label: "skipped", count: v.skipped, tone: "warning" as const },
-    { label: "failed", count: v.failed, tone: "danger" as const },
-  ];
   const total = v.submitted + v.skipped + v.failed;
-  return { headline: `${v.submitted} of ${total} vaults copied`, parts };
+  if (total === 0) return { headline: "No vault was following when it ran", parts: [], zero: true, known: true };
+  const parts = (
+    [
+      { label: "copied", count: v.submitted, tone: "success" },
+      { label: "skipped", count: v.skipped, tone: "warning" },
+      { label: "failed", count: v.failed, tone: "danger" },
+    ] as const
+  ).filter((p) => p.count > 0);
+  return { headline: `${v.submitted} of ${total} ${total === 1 ? "vault" : "vaults"} copied`, parts: [...parts], zero: v.submitted === 0, known: true };
+}
+
+/** The bar's full width: the busiest signal shown (every vault counted), at least 1. */
+export function signalScale(signals: readonly LeaderSignal[]): number {
+  return Math.max(1, ...signals.map((s) => s.vaults.submitted + (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0)));
 }
 
 // -- trades --------------------------------------------------------------------------------------
@@ -113,23 +149,33 @@ export interface TradeView {
   asset: string;
   /** The quote asset, e.g. "USDC". */
   quote: string;
-  /** Quote per asset (e.g. USDC per XLM) the vault got; null when the output is unknown. */
+  /**
+   * Quote per asset (e.g. USDC per XLM) the vault got. When the pool's output is not known, the
+   * vault's floor (`minOut`) stands in and the price is a bound; null when neither gives one.
+   */
   price: number | null;
+  /** "exact" from the real output; otherwise the bound the floor proves. */
+  bound: "exact" | "at most" | "at least";
 }
 
 /**
  * How a copied trade reads from the follower's side. USDC is the quote whenever it is one of the
- * two assets; otherwise the trade is a plain swap priced as output per input.
+ * two assets; otherwise the trade is a plain swap priced as input per output. Without the real
+ * output, the floor the vault accepted gives a bound: a buy paid at most that much per unit, a sell
+ * got at least that much.
  */
-export function tradeView(t: CopiedTrade, quoteSymbol = "USDC"): TradeView {
+export function tradeView(t: Pick<CopiedTrade, "tokenIn" | "tokenOut" | "amountIn" | "amountOut" | "minOut">, quoteSymbol = "USDC"): TradeView {
   const inSym = symbolFor(t.tokenIn);
   const outSym = symbolFor(t.tokenOut);
+  const exact = t.amountOut !== null;
   const amountIn = Number(t.amountIn);
-  const amountOut = t.amountOut === null ? null : Number(t.amountOut);
-  const ok = amountOut !== null && amountOut > 0 && amountIn > 0;
-  if (inSym === quoteSymbol) return { side: "Buy", asset: outSym, quote: inSym, price: ok ? amountIn / amountOut! : null };
-  if (outSym === quoteSymbol) return { side: "Sell", asset: inSym, quote: outSym, price: ok ? amountOut! / amountIn : null };
-  return { side: "Swap", asset: outSym, quote: inSym, price: ok ? amountIn / amountOut! : null };
+  const amountOut = Number(t.amountOut ?? t.minOut);
+  const ok = amountOut > 0 && amountIn > 0;
+  if (outSym === quoteSymbol && inSym !== quoteSymbol) {
+    return { side: "Sell", asset: inSym, quote: outSym, price: ok ? amountOut / amountIn : null, bound: exact ? "exact" : "at least" };
+  }
+  const side = inSym === quoteSymbol ? "Buy" : "Swap";
+  return { side, asset: outSym, quote: inSym, price: ok ? amountIn / amountOut : null, bound: exact ? "exact" : "at most" };
 }
 
 // -- indexing ------------------------------------------------------------------------------------

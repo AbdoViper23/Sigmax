@@ -84,12 +84,15 @@ export const followJourney: Journey = {
     const row = page.locator(`[data-testid="leader-${LEADER}"]`).first();
     await row.waitFor({ timeout: 90_000 });
     await both("leaders");
+    await checkStretchedRows(h, page);
 
-    // 3. The leader's profile.
-    await row.getByRole("link").first().click();
+    // 3. The leader's profile (opened by a click far from the address: the whole row is the link).
+    await clickCentre(page, row.locator("td").last());
     await h.checkTitle(page, "follow profile", `Leader ${short(LEADER)} – Sigmax`);
     await page.locator('[data-testid="signal-list"]').waitFor({ timeout: 60_000 });
+    await checkProfile(h, page, "follow profile");
     await both("leader");
+    await checkTrustFirstOnPhones(h, page);
 
     // 4. Follow: limits with the Balanced preset.
     await page.locator('[data-testid="copy-leader"]').first().click();
@@ -104,6 +107,15 @@ export const followJourney: Journey = {
     await page.locator('[data-testid="follow-step-1"]').waitFor();
     await page.locator('[data-testid="deposit-amount"]').fill(DEPOSIT);
     await page.locator('[data-testid="worked-example"]').waitFor({ timeout: 30_000 });
+    // The money line: the vault spends USDC on XLM, and the daily line stays in the deposit's terms.
+    const example = await page.locator('[data-testid="worked-example"]').innerText();
+    if (!/spends at most\s+5\.00 USDC\s+on XLM/.test(example)) h.fail(where, `worked example does not say the vault spends 5 USDC on XLM: "${example.slice(0, 120)}"`);
+    if (/buys at most|\(\$5\.00\)/.test(example)) h.fail(where, "worked example still says 'buys at most' or repeats the dollar value");
+    const daily = await page.locator('[data-testid="example-daily"]').innerText();
+    if (!daily.includes(`With ${DEPOSIT}.00 USDC in it`) || /adding up to at most \$400/.test(daily)) h.fail(where, `daily line is not in the deposit's terms: "${daily}"`);
+    if ((await page.locator('[data-testid="already-following"]').count()) > 0 && (await page.locator('[data-testid="already-following"][data-compact]').count()) === 0) {
+      h.fail(where, "the 'already following' note is not compact after the first step");
+    }
     await both("amount");
 
     // 6. Review.
@@ -111,6 +123,7 @@ export const followJourney: Journey = {
     await page.locator('[data-testid="follow-step-2"]').waitFor();
     const reviewed = (await page.locator('[data-testid="review-deposit"]').innerText()).trim();
     if (reviewed !== `${DEPOSIT} USDC`) h.fail(where, `review shows a deposit of "${reviewed}"`);
+    if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="review-fees"]').innerText().catch(() => ""))) h.fail(where, "review does not state the fees");
     await both("review");
 
     // 7. Sign.
@@ -173,6 +186,7 @@ async function emptyProfile(h: Harness, page: Page, both: (name: string) => Prom
     .first()
     .waitFor({ timeout: 60_000 })
     .catch(() => h.fail("follow e2e leader profile", "the profile shows neither signals nor the new-leader state"));
+  if (await page.locator('[data-testid="signal-list"]').count()) await checkProfile(h, page, "follow e2e leader profile");
   await both("leader-e2e");
 
   const fresh = Keypair.random().publicKey();
@@ -182,5 +196,74 @@ async function emptyProfile(h: Harness, page: Page, both: (name: string) => Prom
     .locator('[data-testid="leader-new"]')
     .waitFor({ timeout: 60_000 })
     .catch(() => h.fail("follow new leader profile", 'no "New leader" state for an account without signals'));
+  const intro = await page.locator('[data-testid="leader-intro"]').innerText().catch(() => "");
+  if (!/links this exact address from their own X or Telegram/.test(intro) || !intro.includes(fresh)) h.fail("follow new leader profile", "no visitor intro with the full address");
   await both("leader-new");
+}
+
+/**
+ * Directory rows are one stretched link: a click on a far cell opens that leader (not another one,
+ * as it would if the link's overlay escaped its row), and the copy button above it copies without
+ * navigating.
+ */
+async function checkStretchedRows(h: Harness, page: Page) {
+  const where = "follow leaders rows";
+  const rows = page.locator('table [data-testid^="leader-G"]');
+  const n = Math.min(await rows.count(), 3);
+  for (let i = 0; i < n; i++) {
+    const r = rows.nth(i);
+    const address = (await r.getAttribute("data-testid"))!.slice("leader-".length);
+    await clickCentre(page, r.locator("td").nth(2));
+    await page.waitForURL(`**/leaders/${address}`, { timeout: 15_000 }).catch(() => h.fail(where, `row ${i + 1} did not open its own leader (at ${page.url()})`));
+    await page.goBack();
+    await rows.first().waitFor({ timeout: 30_000 });
+  }
+  const before = page.url();
+  await rows.first().getByRole("button", { name: /Copy address/ }).click();
+  await page.waitForTimeout(300);
+  if (page.url() !== before) h.fail(where, `the copy button navigated to ${page.url()}`);
+}
+
+/** A real pointer click at the element's centre, wherever the overlay above it sends it (a stretched link). */
+async function clickCentre(page: Page, el: ReturnType<Page["locator"]>) {
+  await el.scrollIntoViewIfNeeded();
+  const box = await el.boundingBox();
+  if (!box) throw new Error("element to click has no box");
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+/** The profile's must-haves: the visitor intro, honest 0-copy rows, "Latest N of M", the trust card with fees. */
+async function checkProfile(h: Harness, page: Page, where: string) {
+  if (!(await page.locator('[data-testid="leader-intro"]').count())) {
+    // Hidden only when the connected wallet already copies this leader.
+    console.log(`  ${where}: intro hidden (this wallet already copies the leader)`);
+  } else {
+    const intro = await page.locator('[data-testid="leader-intro"]').innerText();
+    if (!/links this exact address from their own X or Telegram/.test(intro)) h.fail(where, "the intro does not tell visitors to check the address");
+  }
+  const list = await page.locator('[data-testid="signal-list"]').innerText();
+  if (/not known|skips not/i.test(list)) h.fail(where, "a signal row still says 'not known'");
+  const zero = page.locator('[data-testid="signal-row"][data-copies="0"]');
+  if ((await zero.count()) > 0) {
+    if (!(await page.locator('[data-testid="zero-copies-note"]').count())) h.fail(where, "0-copy signals without the footnote");
+    // No empty bar track on a 0-copy row.
+    const bars = await zero.locator(".rounded-full.bg-muted").count();
+    if (bars) h.fail(where, `${bars} empty bar(s) on 0-copy signal rows`);
+  }
+  for (const label of ["Commitment", "Commit transaction"]) if (!list.includes(label)) h.fail(where, `signal rows lack "${label}"`);
+  const heading = (await page.locator('[data-testid="trade-list-heading"]').innerText().catch(() => "")).trim();
+  if (heading && !/^(Latest \d[\d,]* of \d[\d,]* copied trades|\d[\d,]* copied trades?)$/.test(heading)) h.fail(where, `copied trades heading reads "${heading}"`);
+  if (/Show all \d+ trades/.test(await page.locator('[data-testid="trade-list"]').innerText().catch(() => ""))) h.fail(where, 'the trade list still offers "Show all" for a partial list');
+  if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]').innerText().catch(() => ""))) h.fail(where, "the trust panel does not state the fees");
+}
+
+/** On a phone the trust card comes right after the stats, before the signal list. */
+async function checkTrustFirstOnPhones(h: Harness, page: Page) {
+  await page.setViewportSize({ width: 390, height: HEIGHT[390] });
+  const trust = await page.locator('[data-testid="trust-panel"]').boundingBox();
+  const signals = await page.locator('[data-testid="signal-list"]').boundingBox();
+  if (!trust || !signals || trust.y > signals.y) h.fail("follow profile 390px", "the trust card is not above the signal list on phones");
+  const shownSignals = await page.locator('[data-testid="signal-row"]:visible').count();
+  if (shownSignals > 3) h.fail("follow profile 390px", `${shownSignals} signal rows shown before "Show all" (expected at most 3)`);
+  await page.setViewportSize({ width: 1280, height: HEIGHT[1280] });
 }

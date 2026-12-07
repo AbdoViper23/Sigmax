@@ -2,11 +2,11 @@ import { TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { COPY_TERMS } from "@/lib/copy";
-import { EXAMPLE_SIGNAL_PCT, MIN_TRADE_USD, type WorkedExample as Example } from "@/lib/follow";
+import { dailyLine, EXAMPLE_SIGNAL_PCT, MIN_TRADE_USD, type WorkedExample as Example } from "@/lib/follow";
 import { formatTokenValue, formatUsdCap, formatUsdValue } from "@/lib/format";
 import type { PolicyForm } from "@/lib/policy";
-import { cn } from "@/lib/utils";
 import { cardClass } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 
 const usd = formatUsdValue;
 const units = formatTokenValue;
@@ -14,8 +14,10 @@ const cap = (text: string) => formatUsdCap(Number(text));
 
 /**
  * The page's one memorable element: the follower's own deposit as a bar, with the slice a single
- * copied buy could take lit in emerald, and the sentence that explains which limit cut it there.
- * Arithmetic on the follower's numbers (labelled "Example"), never a forecast.
+ * copied buy could spend lit in emerald, and the sentence that explains which limit cut it there.
+ * The vault spends the funding asset to buy XLM, so the money line says "spends … on XLM".
+ * Arithmetic on the follower's numbers (labelled "Example"), never a forecast. Shown only for
+ * USDC funding, so the amount is already in dollars and no second dollar figure is repeated.
  */
 export function WorkedExample({
   example,
@@ -45,26 +47,26 @@ export function WorkedExample({
         <Badge variant="outline">Example</Badge>
       </figcaption>
       <p className={cn("mt-3 tracking-tight", compact ? "text-xl" : "text-2xl md:text-3xl")}>
-        <span className="text-muted-foreground">your vault buys at most </span>
-        <span className="font-semibold tabular-nums text-foreground">
+        <span className="text-muted-foreground">your vault spends at most </span>
+        <span className="font-semibold tabular-nums text-foreground" data-testid="example-spend">
           {units(example.entryUnits)} {symbol}
         </span>
-        <span className="text-muted-foreground tabular-nums"> ({usd(example.entryUsd)})</span>
+        <span className="text-muted-foreground"> on XLM</span>
       </p>
       <div className="mt-4" aria-hidden="true">
         <div className="relative h-3 overflow-hidden rounded-full bg-muted">
           <div className="absolute inset-y-0 left-0 rounded-full bg-primary transition-[width] duration-300 ease-out" style={{ width: `${pct}%` }} />
         </div>
         <div className="mt-1.5 flex justify-between text-xs text-muted-foreground tabular-nums">
-          <span>One buy</span>
+          <span>One buy spends</span>
           <span>
             Your deposit, {units(Number(amount))} {symbol}
           </span>
         </div>
       </div>
       <p className="mt-4 text-sm text-muted-foreground">Because {why[example.binding]}</p>
-      <p className="mt-1 text-sm text-muted-foreground tabular-nums">
-        In any 24 hours: at most {example.dailyTrades} {example.dailyTrades === 1 ? "buy" : "buys"}, adding up to at most {usd(example.dailyUsd)}. {COPY_TERMS.sellBack}.
+      <p className="mt-1 text-sm text-muted-foreground tabular-nums" data-testid="example-daily">
+        {dailyLine(example, `${units(Number(amount))} ${symbol}`, cap(form.maxDailyUsd))} {COPY_TERMS.sellBack}.
       </p>
       {example.tooSmall && (
         <p className="mt-3 flex gap-2 text-sm text-warning" role="note">

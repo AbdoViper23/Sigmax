@@ -1,28 +1,29 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRightIcon, SproutIcon } from "lucide-react";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import { IndexingState } from "@/components/leaders/IndexingState";
 import { ShareActions } from "@/components/leaders/ShareActions";
 import { SignalList } from "@/components/leaders/SignalList";
-import { TradeList } from "@/components/leaders/TradeList";
 import { TrustPanel } from "@/components/leaders/TrustPanel";
 import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { Usd } from "@/components/sigmax/Amount";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
+import { NoResultsYet } from "@/components/sigmax/RiskList";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
+import { TradeTable } from "@/components/sigmax/TradeTable";
+import { cardClass } from "@/components/ui/card";
 import { isAccountAddress } from "@/lib/address";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { isIndexing } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
-import { useLeader } from "@/lib/queries";
+import { useLeader, useOwnedVaults } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
+import { useWallet } from "@/lib/wallet/context";
 
 import { InvalidAddress } from "./-invalid";
-import { NoResultsYet } from "@/components/sigmax/RiskList";
-import { cardClass } from "@/components/ui/card";
 
 export const Route = createFileRoute("/leaders/$address/")({
   head: ({ params }) => titled(`Leader ${shortAddress(params.address)}`)(),
@@ -62,6 +63,8 @@ function Profile({ address }: { address: string }) {
         <Address value={address} chars={8} className="mt-2 text-sm text-muted-foreground" />
       </PageHeader>
 
+      <Intro address={address} />
+
       {leader.isPending ? (
         <LoadingState label="Loading this leader's record…" rows={6} />
       ) : leader.isError ? (
@@ -77,8 +80,93 @@ function Profile({ address }: { address: string }) {
   );
 }
 
+/**
+ * For a visitor who arrived from a shared link: what Sigmax is, in two lines, and how to know
+ * this address really is the person who shared it (decision 3: no self-declared names). Hidden
+ * once the connected wallet already has a vault copying this leader.
+ */
+function Intro({ address }: { address: string }) {
+  const { address: owner } = useWallet();
+  const owned = useOwnedVaults(owner);
+  const following = owned.data?.some((v) => v.leader === address) ?? false;
+  if (following || (owner && owned.isPending)) return null;
+  return (
+    <aside aria-label="About Sigmax" className="mb-8 flex flex-col gap-2 rounded-xl border bg-muted/40 p-4 text-sm md:px-5" data-testid="leader-intro">
+      <p className="max-w-[75ch]">
+        <span className="font-medium">New to Sigmax?</span> It copies this trader&apos;s sealed signals into a vault only you control. You set the limits,
+        and you can pause or withdraw at any time.{" "}
+        <Link to="/" hash="path-title" className="font-medium whitespace-nowrap text-foreground underline underline-offset-4">
+          How it works
+        </Link>
+      </p>
+      <p className="max-w-[75ch] text-muted-foreground">
+        Check that the leader links this exact address from their own X or Telegram:{" "}
+        <code className="rounded bg-background px-1 py-0.5 font-mono text-xs break-all text-foreground" translate="no" data-testid="leader-full-address">
+          {address}
+        </code>
+      </p>
+    </aside>
+  );
+}
+
 function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode }) {
   const isNew = leader.signals === 0 && leader.recentSignals.length === 0;
+  const seqs = useMemo(() => new Map(leader.recentSignals.map((s) => [s.commitment, s.seq])), [leader.recentSignals]);
+  const signalLabel = useCallback((c: string) => (seqs.has(c) ? `Signal ${seqs.get(c)}` : undefined), [seqs]);
+
+  const main = (
+    <div className="flex min-w-0 flex-col gap-10 lg:col-start-1 lg:row-start-1">
+      {isNew ? (
+        <div data-testid="leader-new">
+          <EmptyState
+            icon={SproutIcon}
+            headingLevel={2}
+            title="New leader: no signals yet"
+            description={
+              <>
+                {leader.followers > 0
+                  ? `This account has not committed a signal on Stellar yet, though ${leader.followers === 1 ? "1 vault already follows" : `${leader.followers} vaults already follow`} it.`
+                  : "This account has not committed a signal on Stellar yet."}{" "}
+                No track record yet: if you copy it anyway, the Careful preset is a good start. Your vault waits, untouched, until the first signal.
+              </>
+            }
+          />
+        </div>
+      ) : (
+        <>
+          {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} />}
+          <TradeTable
+            trades={leader.recentTrades}
+            perspective="leader"
+            total={leader.copiedTrades}
+            initial={{ wide: 10, narrow: 3 }}
+            signalLabel={signalLabel}
+            description="Each is a swap a follower vault made on one of these signals, filled by the pool on-chain."
+            empty={<p className="text-sm text-muted-foreground">No vault has copied a trade from this leader yet.</p>}
+            data-testid="trade-list"
+          />
+        </>
+      )}
+    </div>
+  );
+
+  // The aside comes first in the page's order, so on phones the trust card sits right after the
+  // stats (and focus follows what is seen); from 1024 px it moves to the right-hand column.
+  const aside = (
+    <aside className="flex flex-col gap-4 lg:col-start-2 lg:row-start-1" aria-label="Copying this leader">
+      {!isNew && (
+        <div className={cardClass}>
+          <h2 className="text-base font-semibold">Copy from a vault you own</h2>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            Choose a risk level, deposit, and the enclave copies each new signal into your vault within your limits. Pause or withdraw any time.
+          </p>
+          <div className="mt-4 [&>a]:w-full">{copy}</div>
+        </div>
+      )}
+      <TrustPanel />
+    </aside>
+  );
+
   return (
     <div className="flex flex-col gap-10">
       {!isNew && (
@@ -88,45 +176,18 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
         </div>
       )}
 
-      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="flex min-w-0 flex-col gap-10">
-          {isNew ? (
-            <div data-testid="leader-new">
-              <EmptyState
-                icon={SproutIcon}
-                headingLevel={2}
-                title="New leader: no signals yet"
-                description={
-                  leader.followers > 0
-                    ? `This account has not committed a signal on Stellar yet, and ${leader.followers === 1 ? "1 vault already follows" : `${leader.followers} vaults already follow`} it. A vault that copies it waits, untouched, until the first signal.`
-                    : "This account has not committed a signal on Stellar yet. You can copy it now: your vault waits, untouched, until the first signal, and every signal will show here with the trades it caused."
-                }
-                action={copy}
-              />
-            </div>
-          ) : (
-            <>
-              {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} />}
-              {leader.recentTrades.length > 0 ? (
-                <TradeList trades={leader.recentTrades} />
-              ) : (
-                <p className="text-sm text-muted-foreground">No vault has copied a trade from this leader yet.</p>
-              )}
-            </>
-          )}
-        </div>
-        <aside className="flex flex-col gap-4" aria-label="Copying this leader">
-          {!isNew && (
-            <div className={cardClass}>
-              <h2 className="text-base font-semibold">Copy from a vault you own</h2>
-              <p className="mt-1.5 text-sm text-muted-foreground">
-                Choose a risk level, deposit, and the enclave copies each new signal into your vault within your limits. Pause or withdraw any time.
-              </p>
-              <div className="mt-4 [&>a]:w-full">{copy}</div>
-            </div>
-          )}
-          <TrustPanel />
-        </aside>
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+        {isNew ? (
+          <>
+            {main}
+            {aside}
+          </>
+        ) : (
+          <>
+            {aside}
+            {main}
+          </>
+        )}
       </div>
     </div>
   );

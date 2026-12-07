@@ -1,8 +1,9 @@
-import { CheckIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CheckIcon, CoinsIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 
 import { Address } from "@/components/sigmax/Address";
 import { RiskList } from "@/components/sigmax/RiskList";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { FEES } from "@/lib/copy";
 import type { WorkedExample as Example } from "@/lib/follow";
 import { formatDateTime } from "@/lib/format";
 import { DAY_SECS, nowSecs, type PolicyForm } from "@/lib/policy";
@@ -43,7 +44,7 @@ export function ReviewStep({
           Check before you sign
         </h2>
         <p className="mt-1 max-w-[65ch] text-muted-foreground">
-          You will sign two transactions: one creates your vault with these limits, the next moves your deposit into it. Each costs a small XLM network fee.
+          You will sign two transactions: one creates your vault with these limits, the next moves your deposit into it.
         </p>
         <dl className="mt-5 grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2">
           <Row term="Leader you copy">
@@ -61,7 +62,7 @@ export function ReviewStep({
           ))}
           <Row term="Copying ends">
             <span className="tabular-nums">
-              {ends} <span className="text-muted-foreground">({limitText("days", form)})</span>
+              {ends} <span className="text-muted-foreground">(your time, {limitText("days", form)})</span>
             </span>
           </Row>
         </dl>
@@ -78,6 +79,20 @@ export function ReviewStep({
         </h2>
         <List title="The enclave can" items={CAN} icon="can" />
         <List title="The enclave cannot" items={CANNOT} icon="cannot" />
+      </section>
+
+      <section aria-labelledby="fees-title" data-testid="review-fees">
+        <h2 id="fees-title" className="font-semibold">
+          What it costs
+        </h2>
+        <ul className="mt-3 flex flex-col gap-2.5 text-sm">
+          {FEES.points.map((t) => (
+            <li key={t} className="flex gap-2.5">
+              <CoinsIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="text-muted-foreground">{t}</span>
+            </li>
+          ))}
+        </ul>
       </section>
 
       <Alert variant="warning" role="none" className="px-5 py-4">

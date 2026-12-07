@@ -1,7 +1,7 @@
 import { policyToScVal } from "@sigmax/stellar-client";
 import { Address as ScAddress, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftIcon, ArrowRightIcon, CircleCheckBigIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, CircleCheckBigIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Address } from "@/components/sigmax/Address";
@@ -13,6 +13,7 @@ import { TxSteps, type TxStep } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { LIMIT_LABELS } from "@/lib/copy";
 import { chain, deployment, deploymentAssets, IS_TESTNET } from "@/lib/deployment";
@@ -22,6 +23,7 @@ import { buildPolicy, policyErrors, type PolicyForm } from "@/lib/policy";
 import { qk, useOwnedVaults, useTokenBalance } from "@/lib/queries";
 import { loadList, saveList, storageKeys } from "@/lib/storage";
 import { useTx, type TxPhase, type TxProblem } from "@/lib/tx";
+import type { OwnedVault } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 import { checkVault, loadVault } from "@/lib/vault";
 import { useWallet } from "@/lib/wallet/context";
@@ -206,33 +208,17 @@ export function FollowFlow({ leader }: { leader: string }) {
   const signLabel = vault ? (verified ? `Deposit ${amount.trim()} ${symbol}` : "Check the vault again") : "Create vault and deposit";
 
   const needsWallet = step >= 1 && step <= 3 && !owner;
+  // The summary sits beside the steps, but not on Review, which already lists every limit.
+  const showSummary = step < 4 && step !== 2;
 
   return (
-    <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_18rem]">
+    <div className={cn("grid gap-10", showSummary && "lg:grid-cols-[minmax(0,1fr)_18rem]")}>
       <div className="flex min-w-0 flex-col gap-8">
         <Stepper steps={STEPS} current={step} canGoBack={!signingStarted && step < 4} onSelect={setStep} />
 
-        {already.length > 0 && step < 4 && (
-          <Alert variant="info" data-testid="already-following">
-            <InfoIcon aria-hidden="true" />
-            <AlertTitle>You already have {already.length === 1 ? "a vault" : `${already.length} vaults`} copying this leader</AlertTitle>
-            <AlertDescription>
-              <p>
-                You can add funds to vault{" "}
-                <Link
-                  to="/portfolio/$vault"
-                  params={{ vault: already[0]!.vault }}
-                  className="font-mono font-medium text-foreground underline underline-offset-4"
-                  translate="no"
-                  title={already[0]!.vault}
-                >
-                  {shortAddress(already[0]!.vault)}
-                </Link>{" "}
-                instead, or carry on to create another with different limits.
-              </p>
-            </AlertDescription>
-          </Alert>
-        )}
+        {already.length > 0 && step < 4 && <AlreadyFollowing vaults={already} full={step === 0} />}
+
+        {showSummary && <MobileSummary leader={leader} choice={choice} form={form} amount={amount.trim()} symbol={symbol} />}
 
         <div ref={panelRef} className="min-w-0" data-testid={`follow-step-${step}`}>
           {needsWallet ? (
@@ -265,6 +251,9 @@ export function FollowFlow({ leader }: { leader: string }) {
                 </h2>
                 <p className="mt-1 max-w-[65ch] text-muted-foreground">
                   Your wallet opens twice. The transaction link appears as soon as you sign, before the network confirms.
+                </p>
+                <p className="mt-2 max-w-[65ch] text-sm text-muted-foreground">
+                  If you stop after the first signature, the empty vault is still yours: fund it later from Portfolio.
                 </p>
               </div>
               {!wallet.networkOk && (
@@ -302,22 +291,31 @@ export function FollowFlow({ leader }: { leader: string }) {
             ) : (
               <Button size="lg" onClick={() => void sign()} disabled={running || !wallet.networkOk} data-testid="follow-sign">
                 {running && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                {running ? (items.some((i) => i.phase === "submitted") ? "Waiting for the network…" : "Signing…") : failed ? `Try again: ${signLabel.charAt(0).toLowerCase()}${signLabel.slice(1)}` : signLabel}
+                {running ? runningLabel(items) : failed ? `Try again: ${signLabel.charAt(0).toLowerCase()}${signLabel.slice(1)}` : signLabel}
               </Button>
             )}
           </div>
         )}
       </div>
 
-      {step < 4 && <Summary leader={leader} choice={choice} form={form} amount={amount.trim()} symbol={symbol} />}
+      {showSummary && (
+        <aside aria-label="Your vault so far" className={cn(cardClass, "h-fit max-lg:hidden lg:sticky lg:top-20")}>
+          <Summary leader={leader} choice={choice} form={form} amount={amount.trim()} symbol={symbol} />
+        </aside>
+      )}
     </div>
   );
 }
 
-function Summary({ leader, choice, form, amount, symbol }: { leader: string; choice: Choice; form: PolicyForm; amount: string; symbol: string }) {
-  const preset = choice === "custom" ? (matchingPreset(form) ? presetById(matchingPreset(form)!).name : "Custom") : presetById(choice).name;
+type SummaryProps = { leader: string; choice: Choice; form: PolicyForm; amount: string; symbol: string };
+
+const presetName = (choice: Choice, form: PolicyForm) =>
+  choice === "custom" ? (matchingPreset(form) ? presetById(matchingPreset(form)!).name : "Custom") : presetById(choice).name;
+
+/** What the follower has chosen so far: the leader, the limits and the deposit. */
+function Summary({ leader, choice, form, amount, symbol }: SummaryProps) {
   return (
-    <aside aria-label="Your vault so far" className={cn(cardClass, "h-fit lg:sticky lg:top-20")}>
+    <>
       <div className="flex items-center gap-3">
         <AddressAvatar address={leader} size={36} />
         <div className="min-w-0">
@@ -325,17 +323,104 @@ function Summary({ leader, choice, form, amount, symbol }: { leader: string; cho
           <Address value={leader} copy={false} explorer={false} leaderLink />
         </div>
       </div>
-      <dl className="mt-4 flex flex-col gap-2 border-t pt-4 text-sm">
-        <SummaryRow term="Limits" value={preset} />
-        <SummaryRow term="Per buy" value={`${limitText("maxTradePct", form)}, never more than ${limitText("maxTradeUsd", form)}`} />
-        <SummaryRow term="Per 24 hours" value={`${limitText("maxDailyTrades", form)}, ${limitText("maxDailyUsd", form)}`} />
-        <SummaryRow term={LIMIT_LABELS.bandPct} value={limitText("bandPct", form)} />
-        <SummaryRow term={LIMIT_LABELS.days} value={limitText("days", form)} />
-        <SummaryRow term="Deposit" value={amount && Number(amount) > 0 ? `${amount} ${symbol}` : "Not set"} />
-      </dl>
+      <SummaryList choice={choice} form={form} amount={amount} symbol={symbol} className="mt-4 border-t pt-4" />
       <p className="mt-4 border-t pt-4 text-xs text-muted-foreground">Only you can withdraw, pause or change these limits. No lockup.</p>
-    </aside>
+    </>
   );
+}
+
+function SummaryList({ choice, form, amount, symbol, className }: Omit<SummaryProps, "leader"> & { className?: string }) {
+  return (
+    <dl className={cn("flex flex-col gap-2 text-sm", className)}>
+      <SummaryRow term="Limits" value={presetName(choice, form)} />
+      <SummaryRow term="Per buy" value={`${limitText("maxTradePct", form)}, never more than ${limitText("maxTradeUsd", form)}`} />
+      <SummaryRow term="Per 24 hours" value={`${limitText("maxDailyTrades", form)}, ${limitText("maxDailyUsd", form)}`} />
+      <SummaryRow term={LIMIT_LABELS.bandPct} value={limitText("bandPct", form)} />
+      <SummaryRow term={LIMIT_LABELS.days} value={limitText("days", form)} />
+      <SummaryRow term="Deposit" value={amount && Number(amount) > 0 ? `${amount} ${symbol}` : "Not set"} />
+    </dl>
+  );
+}
+
+/** Phones: the summary as one collapsed row above the step, instead of repeating under it. */
+function MobileSummary({ choice, form, amount, symbol }: SummaryProps) {
+  const deposit = amount && Number(amount) > 0 ? `, ${amount} ${symbol}` : "";
+  return (
+    <Collapsible className={cn(cardClass, "p-0 lg:hidden")} data-testid="mobile-summary">
+      <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <span>
+          <span className="text-muted-foreground">Summary: </span>
+          <span className="font-medium">
+            {presetName(choice, form)}
+            {deposit}
+          </span>
+        </span>
+        <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <SummaryList choice={choice} form={form} amount={amount} symbol={symbol} className="border-t px-4 py-3" />
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/**
+ * The connected account already has vaults copying this leader. On the first step: every one of
+ * them, linked, with what to do instead. On later steps: one line, so it stays in view without
+ * repeating the whole note.
+ */
+function AlreadyFollowing({ vaults, full }: { vaults: OwnedVault[]; full: boolean }) {
+  const count = vaults.length === 1 ? "a vault" : `${vaults.length} vaults`;
+  const portfolio = (
+    <Link to="/portfolio" className="font-medium text-foreground underline underline-offset-4">
+      See {vaults.length === 1 ? "it" : "them"} in Portfolio
+    </Link>
+  );
+  if (!full) {
+    return (
+      <p className="flex items-start gap-2 text-sm text-muted-foreground" data-testid="already-following" data-compact="">
+        <InfoIcon className="mt-0.5 size-4 shrink-0 text-info" aria-hidden="true" />
+        <span>
+          You already have {count} copying this leader. {portfolio}
+        </span>
+      </p>
+    );
+  }
+  const shown = vaults.slice(0, 3);
+  return (
+    <Alert variant="info" data-testid="already-following">
+      <InfoIcon aria-hidden="true" />
+      <AlertTitle>You already have {count} copying this leader</AlertTitle>
+      <AlertDescription>
+        <p>
+          You can add funds to{" "}
+          {shown.map((v, i) => (
+            <span key={v.vault}>
+              {i > 0 && (i === shown.length - 1 && vaults.length <= 3 ? " or " : ", ")}
+              <Link
+                to="/portfolio/$vault"
+                params={{ vault: v.vault }}
+                className="font-mono font-medium text-foreground underline underline-offset-4"
+                translate="no"
+                title={v.vault}
+              >
+                {shortAddress(v.vault)}
+              </Link>
+            </span>
+          ))}
+          {vaults.length > 3 && `, or ${vaults.length - 3} more`} instead, or carry on to create another with different limits. {portfolio}.
+        </p>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/** The sign button while the run is under way, worded like the step it waits on. */
+function runningLabel(items: TxStep[]): string {
+  if (items.some((i) => i.phase === "submitted")) return "Waiting for the network…";
+  if (items.some((i) => i.phase === "signing")) return "Confirm in your wallet…";
+  if (items.some((i) => i.kind === "check" && i.phase === "preparing")) return "Checking the vault…";
+  return "Preparing…";
 }
 
 function SummaryRow({ term, value }: { term: string; value: string }) {
