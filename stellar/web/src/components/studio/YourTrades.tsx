@@ -3,6 +3,7 @@ import { EyeIcon, EyeOffIcon, LockKeyholeIcon, LogOutIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { FinishedTradesTable, NoOpenTrades, PositionsBoundary } from "@/components/positions";
+import { Hint } from "@/components/sigmax/Hint";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
@@ -89,13 +90,16 @@ export function OpenTrades({
     <section aria-labelledby="open-trades-title" className="flex min-w-0 flex-col gap-4" data-testid="open-trades" data-state={session.status} data-view={view.state}>
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-col gap-1">
-          <h2 id="open-trades-title" className="scroll-mt-20 text-xl font-semibold tracking-tight" tabIndex={-1}>
-            Open trades
-          </h2>
-          <p className="max-w-[65ch] text-sm text-muted-foreground">
-            How each trade your followers&apos; vaults are in is doing, and what closing it now would realize at the pool. Only you see this list: copied
-            swaps are public on-chain, but Sigmax does not show your open trades to anyone else.
-          </p>
+          <div className="flex items-center gap-1">
+            <h2 id="open-trades-title" className="scroll-mt-20 text-xl font-semibold tracking-tight" tabIndex={-1}>
+              Open trades
+            </h2>
+            <Hint label="open trades">
+              How each trade your followers&apos; vaults are in is doing, and what closing it now would realize at the pool. Copied swaps are public
+              on-chain, but Sigmax does not show your open trades to anyone else.
+            </Hint>
+          </div>
+          <p className="max-w-[65ch] text-sm text-muted-foreground">Only you see this list.</p>
         </div>
         {unlocked && <PrivateViewStatus address={address} view={view} />}
       </div>
@@ -191,10 +195,15 @@ function LockedView({ view, error }: { view: PrivateView; error: string | null }
         <EyeOffIcon className="size-4 text-primary" aria-hidden="true" />
         Your open trades and signal details are private
       </div>
-      <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="unlock-explainer">
-        <span className="font-medium text-foreground">Your wallet asks twice. Neither moves funds or costs a fee.</span> The first signature proves to the
-        Sigmax relay that this address is yours, for this tab and 12 hours at most. The second makes the key that opens your encrypted signal notes.
-      </p>
+      <div className="flex items-center gap-1">
+        <p className="text-sm font-medium" data-testid="unlock-explainer">
+          Your wallet asks twice. Neither moves funds or costs a fee.
+        </p>
+        <Hint label="the two signatures">
+          The first signature proves to the Sigmax relay that this address is yours, for this tab and 12 hours at most. The second makes the key that opens
+          your encrypted signal notes.
+        </Hint>
+      </div>
       <Button onClick={() => void view.unlock()} disabled={view.busy} data-testid="unlock-private">
         {view.busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <LockKeyholeIcon data-icon="inline-start" aria-hidden="true" />}
         {view.busy ? `Confirm in your wallet (${view.step === 2 ? 2 : 1} of 2)…` : "Unlock my private view"}
@@ -234,13 +243,13 @@ export function TradeHistory({ address }: { address: string }) {
   return (
     <section aria-labelledby="trade-history-title" className="flex min-w-0 flex-col gap-4" data-testid="trade-history">
       <div className="flex flex-col gap-1">
-        <h2 id="trade-history-title" className="text-xl font-semibold tracking-tight">
-          History
-        </h2>
-        <p className="max-w-[65ch] text-sm text-muted-foreground">
-          Your finished trades: opened, then sold by your close. Entry and exit prices come from the pool&apos;s fills on-chain. Your public page lists the
-          same.
-        </p>
+        <div className="flex items-center gap-1">
+          <h2 id="trade-history-title" className="text-xl font-semibold tracking-tight">
+            History
+          </h2>
+          <Hint label="history">Entry and exit prices come from the pool&apos;s fills on-chain. Your public page lists the same.</Hint>
+        </div>
+        <p className="max-w-[65ch] text-sm text-muted-foreground">Your finished trades: opened, then sold by your close.</p>
       </div>
       <PositionsBoundary query={query} loadingLabel="Reading your finished trades…" errorTitle="Your finished trades could not be loaded">
         {(data) => {

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { Amount, Usd } from "@/components/sigmax/Amount";
+import { Hint } from "@/components/sigmax/Hint";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMPARE_NET, plusTradesList, type NetDeposited } from "@/lib/portfolio";
 import { cn } from "@/lib/utils";
@@ -10,7 +11,7 @@ import { cn } from "@/lib/utils";
  * and how many trades they copied. `null` means still loading; a figure that could not be computed
  * says so in its note. When the relay reports every vault's net deposits, their sum sits under the
  * total, in the assets deposited (`NetDeposited`); no gain or loss is computed (the results
- * sentence says why).
+ * sentence, in the hint beside Total value, says why).
  */
 export function PortfolioSummary({
   totalUsd,
@@ -29,7 +30,8 @@ export function PortfolioSummary({
   /** Every vault's deposits minus withdrawals added up; null when some vault does not report it. */
   net: NetDeposited | null;
 }) {
-  const totalNote = partial ? "Partial: some values could not be read." : "At the Reflector oracle price.";
+  // The price source sits in the hint beside Total value; a partial total is said under it.
+  const totalNote = partial ? "Partial: some values could not be read." : null;
   return (
     <section aria-labelledby="portfolio-summary-title" className="mb-8">
       <h2 id="portfolio-summary-title" className="sr-only">
@@ -38,11 +40,20 @@ export function PortfolioSummary({
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border ring-1 ring-foreground/10 md:grid-cols-[2fr_1fr_1fr]" data-testid="portfolio-summary">
         <Stat
           label="Total value"
+          hint={
+            <Hint label="total value">
+              <p>At the Reflector oracle price.</p>
+              <p data-testid="results-note">
+                Each trade&apos;s entry price and result are on its vault&apos;s page, under Open trades and History.
+                {net?.complete && net.fromTrades.length === 0 && ` ${COMPARE_NET}`}
+              </p>
+            </Hint>
+          }
           className="col-span-2 md:col-span-1"
           note={
             net ? (
               <>
-                {totalNote}{" "}
+                {totalNote && `${totalNote} `}
                 <span data-testid="summary-net">
                   Net deposited:{" "}
                   {net.lines.length === 0 ? (
@@ -79,20 +90,19 @@ export function PortfolioSummary({
           {copiedTrades === null ? <Skeleton className="h-9 w-12" /> : <span className="text-3xl">{copiedTrades}</span>}
         </Stat>
       </dl>
-      <p className="mt-3 max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
-        Each trade&apos;s entry price and result are on its vault&apos;s page, under Open trades and History.
-        {net?.complete && net.fromTrades.length === 0 && ` ${COMPARE_NET}`}
-      </p>
     </section>
   );
 }
 
-function Stat({ label, note, children, className }: { label: string; note: ReactNode; children: ReactNode; className?: string }) {
+function Stat({ label, hint, note, children, className }: { label: string; hint?: ReactNode; note: ReactNode; children: ReactNode; className?: string }) {
   return (
     <div className={cn("flex flex-col gap-1 bg-card p-5", className)}>
-      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dt className={cn("text-sm text-muted-foreground", !!hint && "flex items-center gap-1")}>
+        {label}
+        {hint}
+      </dt>
       <dd className="font-semibold tracking-tight tabular-nums">{children}</dd>
-      <dd className="text-xs text-muted-foreground">{note}</dd>
+      {note && <dd className="text-xs text-muted-foreground">{note}</dd>}
     </div>
   );
 }

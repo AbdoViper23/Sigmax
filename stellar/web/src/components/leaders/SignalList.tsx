@@ -1,9 +1,12 @@
 import { Link, useLocation } from "@tanstack/react-router";
+import { ChevronDownIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { MoreButton } from "@/components/sigmax/TradeTable";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { notCopied, reasonsLine, rowScale, signalOutcome, signalReasons, signalScale, signalsHeading } from "@/lib/leaders";
 import type { LeaderSignal } from "@/lib/relay";
@@ -158,12 +161,29 @@ export function SignalList({
         data-testid="signals-more"
       />
       {anyZero && (
-        <p className="max-w-[65ch] text-xs text-muted-foreground" data-testid="zero-copies-note">
-          A signal can have no copies for several reasons: a vault skips a trade its own limits or balance rule out, which is the follower&apos;s
-          setting and not a miss by the leader; no copy is made while the pool price is too far from the oracle price; no vault may have been following
-          yet; or the copy service may have been down when it ran.
-          {anyReasons && " Where Sigmax kept each vault's outcome, the signal's row says why."} The signal&apos;s contents stay sealed.
-        </p>
+        <Collapsible className="flex flex-col gap-2" data-testid="zero-copies-note">
+          <CollapsibleTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                className="group -ml-2.5 h-auto min-h-8 max-w-full self-start text-left text-sm font-normal whitespace-normal text-muted-foreground"
+                data-testid="zero-copies-toggle"
+              />
+            }
+          >
+            Why a signal can have no copies
+            <ChevronDownIcon data-icon="inline-end" aria-hidden="true" className="transition-transform group-data-[panel-open]:rotate-180 motion-reduce:transition-none" />
+          </CollapsibleTrigger>
+          <CollapsibleContent hiddenUntilFound>
+            <p className="max-w-[65ch] text-xs text-muted-foreground">
+              A signal can have no copies for several reasons: a vault skips a trade its own limits or balance rule out, which is the follower&apos;s
+              setting and not a miss by the leader; no copy is made while the pool price is too far from the oracle price; no vault may have been
+              following yet; or the copy service may have been down when it ran.
+              {anyReasons && " Where Sigmax kept each vault's outcome, the signal's row says why."} The signal&apos;s contents stay sealed.
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
       )}
     </section>
   );

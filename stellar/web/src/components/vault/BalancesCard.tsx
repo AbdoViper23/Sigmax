@@ -137,17 +137,30 @@ function NetDeposited({
   funding: string | undefined;
 }) {
   const net = summary ? netDeposited(summary, assets, funding) : null;
+  /** Deposits made before Sigmax's history are missing: said under the figure, as it qualifies it. */
+  const partialSince = summary && !summary.historyComplete
+    ? summary.since
+      ? ` since ${formatDateOnly(new Date(summary.since))}, when Sigmax's history starts`
+      : " that Sigmax has indexed; older ones are missing"
+    : null;
+  const counts = <>Counts deposits and withdrawals made through Sigmax{partialSince}.</>;
   return (
     <div className="flex flex-col gap-1" data-testid="net-deposited" data-updating={updating ? "true" : undefined}>
-      <h3 className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
-        Net deposited
+      {/* The hint sits beside the h3, not in it: the Total value h3 holds this card's other hint. */}
+      <div className="flex items-center gap-1 text-sm text-muted-foreground">
+        <h3 className="text-sm font-normal">Net deposited</h3>
+        {summary && net && (
+          <Hint label="net deposited">
+            {partialSince === null && counts} Tokens sent straight to the vault are not counted.
+          </Hint>
+        )}
         {updating && (
-          <span className="inline-flex items-center gap-1 text-xs" data-testid="net-updating">
+          <span className="ml-1 inline-flex items-center gap-1 text-xs" data-testid="net-updating">
             <Spinner aria-hidden="true" className="size-3" />
             Updating…
           </span>
         )}
-      </h3>
+      </div>
       <div data-testid="net-figure" className="flex min-h-10 flex-wrap items-baseline gap-x-3 text-2xl font-semibold tracking-tight tabular-nums sm:mt-1">
         {pending ? (
           <Skeleton className="h-8 w-32" />
@@ -159,7 +172,7 @@ function NetDeposited({
           net.lines.map((l) => <Amount key={l.token} value={l.amount} symbol={l.symbol} />)
         )}
       </div>
-      {summary && net && (
+      {summary && net && ((net.showUsd && net.usd !== null) || net.fromTrades.length > 0 || partialSince !== null) && (
         <p className="text-xs text-muted-foreground">
           {net.showUsd && net.usd !== null && (
             <>
@@ -171,9 +184,7 @@ function NetDeposited({
               {plusTradesSentence(net)}
             </span>
           )}
-          Counts deposits and withdrawals made through Sigmax
-          {summary.historyComplete ? "" : summary.since ? ` since ${formatDateOnly(new Date(summary.since))}, when Sigmax's history starts` : " that Sigmax has indexed; older ones are missing"}
-          . Tokens sent straight to the vault are not counted.
+          {partialSince !== null && counts}
         </p>
       )}
     </div>

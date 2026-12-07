@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NoOpenTrades, StillReading } from "@/components/positions/PositionStates";
 import { VaultPositionCard } from "@/components/positions/VaultPositionCard";
 import { Usd } from "@/components/sigmax/Amount";
+import { Hint } from "@/components/sigmax/Hint";
 import { Section } from "@/components/sigmax/Section";
 import { ErrorState, LoadingState } from "@/components/sigmax/states";
 import { TxLink } from "@/components/sigmax/TxLink";
@@ -219,11 +220,25 @@ export function OpenTradesCard({
   const description = unlocked
     ? "Each trade this vault is in now: its entries, the average entry price, and how it is doing at the Reflector price."
     : owner
-      ? "Only you can see this vault's open trades. Copied swaps are public on Stellar; Sigmax simply does not list them for anyone else."
+      ? "Only you can see this vault's open trades."
       : undefined;
+  // Locked or a visitor: why the open trades are not listed, beside the title.
+  const hint = unlocked ? null : owner ? (
+    <Hint label="open trades">Copied swaps are public on Stellar; Sigmax simply does not list them for anyone else.</Hint>
+  ) : (
+    <Hint label="open trades">Copied swaps are on Stellar for anyone to read on an explorer; Sigmax does not list the open ones.</Hint>
+  );
+  const title = hint ? (
+    <span className="inline-flex items-center gap-1">
+      Open trades
+      {hint}
+    </span>
+  ) : (
+    "Open trades"
+  );
 
   return (
-    <Section id="open-trades" title="Open trades" description={description} data-testid="open-trades">
+    <Section id="open-trades" title={title} description={description} data-testid="open-trades">
       {owner && done && !exitOpen && done.withdrawTx && (done.sold || routeOf(exit?.asset ?? "") === null) && (
         <ExitBanner done={done} record={record} onDismiss={() => setDone(null)} onAgain={(p) => done.saleTx && void post({ withdrawTx: done.withdrawTx, saleTx: done.saleTx }, p)} />
       )}
@@ -263,7 +278,7 @@ export function OpenTradesCard({
       ) : (
         <p className="flex items-start gap-2 text-sm text-muted-foreground" data-testid="open-trades-private">
           <LockIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          <span>{OWNER_ONLY_OPEN} Copied swaps are on Stellar for anyone to read on an explorer; Sigmax does not list the open ones.</span>
+          <span>{OWNER_ONLY_OPEN}</span>
         </p>
       )}
 
@@ -299,13 +314,16 @@ function Unlock({ session }: { session: Session }) {
   if (!canSign) return <NoMessageSigning what="your open trades" />;
   return (
     <div className="flex flex-col items-start gap-3" data-testid="open-trades-locked">
-      <p className="max-w-[65ch] text-sm text-muted-foreground">
-        Your wallet signs one message to prove it owns this vault. It moves no funds and signs no transaction. The view stays open in this tab.
-      </p>
-      <Button onClick={() => void session.start()} disabled={busy} data-testid="unlock-open-trades">
-        {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <LockIcon data-icon="inline-start" aria-hidden="true" />}
-        {busy ? "Waiting for your wallet…" : "Show my open trades"}
-      </Button>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Button onClick={() => void session.start()} disabled={busy} data-testid="unlock-open-trades">
+          {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <LockIcon data-icon="inline-start" aria-hidden="true" />}
+          {busy ? "Waiting for your wallet…" : "Show my open trades"}
+        </Button>
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          One signature: it moves no funds and signs no transaction.
+          <Hint label="showing your open trades">Your wallet signs one message to prove it owns this vault. The view stays open in this tab.</Hint>
+        </span>
+      </div>
       {session.error && (
         <p role="alert" className="text-sm text-danger" data-testid="unlock-error">
           {session.error}
