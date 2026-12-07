@@ -159,7 +159,7 @@ Content-Security-Policy in production builds. Your wallet signs every transactio
 | --- | --- | --- |
 | Landing | `/` | What Sigmax does, how a signal is sealed, committed and copied, what you trust, live network checks |
 | Leaders | `/leaders` | One card per approved leader: signals, vaults following, funds following, copied trades and last signal; search and sort |
-| Leader profile | `/leaders/<G-address>` | One leader's record: stats, then History (Finished trades): each finished trade's entry, exit and result from the chain, with a running-total chart (never open trades). Verified domain if any, share link. A leader Sigmax does not list is marked Not listed and cannot be followed |
+| Leader profile | `/leaders/<G-address>` | One leader's record: stats, then History (Finished trades): each finished trade's result from the chain, with its entry and exit, under one line counting trades won and lost (never open trades). Verified domain if any, share link. A leader Sigmax does not list is marked Not listed and cannot be followed |
 | Follow | `/leaders/<G-address>/follow` | Pick a risk preset or set limits, review a worked example, create and fund your vault |
 | Portfolio | `/portfolio` | Your open trades across all your vaults (after one signature), then your vaults, their balances and status, net deposited |
 | Vault | `/portfolio/<C-address>` | Balances, finished trades, and for the owner after one signature: open trades with Exit now (withdraw, then sell from the wallet), signals not copied and why. Deposit and withdraw, pause, edit limits, renew the copying period, hand over ownership |
@@ -182,10 +182,9 @@ sets it before first paint, so the CSP needs no inline script. Below 768 px the 
 four tabs at the bottom of the screen, and a page's main action (Copy this leader, Deposit and
 Withdraw, New signal) sits just above it. Each fact and each button appears once per page.
 
-**Running total.** The chart on a leader's Finished trades tab and a vault's History adds up the
-results of finished trades in the order they closed, in percentage points. Each trade counts equally,
-so it is a sum of results, not a return on a deposit; trades without a known result, and trades that
-ended because followers exited on their own, are left out. Sigmax ranks no one.
+**Finished trades.** Each finished trade shows its own result, after the pool's fees, as the most
+visible figure on its row; one line above the list counts the trades won and lost. There is no total
+and no average. Sigmax ranks no one.
 
 ### Wallets
 
@@ -289,6 +288,26 @@ WEB_URL=http://localhost:5190 E2E_JOURNEYS=csp pnpm e2e:web
 `WEB_URL` (default `http://localhost:5180`), `E2E_OUT` (screenshot folder) and `E2E_JOURNEYS` select
 what runs. Journeys that sign need a funded Testnet `E2E_WALLET_SECRET`; follow, leader, exit and csp run
 only when named. The exit journey reads its two wallets from `~/.sigmax-loadtest/e2e-wallets.json`.
+
+### Demo build
+
+`VITE_DEMO=1` builds the web app alone, for static hosting: no relay, no Stellar RPC and no wallet. Every
+page reads an invented dataset (`web/src/lib/demo`): four listed leaders and one not listed, a follower
+with two vaults, a leader's studio and notebook, admin applications. A banner on every page says
+"Demo · Illustrative data, not real trading results", and its "View as" control picks who is connected:
+Visitor, Follower, Leader or Admin. Private views unlock without a prompt; every transaction and every
+write (follow, deposit, withdraw, pause, limits, publish, close, exit, apply, approve) sends nothing and
+says "Disabled in the demo.". Without the flag the demo code is not in the bundle.
+
+```bash
+VITE_DEMO=1 pnpm --filter @sigmax/stellar-web build      # web/dist, ready for any static host
+VITE_DEMO=1 pnpm --filter @sigmax/stellar-web dev --port 5181
+```
+
+On Vercel, set the project's Root Directory to `stellar` and Node.js to 22 or later in the dashboard.
+`stellar/vercel.json` holds the rest: build command `VITE_DEMO=1 pnpm --filter @sigmax/stellar-web build`,
+output directory `web/dist`, every path served `index.html` (the app routes in the browser), and share
+links `/l/<address>` sent to the leader's profile.
 
 ## Limits of this MVP
 

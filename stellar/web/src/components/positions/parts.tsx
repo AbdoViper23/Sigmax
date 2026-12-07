@@ -14,6 +14,12 @@ import { cn } from "@/lib/utils";
 
 const TONE_CLASS: Record<PctTone, string> = { gain: "text-success", loss: "text-danger", flat: "text-muted-foreground" };
 const TONE_ICON: Record<PctTone, typeof TrendingUpIcon> = { gain: TrendingUpIcon, loss: TrendingDownIcon, flat: MinusIcon };
+/** The badge tones' recipe (text on a 10% tint of itself, AA in both themes); flat is muted on muted. */
+const PILL_CLASS: Record<PctTone, string> = {
+  gain: "border-success/30 bg-success/10 text-success",
+  loss: "border-danger/30 bg-danger/10 text-danger",
+  flat: "border-border bg-muted text-muted-foreground",
+};
 
 /** A signed percentage ("+1.20%", "-1.99%") with an arrow; "Not known" when null. */
 export function PctText({ pct, className, unknown = "Not known" }: { pct: string | null | undefined; className?: string; unknown?: string }) {
@@ -33,8 +39,9 @@ export function PctText({ pct, className, unknown = "Not known" }: { pct: string
  * A position's result (realized, unrealized, withdrawn or not known). Its short label ("Exited:
  * sold from your wallet") shows under the figure; the explaining note is read out to screen readers
  * and kept in the title (cards also print it, `NotesList`). `label={false}` leaves the label out.
+ * `pill`: a known percentage as a large tinted pill (finished trades); other results stay text.
  */
-export function ResultText({ position, className, label = true }: { position: AnyPosition; className?: string; label?: boolean }) {
+export function ResultText({ position, className, label = true, pill = false }: { position: AnyPosition; className?: string; label?: boolean; pill?: boolean }) {
   const r = resultOf(position);
   const extra = (
     <>
@@ -54,9 +61,22 @@ export function ResultText({ position, className, label = true }: { position: An
       </span>
     );
   }
+  const text = formatChangePct(r.pct);
+  const Icon = r.tone ? TONE_ICON[r.tone] : null;
   return (
     <span title={r.note} data-result={r.kind} data-closed-by={"closedBy" in position ? position.closedBy : undefined} className={className}>
-      <PctText pct={r.pct} />
+      {pill && r.tone && Icon ? (
+        <span
+          className={cn("inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-base font-semibold whitespace-nowrap tabular-nums", PILL_CLASS[r.tone])}
+          data-tone={r.tone}
+          data-testid="result-pill"
+        >
+          <Icon aria-hidden="true" className="size-4 shrink-0" />
+          {text}
+        </span>
+      ) : (
+        <PctText pct={r.pct} />
+      )}
       {extra}
     </span>
   );

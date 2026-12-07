@@ -15,6 +15,8 @@ import { TransactionBuilder } from "@stellar/stellar-sdk";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 
+import { demoBlocked } from "./demo/blocked";
+import { DEMO } from "./demo/flag";
 import { IS_TESTNET } from "./deployment";
 import { errorMessage } from "./format";
 import { WalletError } from "./wallet/adapter";
@@ -195,6 +197,11 @@ export function useTx() {
     async (req: TxRequest): Promise<SubmitResult | null> => {
       const source = wallet.address;
       if (!source || inFlight.current) return null;
+      // The demo build signs and sends nothing: one notice, and the page stays as it was.
+      if (DEMO) {
+        demoBlocked();
+        return null;
+      }
       inFlight.current = true;
       const id = ++live.current;
       const update = (patch: Partial<TxRun>) => id === live.current && setRun((r) => (r ? { ...r, ...patch } : r));

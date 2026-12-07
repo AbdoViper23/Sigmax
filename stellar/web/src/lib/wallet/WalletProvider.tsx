@@ -1,6 +1,8 @@
 import type { Signer } from "@sigmax/stellar-client";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { DEMO } from "@/lib/demo/flag";
+import { DemoWalletProvider } from "@/lib/demo/wallet";
 import { deployment } from "@/lib/deployment";
 import { errorMessage } from "@/lib/format";
 import { readFlag, readText, storageKeys, writeFlag, writeText } from "@/lib/storage";
@@ -27,7 +29,10 @@ function rememberedWallet(): WalletInfo["id"] | null {
   return walletInfo(readText(storageKeys.walletId) as WalletInfo["id"])?.id ?? null;
 }
 
-export function WalletProvider({ children }: { children: ReactNode }) {
+/** The wallet provider: the demo build's "View as" wallet (`VITE_DEMO=1`), else the real wallets. */
+export const WalletProvider = DEMO ? DemoWalletProvider : LiveWalletProvider;
+
+function LiveWalletProvider({ children }: { children: ReactNode }) {
   const adapterRef = useRef<WalletAdapter | null>(null);
   /** The test bridge, once looked up (dev builds only). `undefined`: not looked up yet. */
   const bridgeRef = useRef<WalletAdapter | null | undefined>(undefined);
@@ -128,7 +133,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         const a = await adapter.connect();
         if (epoch.current !== mine) return;
         writeFlag(storageKeys.walletDisconnected, false);
-        if (adapter.id !== "test") {
+        if (adapter.id !== "test" && adapter.id !== "demo") {
           writeText(storageKeys.walletId, adapter.id);
           writeText(storageKeys.walletAddress, a);
           setLastUsed(adapter.id);

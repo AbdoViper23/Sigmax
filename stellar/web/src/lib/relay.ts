@@ -19,6 +19,8 @@
  */
 
 import type { ReasonCode } from "./copy";
+import { DEMO } from "./demo/flag";
+import { demoRequest, installDemoFetch } from "./demo/relay";
 import { RELAY_URL } from "./deployment";
 import type { VaultOutcome } from "./portfolio";
 import type { VaultPosition, VaultPositions } from "./positions";
@@ -267,6 +269,8 @@ export interface RelayRequestInit {
 }
 
 export async function request<T>(path: string, init?: RelayRequestInit): Promise<T> {
+  // The demo build (`VITE_DEMO=1`) answers from its illustrative dataset; nothing leaves the page.
+  if (DEMO) return demoRequest<T>(path, init);
   let res: Response;
   const headers: Record<string, string> = {};
   if (init?.body !== undefined) headers["content-type"] = "application/json";
@@ -291,6 +295,9 @@ export async function request<T>(path: string, init?: RelayRequestInit): Promise
   }
   return json;
 }
+
+// The few modules that `fetch` the relay directly get the same demo answers.
+if (DEMO) installDemoFetch();
 
 /** `token`: the session token, on routes whose answer depends on it (see `RelayRequestInit.token`). */
 type Opts = { signal?: AbortSignal; token?: string | null };

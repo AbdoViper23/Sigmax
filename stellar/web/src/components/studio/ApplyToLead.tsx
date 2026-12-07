@@ -9,6 +9,8 @@ import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field
 import { Input } from "@/components/ui/input";
 import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
 import { applicationErrors, CONTACT_MAX, NAME_MAX, reapplyFrom, STYLE_MAX, trimmedApplication } from "@/lib/apply";
+import { demoBlocked } from "@/lib/demo/blocked";
+import { DEMO } from "@/lib/demo/flag";
 import { errorMessage, formatDateTime } from "@/lib/format";
 import { qk } from "@/lib/queries";
 import { relay, RelayError, type Application, type ApplicationRequest } from "@/lib/relay";
@@ -97,6 +99,7 @@ export function ApplyToLead({ address, rolesFailed = false }: { address: string;
       document.getElementById(fid(first))?.focus();
       return;
     }
+    if (DEMO) return demoBlocked();
     setSending(true);
     try {
       const sent = await session.run((token) => relay.apply(trimmedApplication(form), { token }), { prompt: true });

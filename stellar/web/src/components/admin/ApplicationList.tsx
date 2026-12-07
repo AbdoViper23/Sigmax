@@ -21,6 +21,8 @@ import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
 import { contactHref } from "@/lib/apply";
+import { demoBlocked } from "@/lib/demo/blocked";
+import { DEMO } from "@/lib/demo/flag";
 import { errorMessage, formatDateTime, shortAddress } from "@/lib/format";
 import { qk } from "@/lib/queries";
 import { relay, RelayError, type Application, type LeaderDecision } from "@/lib/relay";
@@ -68,6 +70,7 @@ export function ApplicationList({ address }: { address: string }) {
   const confirmed = useRef(false);
 
   const decide = async (target: string, action: LeaderDecision) => {
+    if (DEMO) return demoBlocked();
     setBusy(`${action}:${target}`);
     setNotice(null);
     try {

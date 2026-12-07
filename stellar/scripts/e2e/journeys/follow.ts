@@ -421,8 +421,8 @@ async function checkProfile(h: Harness, page: Page, where: string) {
     if ((page.viewportSize()?.width ?? 0) >= 1280 && (await page.locator('[data-testid="finished-row"]:visible').count()) === 0) h.fail(where, "the finished trades table does not show at 1280 px");
     if ((await page.locator('[data-testid="finished-signals"]:visible').count()) === 0) h.fail(where, "finished trades do not name their signals");
     if (await page.locator('[data-testid="finished-signals"] a').count()) h.fail(where, "a signal number on the public profile is a link");
-    if (finishedN === null) h.fail(where, "finished trades are listed with no count to check the chart against");
-    else if (finishedN >= 2 && (await page.locator('[data-testid="result-chart"]').count()) === 0) h.fail(where, "no running-total chart beside two or more finished trades");
+    if (await page.locator('[data-testid="result-chart"]').count()) h.fail(where, "the profile still shows a running-total chart");
+    if (!/^\d+ trades? · \d+ won · \d+ lost( · [1-9]\d* even)?$/.test((await page.locator('[data-testid="history-summary"]').innerText().catch(() => "")).trim())) h.fail(where, "finished trades are listed without a won/lost summary line");
     const headers = (await page.locator('[data-testid="finished-trades"] thead th').allTextContents()).map((t) => t.trim());
     if (headers.includes("Vaults")) h.fail(where, "the public history has a Vaults column");
   }

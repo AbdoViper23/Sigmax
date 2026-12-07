@@ -11,6 +11,7 @@ import {
   formatChangePct,
   formatPositionPrice,
   heldFor,
+  historySummary,
   openItems,
   parsePositions,
   pctTone,
@@ -19,7 +20,6 @@ import {
   positionNotes,
   priceLine,
   resultOf,
-  resultSeries,
   sharedFeeText,
   signalName,
   tradeSpan,
@@ -318,34 +318,18 @@ describe("leader finished trades are signal-ended (round 4, decision 5)", () => 
   });
 });
 
-describe("resultSeries", () => {
-  const at = (h: string) => `2026-12-07T${h}:00:00Z`;
-  const trade = (id: string, h: string, pct: string | null) => closedVault({ id, closedAt: at(h), resultPct: pct });
+describe("historySummary", () => {
+  const trade = (id: string, pct: string | null) => closedVault({ id, resultPct: pct });
 
-  it("orders by close time and keeps a running total", () => {
-    const s = resultSeries([trade("a", "10", "2.5"), trade("b", "09", "-1.99"), trade("c", "11", "1")]);
-    expect(s.points.map((p) => p.id)).toEqual(["b", "a", "c"]);
-    expect(s.points.map((p) => p.total)).toEqual([-1.99, 0.51, 1.51]);
-    expect(s.points[0]).toMatchObject({ asset: "XLM", at: at("09"), pct: -1.99 });
-    expect(s.skipped).toBe(0);
-    expect(s.capped).toBe(false);
+  it("counts trades won and lost, and even ones only when there are any", () => {
+    expect(historySummary([trade("a", "2.5"), trade("b", "-1.99"), trade("c", "1"), trade("d", "0.4")])).toBe("4 trades · 3 won · 1 lost");
+    expect(historySummary([trade("a", "-1")])).toBe("1 trade · 0 won · 1 lost");
+    expect(historySummary([trade("a", "1"), trade("b", "0.00")])).toBe("2 trades · 1 won · 0 lost · 1 even");
   });
 
-  it("counts a closed trade without a result as skipped and ignores open ones", () => {
-    const s = resultSeries([trade("a", "09", null), openVault()]);
-    expect(s.points).toEqual([]);
-    expect(s.skipped).toBe(1);
-  });
-
-  it("leaves out leader trades that ended when followers exited, without counting them", () => {
-    const s = resultSeries([leaderPos({ id: "f", endedBy: "followers", resultPct: null }), leaderPos({ id: "s", endedBy: "signal", resultPct: "1.00" })]);
-    expect(s.points.map((p) => p.id)).toEqual(["s"]);
-    expect(s.skipped).toBe(0);
-  });
-
-  it("is capped when the list reached the limit", () => {
-    expect(resultSeries([trade("a", "09", "1"), trade("b", "10", "1")], 2).capped).toBe(true);
-    expect(resultSeries([trade("a", "09", "1")], 2).capped).toBe(false);
+  it("counts a trade without a known result in the total only", () => {
+    expect(historySummary([trade("a", null), trade("b", "1")])).toBe("2 trades · 1 won · 0 lost");
+    expect(historySummary([closedVault({ id: "w", closedBy: "withdrawal", resultPct: null })])).toBe("1 trade · 0 won · 0 lost");
   });
 });
 

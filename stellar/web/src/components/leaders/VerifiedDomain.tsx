@@ -2,6 +2,7 @@ import { BadgeCheckIcon } from "lucide-react";
 
 import { ExternalLink } from "@/components/sigmax/ExternalLink";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { DEMO } from "@/lib/demo/flag";
 import { formatDateTime } from "@/lib/format";
 import { useVerifiedDomain, type VerifiedDomain as Verified } from "@/lib/leaders";
 import { cn } from "@/lib/utils";
@@ -61,9 +62,11 @@ export function VerifiedDomainBadge({ verified, compact = false, className }: { 
           The address also names the domain as its home domain on Stellar, so the link goes both ways. It proves who controls the domain, not who the
           person is.
         </p>
-        <ExternalLink href={`https://${domain}/.well-known/stellar.toml`} className="self-start font-medium">
-          Read the stellar.toml
-        </ExternalLink>
+        {!DEMO && (
+          <ExternalLink href={`https://${domain}/.well-known/stellar.toml`} className="self-start font-medium">
+            Read the stellar.toml
+          </ExternalLink>
+        )}
       </PopoverContent>
     </Popover>
   );

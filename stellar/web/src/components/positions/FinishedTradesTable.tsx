@@ -14,6 +14,7 @@ import {
   finishedHeading,
   fundingSymbol,
   heldFor,
+  historySummary,
   isVaultPosition,
   isWalletExit,
   POSITIONS_LIMIT,
@@ -75,7 +76,7 @@ export interface FinishedTradesTableProps {
 /**
  * Finished trades only (opened, then fully exited): asset and entries, when it opened and
  * finished, the average entry and exit prices (chain-proven: from the pool's fills), the realized
- * result, and what proves it: the signals (leader) or every transaction (vault). A trade the owner
+ * result (a tinted pill, the most visible figure of each trade), and what proves it: the signals (leader) or every transaction (vault). A trade the owner
  * ended with Exit now reads "Exited: sold from your wallet" with its result; one the owner withdrew
  * and kept reads "Withdrawn, kept in the wallet". A table once its container is 42rem wide (the
  * profile's and the vault page's main column on a desktop), a stacked list below: one layout is
@@ -87,7 +88,8 @@ export interface FinishedTradesTableProps {
  * own are left out of the list and its count, and named in one collapsed line under it
  * (`[data-testid="ended-by-followers"]`), never with a result for the leader.
  *
- * Root: `section[data-testid]` (default "finished-trades"); rows `[data-testid="finished-row"]`
+ * Root: `section[data-testid]` (default "finished-trades"); one count line above the trades
+ * (`[data-testid="history-summary"]`, "4 trades · 3 won · 1 lost"); rows `[data-testid="finished-row"]`
  * (table) or `[data-testid="finished-item"]` (list), each with `data-result` on the result.
  */
 export function FinishedTradesTable({
@@ -160,6 +162,9 @@ export function FinishedTradesTable({
         </>
       ) : (
         <>
+          <p className="text-sm font-medium tabular-nums" data-testid="history-summary">
+            {historySummary(rows)}
+          </p>
           {tableLayout ? (
             <div className="overflow-hidden rounded-xl border bg-card">
               <Table>
@@ -196,17 +201,17 @@ export function FinishedTradesTable({
                           {!isVaultPosition(p) && <SignalsLine position={p} renderSignal={renderSignal} />}
                         </div>
                       </TableHead>
-                      <TableCell className="py-2.5">
+                      <TableCell className="py-2.5 text-muted-foreground">
                         <Dates position={p} />
                       </TableCell>
-                      <TableCell className="py-2.5 text-right">
+                      <TableCell className="py-2.5 text-right text-muted-foreground">
                         <PriceCell price={p.avgEntryPrice} position={p} />
                       </TableCell>
-                      <TableCell className="py-2.5 text-right">
+                      <TableCell className="py-2.5 text-right text-muted-foreground">
                         <PriceCell price={p.avgExitPrice} position={p} />
                       </TableCell>
-                      <TableCell className={cn("py-2.5 text-right font-medium whitespace-normal", !lastColumn && "pr-5")}>
-                        <ResultText position={p} />
+                      <TableCell className={cn("py-2 text-right whitespace-normal", !lastColumn && "pr-5")}>
+                        <ResultText position={p} pill />
                       </TableCell>
                       {lastColumn && (
                         <TableCell className="py-2.5 pr-5 text-right whitespace-normal">
@@ -226,8 +231,8 @@ export function FinishedTradesTable({
                     <span className="font-medium">
                       {assetSymbol(p)} <span className="font-normal text-muted-foreground">· {entriesLabel(p.entries.length)}</span>
                     </span>
-                    <span className="text-right font-medium">
-                      <ResultText position={p} />
+                    <span className="text-right">
+                      <ResultText position={p} pill />
                     </span>
                   </div>
                   <div className="text-muted-foreground">
@@ -235,10 +240,10 @@ export function FinishedTradesTable({
                   </div>
                   <div className="flex flex-wrap items-center gap-x-1.5 text-muted-foreground">
                     <span>Entry</span>
-                    <PriceText price={p.avgEntryPrice} position={p} className="text-foreground" />
+                    <PriceText price={p.avgEntryPrice} position={p} />
                     <ArrowRightIcon aria-hidden="true" className="size-3" />
                     <span>exit</span>
-                    <PriceText price={p.avgExitPrice} position={p} className="text-foreground" />
+                    <PriceText price={p.avgExitPrice} position={p} />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
                     {isVaultPosition(p) ? (

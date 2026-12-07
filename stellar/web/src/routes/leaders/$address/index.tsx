@@ -8,7 +8,6 @@ import { TrustLine } from "@/components/leaders/TrustPanel";
 import { VerifiedDomain } from "@/components/leaders/VerifiedDomain";
 import { FinishedTradesTable } from "@/components/positions/FinishedTradesTable";
 import { NoFinishedTrades, PositionsBoundary } from "@/components/positions/PositionStates";
-import { ResultChart } from "@/components/positions/ResultChart";
 import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { Usd } from "@/components/sigmax/Amount";
@@ -24,7 +23,7 @@ import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { FEE_NOTES } from "@/lib/copy";
 import { isIndexing } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
-import { POSITIONS_LIMIT, resultSeries, sharedFeeText, splitFinished, useLeaderPositions } from "@/lib/positions";
+import { POSITIONS_LIMIT, sharedFeeText, splitFinished, useLeaderPositions } from "@/lib/positions";
 import { useLeader, useOwnedVaults } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
 import { useWallet } from "@/lib/wallet/context";
@@ -233,8 +232,7 @@ function StatRow({ leader }: { leader: LeaderDetail }) {
 
 /**
  * The leader's history: finished trades only (opened on their signals, then fully sold in follower
- * vaults), with the running total, then each trade with chain-proven entry and exit prices and its
- * result. Signal numbers are plain text. Open trades are never listed on the public profile; the
+ * vaults), each with chain-proven entry and exit prices and its result. Signal numbers are plain text. Open trades are never listed on the public profile; the
  * note says plainly that the swaps themselves are public on-chain.
  */
 function History({ closed, count }: { closed: ReturnType<typeof useLeaderPositions>; count: string | null }) {
@@ -265,18 +263,15 @@ function History({ closed, count }: { closed: ReturnType<typeof useLeaderPositio
         unavailable={<p className="text-sm text-muted-foreground">This relay does not list finished trades yet.</p>}
       >
         {(data) => (
-          <>
-            <ResultChart series={resultSeries(data.positions)} className="max-w-2xl" />
-            <FinishedTradesTable
-              positions={data.positions}
-              perspective="leader"
-              resultsOnly
-              heading={null}
-              label="Finished trades"
-              initial={{ wide: 10, narrow: 3 }}
-              empty={<NoFinishedTrades compact description="A trade is listed here once the vaults have fully sold it, with its entry and exit prices and its result." />}
-            />
-          </>
+          <FinishedTradesTable
+            positions={data.positions}
+            perspective="leader"
+            resultsOnly
+            heading={null}
+            label="Finished trades"
+            initial={{ wide: 10, narrow: 3 }}
+            empty={<NoFinishedTrades compact description="A trade is listed here once the vaults have fully sold it, with its entry and exit prices and its result." />}
+          />
         )}
       </PositionsBoundary>
       <div className="flex max-w-[65ch] flex-col gap-2 text-sm text-muted-foreground">

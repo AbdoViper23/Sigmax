@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
+import { DEMO } from "@/lib/demo/flag";
 import { addressKind, explorerUrl } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -49,7 +50,7 @@ export function Address({
       {(copy || explorer) && (
         <span className="inline-flex items-center max-sm:gap-1">
           {copy && <CopyButton value={value} label={`Copy ${kind === "contract" ? "contract" : "account"} address`} />}
-          {explorer && (
+          {explorer && !DEMO && (
             <ExternalLink
               href={explorerUrl(kind, value)}
               icon

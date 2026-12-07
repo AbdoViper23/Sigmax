@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
+import { DEMO } from "@/lib/demo/flag";
 import { explorerUrl, IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -99,10 +100,12 @@ export function WalletButton({ className, compact = false }: { className?: strin
             <CopyIcon aria-hidden="true" />
             Copy address
           </DropdownMenuItem>
-          <DropdownMenuItem render={<a href={explorerUrl("account", address)} target="_blank" rel="noreferrer noopener" />}>
-            <ArrowUpRightIcon aria-hidden="true" />
-            View on Stellar Expert
-          </DropdownMenuItem>
+          {!DEMO && (
+            <DropdownMenuItem render={<a href={explorerUrl("account", address)} target="_blank" rel="noreferrer noopener" />}>
+              <ArrowUpRightIcon aria-hidden="true" />
+              View on Stellar Expert
+            </DropdownMenuItem>
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>

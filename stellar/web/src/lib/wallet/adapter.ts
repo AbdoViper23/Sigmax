@@ -7,8 +7,8 @@
  * catalog (catalog.ts) and its loader to modules.ts; no page changes.
  */
 
-/** Every wallet the app can connect. `test` is the dev-only e2e bridge. */
-export type WalletId = "varial" | "lobstr" | "xbull" | "albedo" | "hana" | "walletconnect" | "test";
+/** Every wallet the app can connect. `test` is the dev-only e2e bridge; `demo` the demo build's (`lib/demo/wallet.tsx`). */
+export type WalletId = "varial" | "lobstr" | "xbull" | "albedo" | "hana" | "walletconnect" | "test" | "demo";
 
 /**
  * What a wallet can do beyond signing transactions, so pages can say so before asking.

@@ -17,7 +17,7 @@ import type { WalletCapabilities, WalletId } from "./adapter";
 export type WalletSurface = "extension" | "web" | "phone";
 
 export interface WalletInfo {
-  id: Exclude<WalletId, "test">;
+  id: Exclude<WalletId, "test" | "demo">;
   /** Short product name for sentences ("Open LOBSTR"). */
   name: string;
   /** Name in the picker, with a former name where people may know it by that. */
@@ -105,6 +105,7 @@ export function walletInfo(id: WalletId | null | undefined): WalletInfo | null {
 /** The product name of a wallet for sentences such as "Open LOBSTR"; `fallback` when unknown. */
 export function walletName(id: WalletId | null | undefined, fallback = "your wallet"): string {
   if (id === "test") return "the test wallet";
+  if (id === "demo") return "the demo wallet";
   return walletInfo(id)?.name ?? fallback;
 }
 

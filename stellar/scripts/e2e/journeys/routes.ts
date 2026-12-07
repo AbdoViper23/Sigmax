@@ -264,7 +264,7 @@ async function copyLeaderOnce(h: Harness, page: Page, where: string, width: Widt
 /**
  * The sample leader: no signals, and not listed (the relay says `listed: false`). The "Not listed"
  * badge and its note, the new-leader state, no Copy this leader (no dock either), no trust line, no
- * chart and no tabs.
+ * trade summary and no tabs.
  */
 async function unlistedLeaderChecks(h: Harness, page: Page, where: string) {
   const relayListed = await fetch(`${RELAY}/leaders/${SAMPLE_LEADER}`)
@@ -276,7 +276,7 @@ async function unlistedLeaderChecks(h: Harness, page: Page, where: string) {
   for (const id of ["not-listed", "not-listed-note"]) if ((await page.locator(`[data-testid="${id}"]`).count()) !== 1) h.fail(where, `${id} is not shown once for a leader Sigmax does not list`);
   if (await page.locator('[data-testid="copy-leader"]').count()) h.fail(where, "Copy this leader is offered for a leader Sigmax does not list");
   if (await page.locator('[data-testid="trust-line"]').count()) h.fail(where, "the trust line invites copying a leader Sigmax does not list");
-  if (await page.locator('[data-testid="result-chart"]').count()) h.fail(where, "a running-total chart on a leader with no finished trade");
+  if (await page.locator('[data-testid="history-summary"]').count()) h.fail(where, "a trade summary on a leader with no finished trade");
   if (await page.locator('[role="tablist"]').count()) h.fail(where, "a leader's profile has tabs");
 }
 
@@ -293,16 +293,16 @@ async function leaderWithFinishedTrades(): Promise<{ address: string; finished: 
 /**
  * A listed profile with finished trades, at 1280 and 390 px (light) and in the dark theme: one
  * Copy this leader (in the dock on phones, also on a hard load straight onto the profile), the
- * one-sentence trust line, "History (Finished trades)" with its count, hint and running-total
- * chart, each finished trade's result only (no Vaults column, no vault counts, no fold of trades
- * followers ended, signal numbers as plain text), no tabs, an old `?tab=` link opening the same
- * page, and no sideways scroll at 390 and 320 px.
+ * one-sentence trust line, "History (Finished trades)" with its count and hint, one summary line
+ * ("4 trades · 3 won · 1 lost") and no chart, each finished trade's result as a pill (no Vaults
+ * column, no vault counts, no fold of trades followers ended, signal numbers as plain text), no
+ * tabs, an old `?tab=` link opening the same page, and no sideways scroll at 390 and 320 px.
  */
 async function profileHistory(h: Harness) {
   const pick = await leaderWithFinishedTrades().catch(() => null);
   if (!pick) {
-    // Environment data, not a fault in the app: the new-leader checks (no chart) still ran in the route loop.
-    console.log(`  profile history: SKIPPED, no leader on the relay at ${RELAY} has two finished trades (the chart-present and history checks did not run)`);
+    // Environment data, not a fault in the app: the new-leader checks (no summary) still ran in the route loop.
+    console.log(`  profile history: SKIPPED, no leader on the relay at ${RELAY} has two finished trades (the summary and history checks did not run)`);
     return;
   }
   const path = `/leaders/${pick.address}`;
@@ -315,16 +315,26 @@ async function profileHistory(h: Harness) {
       await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
       await page.locator('[data-testid="history-heading"]').waitFor({ timeout: DATA_TIMEOUT });
       await copyLeaderOnce(h, page, where, width);
-      await page.locator('[data-testid="result-chart"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, `no running-total chart for a leader with ${pick.finished} finished trades`));
+      await page.locator('[data-testid="history-summary"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, `no trade summary for a leader with ${pick.finished} finished trades`));
       await settled(page).catch(() => undefined);
       const heading = ((await page.locator('[data-testid="history-heading"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
       if (!/^History \(Finished trades\)( \d+\+?)?$/.test(heading)) h.fail(where, `the history heading reads "${heading}"`);
-      const label = (await page.locator('[data-testid="result-chart"] svg').getAttribute("aria-label").catch(() => null)) ?? "";
-      const charted = /of (\d+) finished trade/.exec(label)?.[1];
+      if (await page.locator('[data-testid="result-chart"]').count()) h.fail(where, "the profile still shows a running-total chart");
+      // One count line: "N trades · W won · L lost" (and "· E even" only when some are flat), no totals.
+      const summary = ((await page.locator('[data-testid="history-summary"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+      const m = /^(\d+) trades? · (\d+) won · (\d+) lost(?: · (\d+) even)?$/.exec(summary);
       const counted = (await page.locator('[data-testid="finished-count"]').innerText().catch(() => "")).trim();
-      if (!charted) h.fail(where, `the chart's label names no trade count ("${label}")`);
+      if (!m) h.fail(where, `the trade summary reads "${summary}"`);
       else if (!/^\d+\+?$/.test(counted)) h.fail(where, `the History heading has no count ("${counted}")`);
-      else if (!counted.endsWith("+") && charted !== counted) h.fail(where, `the chart sums ${charted} trades while the heading counts ${counted}`);
+      else {
+        if (!counted.endsWith("+") && m[1] !== counted) h.fail(where, `the summary counts ${m[1]} trades while the heading counts ${counted}`);
+        if (m[4] === "0") h.fail(where, "the summary says 0 even");
+        if (Number(m[2]) + Number(m[3]) + Number(m[4] ?? 0) > Number(m[1])) h.fail(where, `the summary's won, lost and even exceed its trades ("${summary}")`);
+      }
+      // Each shown trade with a known result has its pill.
+      const shownResults = await page.locator('[data-testid="finished-trades"] [data-result="realized"]:visible').count();
+      const pills = await page.locator('[data-testid="finished-trades"] [data-testid="result-pill"]:visible').count();
+      if (pills !== shownResults) h.fail(where, `${shownResults} known results but ${pills} result pills`);
       if (await page.locator('[role="tablist"]').count()) h.fail(where, "the profile has tabs");
       // Each trade's result only: no Vaults column, no vault counts, no fold of trades followers ended.
       const headers = (await page.locator('[data-testid="finished-trades"] thead th').allTextContents()).map((t) => t.trim());

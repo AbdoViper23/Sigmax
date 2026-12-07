@@ -1,7 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { createRootRouteWithContext, HeadContent, Link, Outlet, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
+import { createRootRouteWithContext, HeadContent, Link, Navigate, Outlet, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
+import { DemoBanner } from "@/components/demo/DemoBanner";
 import { ActionSlotContext } from "@/components/sigmax/action-slot";
 import { BottomTabs } from "@/components/sigmax/BottomTabs";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
@@ -10,6 +11,7 @@ import { SiteFooter } from "@/components/sigmax/SiteFooter";
 import { SiteHeader } from "@/components/sigmax/SiteHeader";
 import { EmptyState, ErrorState } from "@/components/sigmax/states";
 import { WalletNotice } from "@/components/sigmax/WalletNotice";
+import { DEMO } from "@/lib/demo/flag";
 import { NARROW, useMediaQuery } from "@/lib/media";
 import { pageTitle, SITE_TITLE } from "@/lib/meta";
 
@@ -37,6 +39,7 @@ function RootLayout() {
         Skip to content
       </a>
       <div className="flex min-h-dvh flex-col">
+        {DEMO && <DemoBanner />}
         <SiteHeader />
         <WalletNotice />
         <main id="main" tabIndex={-1} className="flex flex-1 flex-col outline-none">
@@ -57,6 +60,9 @@ function RootLayout() {
 /** Any URL no route matches. Rendered inside the layout, so navigation stays available. */
 export function NotFound() {
   useDocumentTitle(pageTitle("Page not found"));
+  // The demo build has no relay to serve share links (`/l/<address>`): open the profile instead.
+  const share = DEMO ? /^\/l\/(G[A-Z2-7]{55})\/?$/.exec(window.location.pathname) : null;
+  if (share) return <Navigate to="/leaders/$address" params={{ address: share[1]! }} replace />;
   return (
     <Page narrow>
       <EmptyState

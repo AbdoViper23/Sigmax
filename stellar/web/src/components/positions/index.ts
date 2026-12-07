@@ -17,4 +17,3 @@ export { FinishedTradesTable, type FinishedPerspective, type FinishedTradesTable
 export { DateText, PctText, PriceText, ResultText } from "./parts";
 export { NoFinishedTrades, NoOpenTrades, PositionsBoundary, StillReading } from "./PositionStates";
 export { VaultPositionCard, type VaultPositionCardProps } from "./VaultPositionCard";
-export { ResultChart } from "./ResultChart";

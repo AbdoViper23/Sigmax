@@ -485,45 +485,19 @@ export function splitFinished<T extends LeaderPosition>(positions: readonly T[])
   return { bySignal, byFollowers };
 }
 
-export interface ResultPoint {
-  id: string;
-  asset: string;
-  at: string;
-  pct: number;
-  total: number;
-}
-
-export interface ResultSeries {
-  points: ResultPoint[];
-  /** Finished trades left out because their result or close time is not known. */
-  skipped: number;
-  /** The list reached the relay's limit, so older trades may be missing. */
-  capped: boolean;
-}
-
-/** Finished trades with a known result, oldest first, each with the running sum of results so far. */
-export function resultSeries(positions: readonly AnyPosition[], limit = POSITIONS_LIMIT): ResultSeries {
-  const rows: { id: string; asset: string; at: string; pct: number }[] = [];
-  let skipped = 0;
+/**
+ * One line counting finished trades by their result's sign: "4 trades · 3 won · 1 lost", with
+ * "· 1 even" only when a result is flat. A trade without a known result counts in the total only.
+ */
+export function historySummary(positions: readonly AnyPosition[]): string {
+  const tally = { gain: 0, loss: 0, flat: 0 };
   for (const p of positions) {
-    if (p.state !== "closed") continue;
-    if (!isVaultPosition(p) && leaderEndedBy(p) !== "signal") continue;
-    const pct = pctNumber(p.resultPct);
-    if (pct === null || !p.closedAt) skipped += 1;
-    else rows.push({ id: p.id, asset: assetSymbol(p), at: p.closedAt, pct });
+    const tone = resultOf(p).tone;
+    if (tone) tally[tone] += 1;
   }
-  rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  let sum = 0;
-  const points = rows.map((r) => {
-    sum += r.pct;
-    return { ...r, total: Math.round(sum * 100) / 100 };
-  });
-  return { points, skipped, capped: positions.length >= limit };
-}
-
-/** A signed figure with 2 decimals and no unit: "+3.10", "-1.99", "0.00". */
-export function formatPoints(n: number): string {
-  return new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" }).format(n);
+  const parts = [plural(positions.length, "trade"), `${tally.gain} won`, `${tally.loss} lost`];
+  if (tally.flat > 0) parts.push(`${tally.flat} even`);
+  return parts.join(" · ");
 }
 
 /** "2 trades ended when followers exited on their own" (`n` > 0). */

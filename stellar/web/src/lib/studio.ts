@@ -22,6 +22,8 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { REASON_TEXT, reasonText } from "./copy";
+import { demoBlocked } from "./demo/blocked";
+import { DEMO } from "./demo/flag";
 import { chain, deployment, SHARE_ORIGIN } from "./deployment";
 import { errorMessage, plural } from "./format";
 import type { SignalNote, NotebookStatus } from "./notebook";
@@ -770,6 +772,7 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   const publish = useCallback(
     async (v: PublishInput, latestCommitment?: string | null) => {
       if (!leader) return;
+      if (DEMO) return demoBlocked();
       const sizeBps = signalSizeBps(v);
       if (sizeBps === null) return;
       const isClose = v.kind === "close";

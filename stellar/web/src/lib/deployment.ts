@@ -7,8 +7,13 @@ import { Chain, parseDeployment, symbolOf, type AssetConfig } from "@sigmax/stel
 
 import deploymentJson from "../../../deployments/testnet.json";
 
-export const deployment = parseDeployment(deploymentJson);
-export const chain = new Chain(deployment);
+import { createDemoChain } from "./demo/chain";
+import { demoData } from "./demo/data";
+import { DEMO } from "./demo/flag";
+
+// The demo build (`VITE_DEMO=1`) swaps in an invented deployment and a chain that answers from it.
+export const deployment = DEMO ? demoData().deployment : parseDeployment(deploymentJson);
+export const chain = DEMO ? createDemoChain(demoData()) : new Chain(deployment);
 
 /** True on Testnet; the UI says so wherever it matters (footer, status pill, wallet warnings). */
 export const IS_TESTNET = deployment.network === "testnet";
@@ -29,7 +34,7 @@ export function resolveShareOrigin(value: string | undefined, fallback: string):
  * a page with the leader's own link preview that sends people on to `/leaders/<address>` here. Set
  * it when a proxy serves `/l/*` under another origin, for example the app's own domain.
  */
-export const SHARE_ORIGIN: string = resolveShareOrigin(import.meta.env.VITE_SHARE_ORIGIN, RELAY_URL);
+export const SHARE_ORIGIN: string = DEMO ? window.location.origin : resolveShareOrigin(import.meta.env.VITE_SHARE_ORIGIN, RELAY_URL);
 
 const EXPLORER = `https://stellar.expert/explorer/${IS_TESTNET ? "testnet" : "public"}`;
 
