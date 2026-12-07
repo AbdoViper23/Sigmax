@@ -62,6 +62,11 @@ export function swapEvent(o: {
   amountIn?: bigint;
   minOut?: bigint;
   tx?: string;
+  /** Default USDC -> XLM (a buy); swap them for a sell. */
+  tokenIn?: string;
+  tokenOut?: string;
+  /** 7-decimal USD value of `amountIn` (default $0.50). */
+  usdValue?: bigint;
 }): RawEvent {
   const i128 = (n: bigint) => nativeToScVal(n, { type: "i128" });
   return {
@@ -74,11 +79,11 @@ export function swapEvent(o: {
     value: b64(
       map({
         pool: addr(POOL),
-        token_in: addr(USDC),
-        token_out: addr(XLM),
+        token_in: addr(o.tokenIn ?? USDC),
+        token_out: addr(o.tokenOut ?? XLM),
         amount_in: i128(o.amountIn ?? 500n),
         min_amount_out: i128(o.minOut ?? 3_500n),
-        usd_value: i128(5_000_000n),
+        usd_value: i128(o.usdValue ?? 5_000_000n),
       }),
     ),
   };

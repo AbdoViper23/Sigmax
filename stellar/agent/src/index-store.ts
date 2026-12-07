@@ -521,6 +521,20 @@ export class IndexStore {
     return this.data.outcomes;
   }
 
+  /**
+   * Id of the oldest event still listed when older swaps or deposits and withdrawals were trimmed
+   * (the later of the two lists' horizons), or null when nothing was trimmed: a vault's history
+   * before it may be missing.
+   */
+  get trimHorizon(): string | null {
+    let h: string | null = null;
+    const total = Object.values(this.data.swapsByLeader).reduce((a, b) => a + b, 0);
+    if (total > this.data.swaps.length && this.data.swaps[0]) h = this.data.swaps[0].id;
+    const t = this.data.transfers[0];
+    if (this.data.transfers.length >= this.maxTransfers && t && (h === null || t.id > h)) h = t.id;
+    return h;
+  }
+
   swapsOf(leader: string): number {
     return this.data.swapsByLeader[leader] ?? 0;
   }

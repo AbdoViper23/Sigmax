@@ -1,10 +1,23 @@
+import { Keypair, nativeToScVal } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 
 import { createApi, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
 import { Indexer } from "../src/indexer.js";
 import { IdentityVerifier } from "../src/identity.js";
-import { ReadApi, type LeaderDetail, type ReadApiOptions, type LeaderSummary, type OwnedVault, type Trade, type VaultSummary } from "../src/read-api.js";
+import {
+  ReadApi,
+  type LeaderDetail,
+  type LeaderPositions,
+  type LeaderSummary,
+  type OwnedVault,
+  type ReadApiOptions,
+  type Trade,
+  type VaultPositions,
+  type VaultSummary,
+} from "../src/read-api.js";
+import { Sessions } from "../src/session.js";
+import { SharePages } from "../src/share.js";
 import type { RawEvent } from "../src/indexer.js";
 import type { SignalJob } from "../src/relay.js";
 import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER, USDC, XLM } from "./fakes.js";
@@ -21,6 +34,7 @@ import {
   type ChainVault,
   type FakeSnapshotChain,
 } from "./index-fakes.js";
+import { signIn } from "./session-fakes.js";
 
 const ALICE = "GBEFRRTN7A5C47S243CK4FHBHOXNNMZECPBGJABMEOSFHSIPWPXDYE3H";
 const BOB = "GB4V3MKXUF2MVNV3D3UKYE6YSG5TZ6D35GYXHLR6CAFGCXEC5LFMI3D5";
@@ -31,6 +45,18 @@ const SIG_A = "aa".repeat(32);
 const SIG_B = "bb".repeat(32);
 const SIG_C = "cc".repeat(32);
 const WEB = "http://localhost:5174";
+/** The leader's close of the world's XLM buys. */
+const SIG_X = "ee".repeat(32);
+
+/** A close signal (seq 3) at `ledger`: V1 sells the 7400 XLM it holds (3500 + 3900), V2 its 3500. */
+function closeAll(ledger: number, v1 = 7_400n, v2 = 3_500n): RawEvent[] {
+  const sell = { leader: LEADER, signal: SIG_X, tokenIn: XLM, tokenOut: USDC, minOut: 1n };
+  return [
+    signalEvent({ ledger, leader: LEADER, commitment: SIG_X, seq: 3 }),
+    swapEvent({ ...sell, ledger: ledger + 1, vault: V1, amountIn: v1, tx: "x1" }),
+    swapEvent({ ...sell, ledger: ledger + 1, n: 1, vault: V2, amountIn: v2, tx: "x2" }),
+  ];
+}
 
 const USD = 10_000_000n;
 /** A token the oracle has no price for. */
@@ -144,23 +170,27 @@ describe("read API", () => {
         { vault: V3, status: "failed", attempts: 3 },
       ],
     };
-    const w = world({ jobs: [job] });
+    // Both vaults sell all they bought: the leader's XLM position is finished, so its trades are listed.
+    const w = world({ jobs: [job], extra: [...closeAll(900)] });
     await w.sync();
     const res = await api(w.read)(`/leaders/${LEADER}`);
     expect(res.status).toBe(200);
     const body = res.body as LeaderDetail;
-    expect(body).toMatchObject({ address: LEADER, signals: 2, followers: 2, copiedTrades: 3 });
+    expect(body).toMatchObject({ address: LEADER, signals: 3, followers: 2, copiedTrades: 5 });
     expect(body.recentSignals.map((s) => [s.commitment, s.seq, s.vaults])).toEqual([
+      [SIG_X, 3, { submitted: 2, skipped: null, failed: null, source: "chain" }],
       [SIG_B, 2, { submitted: 1, skipped: 1, failed: 1, source: "relay" }],
       [SIG_A, 1, { submitted: 2, skipped: null, failed: null, source: "chain" }],
     ]);
     expect(body.recentTrades.map((t) => [t.vault, t.signal, t.tx, t.amountIn, t.amountOut, t.minOut])).toEqual([
+      [V2, SIG_X, "x2", "3500", null, "1"],
+      [V1, SIG_X, "x1", "7400", null, "1"],
       // The chain lookup gave no output; the relay's own result has it.
       [V1, SIG_B, "t3", "500", "3900", "3500"],
       [V2, SIG_A, "t2", "500", null, "3500"],
       [V1, SIG_A, "t1", "500", null, "3500"],
     ]);
-    expect(body.recentTrades[0]).toMatchObject({ tokenIn: USDC, tokenOut: XLM, ledger: 401, leader: LEADER });
+    expect(body.recentTrades[2]).toMatchObject({ tokenIn: USDC, tokenOut: XLM, ledger: 401, leader: LEADER });
   });
 
   it("keeps the run counts after the relay forgot the job", async () => {
@@ -195,7 +225,6 @@ describe("read API", () => {
       signalsTotal: 0,
       recentSignals: [],
       recentTrades: [],
-      holdings: {},
     });
     expect((await get("/leaders/not-an-address")).status).toBe(400);
   });
@@ -502,31 +531,37 @@ describe("read API: outcomes, reasons and completeness", () => {
 
   it("gives every trade its signal's seq, null for a signal outside the indexed history", async () => {
     const outside = "dd".repeat(32);
-    const w = world({ extra: [swapEvent({ ledger: 600, vault: V2, signal: outside, leader: LEADER, tx: "t9" })] });
+    // Fills unknown: each buy counts its 3500 floor, so both vaults hold 7000 when they close.
+    const w = world({ extra: [swapEvent({ ledger: 600, vault: V2, signal: outside, leader: LEADER, tx: "t9" }), ...closeAll(900, 7_000n, 7_000n)] });
     await w.sync();
     const body = w.read.leader(LEADER);
     expect(body.recentTrades.map((t) => [t.tx, t.signalSeq])).toEqual([
+      ["x2", 3],
+      ["x1", 3],
       ["t9", null],
       ["t3", 2],
       ["t2", 1],
       ["t1", 1],
     ]);
     expect(w.read.activity(V1).map((t) => [t.tx, t.signalSeq])).toEqual([
+      ["x1", 3],
       ["t3", 2],
       ["t1", 1],
     ]);
   });
 
-  it("counts follower vaults holding each token, from the snapshot", async () => {
+  it("counts follower vaults holding each token, from the snapshot, for the leader's own session only", async () => {
     const w = world();
     await w.sync();
     // V1 holds USDC and XLM, V2 USDC only; V3 follows another leader.
-    expect(w.read.leader(LEADER).holdings).toEqual({ [USDC]: { vaults: 2 }, [XLM]: { vaults: 1 } });
-    expect(w.read.leader(OTHER_LEADER).holdings).toEqual({ [USDC]: { vaults: 1 }, [XLM]: { vaults: 0 } });
-    expect(w.read.leader(LONER).holdings).toEqual({});
+    expect(w.read.leader(LEADER, true).holdings).toEqual({ [USDC]: { vaults: 2 }, [XLM]: { vaults: 1 } });
+    expect(w.read.leader(OTHER_LEADER, true).holdings).toEqual({ [USDC]: { vaults: 1 }, [XLM]: { vaults: 0 } });
+    expect(w.read.leader(LONER, true).holdings).toEqual({});
+    // What the leader holds is an open position: never in the public answer.
+    expect(w.read.leader(LEADER)).not.toHaveProperty("holdings");
     w.vaults[V1]!.xlm = 0n;
     await w.snapshot.refresh();
-    expect(w.read.leader(LEADER).holdings[XLM]).toEqual({ vaults: 0 });
+    expect(w.read.leader(LEADER, true).holdings![XLM]).toEqual({ vaults: 0 });
   });
 
   it("lists the newest 200 signals by default and gives the total beside them", async () => {
@@ -583,5 +618,173 @@ describe("read API: masking while a signal has no copy", () => {
     expect(w.read.leader(LONER).recentSignals[0]!.reasons).toEqual({ no_balance: 1, unsupported: 1, paused: 1 });
     expect(w.read.outcomes(V1)[0]!.reason).toBe("no_balance");
     expect(w.read.outcomes(V2)[0]!.reason).toBe("unsupported");
+  });
+});
+
+describe("positions: access and no leak of a leader's open positions", () => {
+  const UNIT = 10_000_000n;
+  const [SIG1, SIG2, SIG3, SIG4] = ["01", "02", "03", "04"].map((b) => b.repeat(32)) as [string, string, string, string];
+  /** Transactions of the open position: none may show at the leader level to anyone but the leader. */
+  const OPEN_TXS = ["open-buy-v1", "open-buy-v2", "open-partial-v1"];
+
+  async function leaderWorld() {
+    const kp = Keypair.random();
+    const K = kp.publicKey();
+    const buyOf = (ledger: number, n: number, vault: string, signal: string, tx: string) =>
+      swapEvent({ ledger, n, vault, signal, leader: K, tx, amountIn: 100n * UNIT, minOut: 400n * UNIT, usdValue: 100n * UNIT });
+    const sellOf = (ledger: number, n: number, vault: string, signal: string, tx: string, amount: bigint) =>
+      swapEvent({ ledger, n, vault, signal, leader: K, tx, tokenIn: XLM, tokenOut: USDC, amountIn: amount, minOut: 1n, usdValue: (amount * 30n) / 100n });
+    const events = [
+      vaultEvent({ ledger: 200, owner: ALICE, leader: K, vault: V1, index: 0 }),
+      vaultEvent({ ledger: 201, owner: BOB, leader: K, vault: V2, index: 1 }),
+      // Finished: both vaults buy (seq 1) and sell everything (seq 2).
+      signalEvent({ ledger: 300, leader: K, commitment: SIG1, seq: 1 }),
+      buyOf(301, 0, V1, SIG1, "done-buy-v1"),
+      buyOf(301, 1, V2, SIG1, "done-buy-v2"),
+      signalEvent({ ledger: 400, leader: K, commitment: SIG2, seq: 2 }),
+      sellOf(401, 0, V1, SIG2, "done-sell-v1", 400n * UNIT),
+      sellOf(401, 1, V2, SIG2, "done-sell-v2", 400n * UNIT),
+      // Open: both buy again (seq 3); V1 sells a quarter (seq 4).
+      signalEvent({ ledger: 500, leader: K, commitment: SIG3, seq: 3 }),
+      buyOf(501, 0, V1, SIG3, OPEN_TXS[0]!),
+      buyOf(501, 1, V2, SIG3, OPEN_TXS[1]!),
+      signalEvent({ ledger: 600, leader: K, commitment: SIG4, seq: 4 }),
+      sellOf(601, 0, V1, SIG4, OPEN_TXS[2]!, 100n * UNIT),
+    ];
+    const rpc = fakeRpc({ events });
+    // Every swap filled: a buy 400 XLM, a sell 0.3 USDC per XLM.
+    const fill = (n: bigint) => ({ status: "success" as const, returnValue: nativeToScVal(n, { type: "i128" }) });
+    for (const tx of ["done-buy-v1", "done-buy-v2", OPEN_TXS[0]!, OPEN_TXS[1]!]) rpc.state.txs.set(tx, fill(400n * UNIT));
+    for (const tx of ["done-sell-v1", "done-sell-v2"]) rpc.state.txs.set(tx, fill(120n * UNIT));
+    rpc.state.txs.set(OPEN_TXS[2]!, fill(30n * UNIT));
+    const chain = snapshotChain({ [V1]: { owner: ALICE, leader: K, usdc: 30n * UNIT, xlm: 300n * UNIT }, [V2]: { owner: BOB, leader: K, xlm: 400n * UNIT } }, { [K]: 4 });
+    const store = newStore();
+    const snapshot = newSnapshot(chain);
+    // The relay's job of the open entry: what it shows publicly is checked too.
+    const job: SignalJob = {
+      commitment: SIG3,
+      receivedAt: 1,
+      status: "done",
+      leader: K,
+      results: [
+        { vault: V1, status: "submitted", attempts: 1, tx: OPEN_TXS[0], tokenIn: USDC, tokenOut: XLM, amountIn: "1000000000", minOut: "4000000000", amountOut: "4000000000" },
+        { vault: V2, status: "submitted", attempts: 1, tx: OPEN_TXS[1], tokenIn: USDC, tokenOut: XLM, amountIn: "1000000000", minOut: "4000000000", amountOut: "4000000000" },
+      ],
+    };
+    const relay = { get: vi.fn((c: string) => (c === SIG3 ? job : undefined)), list: () => [job], accept: vi.fn() };
+    const indexer = new Indexer(DEPLOYMENT, rpc, store, snapshot, relay, { log: () => {} });
+    const read = new ReadApi({ store, snapshot, indexer, relay });
+    while (await indexer.tick());
+    await snapshot.refresh([K]);
+    const sessions = new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" });
+    const share = new SharePages({ read, webOrigin: WEB, publicOrigin: "http://relay", network: "testnet", render: () => Buffer.from("png") });
+    const handler = createApi({
+      relay,
+      health: async () => ({ ok: true }),
+      corsOrigins: parseCorsOrigins(undefined),
+      rateLimit: new RateLimiter(100),
+      read,
+      readRateLimit: new RateLimiter(1_000),
+      share,
+      sessions,
+    });
+    const get = (url: string, token?: string) =>
+      handler({ method: "GET", url, ip: "203.0.113.7", authorization: token === undefined ? undefined : `Bearer ${token}`, body: async () => "" });
+    return { kp, K, read, sessions, get };
+  }
+
+  it("serves a leader's closed positions to anyone, newest first, and the open ones only to its session", async () => {
+    const w = await leaderWorld();
+    const closed = await w.get(`/leaders/${w.K}/positions?state=closed`);
+    expect(closed.status).toBe(200);
+    const body = closed.body as LeaderPositions;
+    expect(body).toMatchObject({ leader: w.K, state: "closed" });
+    expect(body).not.toHaveProperty("holdings");
+    expect(body.positions).toHaveLength(1);
+    expect(body.positions[0]).toMatchObject({ state: "closed", asset: XLM, fundingAsset: USDC, vaults: 2, spent: "2000000000", received: "2400000000", resultPct: "20.00", avgEntryPrice: "0.2500000", avgExitPrice: "0.3000000" });
+    expect(body.positions[0]!.entries.map((e) => [e.signalSeq, e.vaults])).toEqual([[1, 2]]);
+    // `state` defaults to closed, never to both; anything else is refused.
+    expect((await w.get(`/leaders/${w.K}/positions`)).body).toEqual(body);
+    expect((await w.get(`/leaders/${w.K}/positions?state=all`)).status).toBe(400);
+    expect((await w.get(`/leaders/not-an-address/positions`)).status).toBe(400);
+
+    // Open: 401 without a token, with a forged one, and with another leader's.
+    expect((await w.get(`/leaders/${w.K}/positions?state=open`)).status).toBe(401);
+    expect((await w.get(`/leaders/${w.K}/positions?state=open`, "v1.AAAA.BBBB")).status).toBe(401);
+    const other = await signIn(w.sessions, Keypair.random());
+    const refused = await w.get(`/leaders/${w.K}/positions?state=open`, other);
+    expect(refused).toMatchObject({ status: 401, body: { error: expect.stringMatching(/only to the leader/) } });
+    expect(refused.body).not.toHaveProperty("positions");
+
+    const own = await signIn(w.sessions, w.kp);
+    const open = await w.get(`/leaders/${w.K}/positions?state=open`, own);
+    expect(open.status).toBe(200);
+    expect(open.headers["cache-control"]).toBe("no-store");
+    const ob = open.body as LeaderPositions;
+    expect(ob.holdings).toEqual({ [USDC]: { vaults: 1 }, [XLM]: { vaults: 2 } });
+    expect(ob.positions).toHaveLength(1);
+    expect(ob.positions[0]).toMatchObject({
+      state: "open",
+      vaults: 2,
+      vaultsOpen: 2,
+      spent: "2000000000",
+      bought: "8000000000",
+      sold: "1000000000",
+      // V1 holds 300 XLM, V2 400 (snapshot), at XLM $0.25.
+      holding: "7000000000",
+      currentPrice: "0.2500000",
+      currentValue: "1750000000",
+      resultPct: "0.00",
+      realizedPct: "20.00",
+    });
+    expect(ob.positions[0]!.exits.map((e) => [e.signalSeq, e.vaults])).toEqual([[4, 1]]);
+  });
+
+  it("serves a vault's open and closed positions publicly, with signal seqs only", async () => {
+    const w = await leaderWorld();
+    const open = (await w.get(`/vaults/${V1}/positions?state=open`)).body as VaultPositions;
+    expect(open.positions).toHaveLength(1);
+    expect(open.positions[0]).toMatchObject({ vault: V1, state: "open", holding: "3000000000", entries: [{ signalSeq: 3 }], exits: [{ signalSeq: 4 }] });
+    const closed = (await w.get(`/vaults/${V1}/positions?state=closed`)).body as VaultPositions;
+    expect(closed.positions.map((p) => [p.state, p.closedBy, p.resultPct])).toEqual([["closed", "signal", "20.00"]]);
+    // No signal commitment: only the seq.
+    expect(JSON.stringify([open, closed])).not.toMatch(new RegExp(`${SIG3}|${SIG4}|${SIG1}`));
+    expect((await w.get(`/vaults/${contractId(77)}/positions`)).status).toBe(404);
+  });
+
+  it("never shows the open position at the leader level on a public route", async () => {
+    const w = await leaderWorld();
+    const own = await signIn(w.sessions, w.kp);
+    const openId = ((await w.get(`/leaders/${w.K}/positions?state=open`, own)).body as LeaderPositions).positions[0]!.id;
+    const other = await signIn(w.sessions, Keypair.random());
+    const routes = [
+      "/leaders",
+      `/leaders/${w.K}`,
+      `/leaders/${w.K}/positions`,
+      `/leaders/${w.K}/positions?state=closed`,
+      `/leaders/${w.K}/positions?state=open`,
+      "/signals",
+      `/signals/${SIG3}`,
+      `/l/${w.K}`,
+    ];
+    for (const token of [undefined, other]) {
+      for (const url of routes) {
+        const res = await w.get(url, token);
+        const text = res.raw !== undefined ? Buffer.from(res.raw).toString("utf-8") : JSON.stringify(res.body);
+        for (const tx of OPEN_TXS) expect(text, `${url} shows ${tx}`).not.toContain(tx);
+        expect(text, `${url} shows the open position`).not.toContain(openId);
+        expect(text, `${url} shows holdings`).not.toContain("holdings");
+      }
+    }
+    // Counts stay honest: every copied swap counts, the open ones included.
+    const detail = (await w.get(`/leaders/${w.K}`)).body as LeaderDetail;
+    expect(detail.copiedTrades).toBe(7);
+    expect(detail.recentTrades.map((t) => t.tx)).toEqual(["done-sell-v2", "done-sell-v1", "done-buy-v2", "done-buy-v1"]);
+    // The leader itself sees its own trades and its own run in full.
+    expect(((await w.get(`/leaders/${w.K}`, own)).body as LeaderDetail).recentTrades.map((t) => t.tx)).toEqual([OPEN_TXS[2], OPEN_TXS[1], OPEN_TXS[0], "done-sell-v2", "done-sell-v1", "done-buy-v2", "done-buy-v1"]);
+    const job = (await w.get(`/signals/${SIG3}`, own)).body as { results: { tx?: string }[] };
+    expect(job.results.map((r) => r.tx)).toEqual([OPEN_TXS[0], OPEN_TXS[1]]);
+    // Vault-level pages are the vault's own and stay public.
+    expect(w.read.activity(V1).map((t) => t.tx)).toContain(OPEN_TXS[0]);
   });
 });

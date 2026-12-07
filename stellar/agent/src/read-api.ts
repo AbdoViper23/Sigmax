@@ -4,13 +4,26 @@
  * request is answered from memory.
  *
  *   GET /leaders                  every leader with its stats
- *   GET /leaders/:address         one leader's stats, recent signals and recent copied trades, and
- *                                 its domain identity as last checked (see `identity.ts`)
+ *   GET /leaders/:address         one leader's stats, recent signals and recent copied trades of
+ *                                 finished positions, and its domain identity as last checked (see
+ *                                 `identity.ts`); with that leader's session, also `holdings` and
+ *                                 the trades of its open positions
+ *   GET /leaders/:address/positions?state=closed
+ *                                 the leader's finished positions (`positions.ts`), newest first,
+ *                                 at most 200; public
+ *   GET /leaders/:address/positions?state=open
+ *                                 the leader's open positions, newest first, at most 200, and
+ *                                 `holdings`; only with that leader's session token (`session.ts`),
+ *                                 401 otherwise. `state` defaults to `closed`, never to both
  *   GET /vaults?owner=G...        factory vaults the account owns now, with their net deposited in USD
  *   GET /vaults/:vault/activity   one vault's copied trades
  *   GET /vaults/:vault/summary    one vault's deposits, withdrawals and net deposited
  *   GET /vaults/:vault/outcomes   one vault's outcome of each signal this relay ran: copied, skipped
  *                                 or failed, with a fixed reason code (`outcomes.ts`)
+ *   GET /vaults/:vault/positions?state=open|closed
+ *                                 one vault's positions (`positions.ts`), open ones newest opened
+ *                                 first, closed ones newest closed first, at most 200; public, as the
+ *                                 vault's balances and swaps are (default `closed`)
  *   GET /index/status             how far the indexer has read (always served)
  *
  * Until the indexer has read up to the chain's tip once and the snapshot has been read once, every
@@ -24,7 +37,11 @@
  * - `followers`: factory vaults whose current policy follows the leader;
  * - `delegatedUsd`: those vaults' balances at the Reflector price, 7-decimal USD as an integer
  *   string (divide by 10^7), as of the last snapshot;
- * - `copiedTrades`: `SwapAuthorized` events of factory vaults that name the leader;
+ * - `copiedTrades`: `SwapAuthorized` events of factory vaults that name the leader, all of them,
+ *   open positions' included (a count says nothing of what is held);
+ * - `recentTrades`: the newest of those swaps that belong to finished leader positions only. A swap
+ *   of a leader position still open (in any of its vaults) is never listed publicly: copied swaps
+ *   are public on-chain, but Sigmax does not surface a leader's open positions to anyone else;
  * - deposits and withdrawals: the vault's `Deposited` and `Withdrawn` events, published by its
  *   `deposit` and `withdraw` calls only. A plain token transfer to the vault address (not through
  *   `deposit`) publishes no vault event and is not counted, though it shows in the balances;
@@ -42,7 +59,8 @@
  *   in it but cannot be listed;
  * - `holdings`: per token (contract id), how many factory vaults that follow the leader now held a
  *   non-zero balance of it at the last snapshot. Every token any of those vaults' policies lists is
- *   a key, with 0 when none holds it; a token no follower lists is absent (read it as 0);
+ *   a key, with 0 when none holds it; a token no follower lists is absent (read it as 0). It shows
+ *   what the leader holds, so it is served only to the leader itself (its session token);
  * - outcomes and `reasons`: kept only for signals this relay ran itself, from the time it began
  *   keeping them; a signal run elsewhere or before then has none. They are codes, never the relay's
  *   or the enclave's text, and carry nothing of the sealed signal: while no vault has copied a
@@ -53,6 +71,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 
 import type { IdentityVerifier } from "./identity.js";
+import { buildPositions, DEFAULT_DUST_USD, type LeaderPosition, type PositionBook, type VaultPosition } from "./positions.js";
 import type { IndexStore, StoredOutcome, StoredSwap } from "./index-store.js";
 import type { Indexer } from "./indexer.js";
 import { maskCode, outcomeOf, type OutcomeStatus, type ReasonCode } from "./outcomes.js";
@@ -121,9 +140,30 @@ export interface LeaderDetail extends LeaderSummary {
   signalsTotal: number;
   /** Newest first, at most `recentSignals` (default 200). */
   recentSignals: SignalSummary[];
+  /**
+   * Newest first, at most `recentTrades` (default 50): swaps of finished leader positions only; with
+   * the leader's own session, all of its swaps.
+   */
   recentTrades: Trade[];
-  /** Token contract id -> follower vaults holding a non-zero balance of it (see the file comment). */
-  holdings: Record<string, { vaults: number }>;
+  /**
+   * Token contract id -> follower vaults holding a non-zero balance of it (see the file comment).
+   * Only in the answer to the leader's own session.
+   */
+  holdings?: Record<string, { vaults: number }>;
+}
+
+export interface LeaderPositions {
+  leader: string;
+  state: "open" | "closed";
+  positions: LeaderPosition[];
+  /** Open only: as `LeaderDetail.holdings`. */
+  holdings?: Record<string, { vaults: number }>;
+}
+
+export interface VaultPositions {
+  vault: string;
+  state: "open" | "closed";
+  positions: VaultPosition[];
 }
 
 /** One vault's outcome of one signal this relay ran. */
@@ -209,6 +249,10 @@ export interface ReadApiOptions {
   vaultOutcomes?: number;
   /** Deposits, and withdrawals, in a vault's summary (default 200 each). */
   vaultTransfers?: number;
+  /** Positions per answer (default 200). */
+  positions?: number;
+  /** Dust threshold of the position model, 7-decimal USD (default $1; see `positions.ts`). */
+  dustUsd?: bigint;
 }
 
 /** A vault as the read API sees it: the snapshot, or its `VaultCreated` event if newer than the snapshot. */
@@ -223,6 +267,7 @@ export class ReadApi {
   private cache: { key: string; leaders: Map<string, LeaderSummary> } | undefined;
   private seqCache: { version: number; seqs: Map<string, number> } | undefined;
   private copiedCache: { version: number; copied: Set<string> } | undefined;
+  private bookCache: { key: string; book: PositionBook } | undefined;
 
   constructor(private readonly o: ReadApiOptions) {}
 
@@ -230,15 +275,39 @@ export class ReadApi {
    * The handler for `path`, or undefined when the path is not a read route. Returning a thunk
    * lets the HTTP layer apply the rate limit before any work is done.
    */
-  route(path: string, query: URLSearchParams): (() => ReadResult) | undefined {
+  route(path: string, query: URLSearchParams, viewer: string | null = null): (() => ReadResult) | undefined {
     if (path === "/index/status") return () => ({ status: 200, body: this.status() });
     if (path === "/leaders") return this.gate(() => ({ status: 200, body: this.leaders() }));
     let m = /^\/leaders\/([^/]+)$/.exec(path);
     if (m) {
       const address = decodeURIComponent(m[1]!);
       return this.gate(() =>
-        StrKey.isValidEd25519PublicKey(address) ? { status: 200, body: this.leader(address) } : bad("not a G... account address"),
+        StrKey.isValidEd25519PublicKey(address) ? { status: 200, body: this.leader(address, viewer === address) } : bad("not a G... account address"),
       );
+    }
+    m = /^\/leaders\/([^/]+)\/positions$/.exec(path);
+    if (m) {
+      const address = decodeURIComponent(m[1]!);
+      const state = query.get("state") ?? "closed";
+      return () => {
+        if (!StrKey.isValidEd25519PublicKey(address)) return bad("not a G... account address");
+        if (state !== "open" && state !== "closed") return bad("state must be open or closed");
+        if (state === "open" && viewer !== address) {
+          return { status: 401, body: { error: "open positions are served only to the leader: sign in with the leader's wallet" } };
+        }
+        return this.gate(() => ({ status: 200, body: this.leaderPositions(address, state) }))();
+      };
+    }
+    m = /^\/vaults\/([^/]+)\/positions$/.exec(path);
+    if (m) {
+      const vault = decodeURIComponent(m[1]!);
+      const state = query.get("state") ?? "closed";
+      return this.gate(() => {
+        if (!StrKey.isValidContract(vault)) return bad("not a C... contract address");
+        if (state !== "open" && state !== "closed") return bad("state must be open or closed");
+        if (!this.isVault(vault)) return { status: 404, body: { error: "not a vault of this deployment's factory" } };
+        return { status: 200, body: this.vaultPositions(vault, state) };
+      });
     }
     if (path === "/vaults") {
       return this.gate(() => {
@@ -298,7 +367,8 @@ export class ReadApi {
     );
   }
 
-  leader(address: string): LeaderDetail {
+  /** One leader's detail; `own` (the leader's own session) adds `holdings` and its open positions' trades. */
+  leader(address: string, own = false): LeaderDetail {
     const { store } = this.o;
     const summary = this.summaries().get(address) ?? zero(address);
     const signals = store.signals.filter((s) => s.leader === address).slice(-(this.o.recentSignals ?? 200)).reverse();
@@ -312,7 +382,13 @@ export class ReadApi {
       const vaults = new Set(store.swaps.filter((w) => w.signal === s.commitment).map((w) => w.vault));
       return { ...base, vaults: { submitted: vaults.size, skipped: null, failed: null, source: "chain" } };
     });
-    const trades = store.swaps.filter((w) => w.leader === address).slice(-(this.o.recentTrades ?? 50)).reverse();
+    // Swaps of open leader positions are left out before the newest are taken, except for the
+    // leader's own session.
+    const { openSwaps } = this.book();
+    const trades = store.swaps
+      .filter((w) => w.leader === address && (own || !openSwaps.has(w.id)))
+      .slice(-(this.o.recentTrades ?? 50))
+      .reverse();
     const identity = this.o.identity?.peek(address);
     return {
       ...summary,
@@ -321,9 +397,26 @@ export class ReadApi {
       signalsTotal: summary.signals,
       recentSignals,
       recentTrades: trades.map((w) => this.trade(w)),
-      holdings: this.holdingsOf(address),
+      ...(own ? { holdings: this.holdingsOf(address) } : {}),
     };
   }
+
+  /**
+   * A leader's positions in `state`: closed newest closed first, open newest opened first, at most
+   * `positions`. Open ones are for the leader alone: `route` serves them only to its session.
+   */
+  leaderPositions(address: string, state: "open" | "closed"): LeaderPositions {
+    const all = (this.book().byLeader.get(address) ?? []).filter((p) => p.state === state);
+    const positions = newestFirst(all, state).slice(0, this.o.positions ?? 200);
+    return state === "open" ? { leader: address, state, positions, holdings: this.holdingsOf(address) } : { leader: address, state, positions };
+  }
+
+  /** A vault's positions in `state`, newest first, at most `positions`. */
+  vaultPositions(vault: string, state: "open" | "closed"): VaultPositions {
+    const all = (this.book().byVault.get(vault) ?? []).filter((p) => p.state === state);
+    return { vault, state, positions: newestFirst(all, state).slice(0, this.o.positions ?? 200) };
+  }
+
 
   vaultsOf(owner: string): OwnedVault[] {
     const created = new Map(this.o.store.vaults.map((v) => [v.vault, v]));
@@ -387,6 +480,31 @@ export class ReadApi {
   }
 
   // -- internals ---------------------------------------------------------------------------
+
+  /** Every position, cached until the store or the snapshot changes. */
+  private book(): PositionBook {
+    const { store, snapshot } = this.o;
+    const key = `${store.version}:${snapshot.version}`;
+    if (this.bookCache?.key === key) return this.bookCache.book;
+    const seqs = this.seqs();
+    const created = new Map(store.vaults.map((v) => [v.vault, v]));
+    const horizon = store.trimHorizon;
+    const state = snapshot.state;
+    const book = buildPositions({
+      swaps: store.swaps,
+      transfers: store.transfers,
+      seqOf: (signal) => seqs.get(signal) ?? null,
+      fillOf: (w) => this.trade(w).amountOut,
+      snapshot: { at: state.at, entries: state.entries, prices: state.prices, tokens: state.tokens },
+      covered: (vault) => {
+        const c = created.get(vault);
+        return c !== undefined && this.historyComplete(c.ledger) && (horizon === null || c.id > horizon);
+      },
+      dustUsd: this.o.dustUsd ?? DEFAULT_DUST_USD,
+    });
+    this.bookCache = { key, book };
+    return book;
+  }
 
   /** Commitment -> seq of every indexed signal, cached until the store changes. */
   private seqs(): Map<string, number> {
@@ -566,3 +684,8 @@ const zero = (address: string): LeaderSummary => ({
 });
 
 const bad = (error: string): ReadResult => ({ status: 400, body: { error } });
+
+function newestFirst<T extends { openedAt: string | null; closedAt?: string; id: string }>(list: T[], state: "open" | "closed"): T[] {
+  const at = (p: T) => (state === "closed" ? (p.closedAt ?? "") : (p.openedAt ?? ""));
+  return [...list].sort((a, b) => at(b).localeCompare(at(a)) || a.id.localeCompare(b.id));
+}

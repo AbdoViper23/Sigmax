@@ -1,10 +1,14 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { corsHeaders, createApi, nodeListener, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
+import { MAX_NOTEBOOK_BYTES, Notebooks } from "../src/notebook.js";
 import { RelayBusyError, type SignalJob } from "../src/relay.js";
+import { Sessions } from "../src/session.js";
+import { signIn } from "./session-fakes.js";
 import { CIPHERTEXT, COMMITMENT } from "./fakes.js";
 
 const WEB = "http://localhost:5174";
@@ -76,8 +80,8 @@ describe("CORS", () => {
       status: 204,
       headers: {
         "access-control-allow-origin": WEB,
-        "access-control-allow-headers": "content-type",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "content-type, authorization",
+        "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
       },
     });
     expect(allowed.body).toBeUndefined();
@@ -148,7 +152,7 @@ describe("POST /signals", () => {
         throw new Error("body too large");
       },
     });
-    expect(tooLarge).toMatchObject({ status: 400, body: { error: "body too large" } });
+    expect(tooLarge).toMatchObject({ status: 413, body: { error: "the request body is too large" } });
   });
 });
 
@@ -209,6 +213,38 @@ describe("node:http adapter", () => {
       await new Promise((closed) => server.close(closed));
     }
   });
+
+  it("takes a 256 KiB notebook over a socket and answers 413 past it", async () => {
+    const leader = Keypair.random();
+    const sessions = new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" });
+    const api = createApi({
+      relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
+      health: async () => ({ ok: true }),
+      corsOrigins: [WEB],
+      rateLimit: new RateLimiter(30),
+      sessions,
+      notebooks: new Notebooks(),
+    });
+    const token = await signIn(sessions, leader);
+    const server = createServer(nodeListener(api));
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/leaders/${leader.publicKey()}/notebook`;
+    const put = (bytes: number) =>
+      fetch(url, {
+        method: "PUT",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ciphertext: Buffer.alloc(bytes, 1).toString("base64") }),
+      });
+    try {
+      expect((await put(MAX_NOTEBOOK_BYTES)).status).toBe(200);
+      const over = await put(MAX_NOTEBOOK_BYTES + 4096);
+      expect(over.status).toBe(413);
+      expect(await over.json()).toEqual({ error: "the request body is too large" });
+      expect((await fetch(url, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    } finally {
+      await new Promise((closed) => server.close(closed));
+    }
+  });
 });
 
 describe("jobs as served: reason codes only, masked until a vault copied", () => {
@@ -225,15 +261,23 @@ describe("jobs as served: reason codes only, masked until a vault copied", () =>
     planSkips: { "vault holds none of the asset to sell": 1, "vault is paused": 1, "asset XLM is not in the vault policy": 1 },
     maxInFlight: 1,
   };
-  function serve(job: SignalJob) {
+  function serve(job: SignalJob, sessions?: Sessions) {
     const api = createApi({
       relay: { accept: vi.fn(() => job), get: vi.fn(() => job), list: vi.fn(() => [job]) },
       health: async () => ({ ok: true }),
       corsOrigins: [],
       rateLimit: new RateLimiter(30),
+      sessions,
     });
-    const call = (url: string, method = "GET") =>
-      api({ method, url, ip: "203.0.113.7", contentType: "application/json", body: async () => JSON.stringify({ commitment: COMMITMENT, ciphertext: CIPHERTEXT }) });
+    const call = (url: string, method = "GET", token?: string) =>
+      api({
+        method,
+        url,
+        ip: "203.0.113.7",
+        contentType: "application/json",
+        authorization: token === undefined ? undefined : `Bearer ${token}`,
+        body: async () => JSON.stringify({ commitment: COMMITMENT, ciphertext: CIPHERTEXT }),
+      });
     return call;
   }
 
@@ -257,12 +301,47 @@ describe("jobs as served: reason codes only, masked until a vault copied", () =>
     expect(job.results[0]!.reason).toBe("vault holds none of the asset to sell");
   });
 
-  it("serves the true codes and the budgets once a vault copied", async () => {
-    const copied = { vault: V(5), status: "submitted" as const, attempts: 1, tx: "tx", tokenIn: V(7), tokenOut: V(8), amountIn: "5", minOut: "4" };
-    const call = serve({ commitment: COMMITMENT, receivedAt: 1, status: "partial", results: [...skips, copied], fanOut });
-    const body = (await call(`/signals/${COMMITMENT}`)).body as { results: { reason: string | null }[]; fanOut: Record<string, unknown> };
-    expect(body.results.map((r) => r.reason)).toEqual(["no_balance", "unsupported", "paused", "other", null]);
-    expect(body.results[4]).toMatchObject({ status: "submitted", tx: "tx", amountIn: "5", reason: null });
-    expect(body.fanOut).toMatchObject({ budgets: fanOut.budgets, planSkips: { no_balance: 1, paused: 1, unsupported: 1 } });
+  it("serves the true codes once a vault copied, but the trade itself only to the job's leader", async () => {
+    const leader = Keypair.random();
+    const copied = { vault: V(5), status: "submitted" as const, attempts: 1, tx: "tx", ledger: 9, tokenIn: V(7), tokenOut: V(8), amountIn: "5", minOut: "4", amountOut: "4" };
+    const job: SignalJob = { commitment: COMMITMENT, receivedAt: 1, status: "partial", leader: leader.publicKey(), results: [...skips, copied], fanOut };
+    const sessions = new Sessions({ webOrigin: "http://web", relayOrigin: "http://relay", network: "testnet" });
+    const call = serve(job, sessions);
+
+    // Anyone: codes unmasked, but no token, amount, transaction or pool budget.
+    for (const res of [await call(`/signals/${COMMITMENT}`), { body: ((await call("/signals")).body as unknown[])[0] }]) {
+      const body = res.body as { results: { reason: string | null }[]; fanOut: Record<string, unknown> };
+      expect(body.results.map((r) => r.reason)).toEqual(["no_balance", "unsupported", "paused", "other", null]);
+      expect(body.results[4]).toEqual({ vault: V(5), status: "submitted", attempts: 1, reason: null });
+      expect(body.fanOut).toMatchObject({ budgets: [], planSkips: { no_balance: 1, paused: 1, unsupported: 1 } });
+      expect(JSON.stringify(body)).not.toMatch(new RegExp(`${V(7)}|${V(8)}|"tx"|1234567`));
+    }
+
+    // Another address's session is anyone.
+    const other = await signIn(sessions, Keypair.random());
+    expect(((await call(`/signals/${COMMITMENT}`, "GET", other)).body as { results: object[] }).results[4]).not.toHaveProperty("tx");
+
+    // The leader's own session: everything.
+    const own = await signIn(sessions, leader);
+    const res = await call(`/signals/${COMMITMENT}`, "GET", own);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const body = res.body as { results: object[]; fanOut: Record<string, unknown> };
+    expect(body.results[4]).toMatchObject({ status: "submitted", tx: "tx", amountIn: "5", tokenIn: V(7), reason: null });
+    expect(body.fanOut).toMatchObject({ budgets: fanOut.budgets });
+  });
+
+  it("serves a run's error text only when it names nothing of the signal", async () => {
+    const call = serve({ commitment: COMMITMENT, receivedAt: 1, status: "failed", results: [], error: "enclave: asset XLM is not supported" });
+    expect((await call(`/signals/${COMMITMENT}`)).body).toMatchObject({ error: "the run stopped on an error" });
+    const planFailed = serve({
+      commitment: COMMITMENT,
+      receivedAt: 1,
+      status: "done",
+      results: [],
+      fanOut: { planned: false, planError: "enclave: asset XLM is not supported", budgets: [], planSkips: {}, maxInFlight: 1 },
+    });
+    expect((await planFailed(`/signals/${COMMITMENT}`)).body).toMatchObject({ fanOut: { planError: "the plan could not be made" } });
+    const safe = serve({ commitment: COMMITMENT, receivedAt: 1, status: "failed", results: [], error: "commitment never appeared in the Signal Registry" });
+    expect((await safe(`/signals/${COMMITMENT}`)).body).toMatchObject({ error: "commitment never appeared in the Signal Registry" });
   });
 });

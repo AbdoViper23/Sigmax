@@ -8,10 +8,18 @@
  *   GET  /signals              recent jobs
  *   GET  /signals/:commitment  one job with per-vault results
  *                              (jobs are served by `publicJob`: each vault's reason is a code from
- *                              `outcomes.ts`, masked while no vault copied; never the reason text)
- *   GET  /leaders, /leaders/:address, /vaults?owner=, /vaults/:vault/activity,
- *        /vaults/:vault/summary, /vaults/:vault/outcomes, /index/status
- *                              read-only chain data (see `read-api.ts`), when a read API is given
+ *                              `outcomes.ts`, masked while no vault copied; never the reason text.
+ *                              Tokens, amounts, transactions and pool budgets only to the job's
+ *                              leader, with its session token)
+ *   GET  /leaders, /leaders/:address, /leaders/:address/positions, /vaults?owner=,
+ *        /vaults/:vault/activity, /vaults/:vault/summary, /vaults/:vault/outcomes,
+ *        /vaults/:vault/positions, /index/status
+ *                              read-only chain data (see `read-api.ts`), when a read API is given;
+ *                              a leader's open positions and holdings need its session token
+ *   POST /leaders/:address/session/challenge, POST /leaders/:address/session
+ *                              leader sign-in by a SEP-53 signed challenge (see `session.ts`)
+ *   GET, PUT /leaders/:address/notebook
+ *                              the leader's encrypted notebook (see `notebook.ts`), with its session token
  *   GET  /leaders/:address/identity
  *                              the leader's domain verified by stellar.toml (see `identity.ts`)
  *   GET  /l/:address, /l/:address/og.png  (and HEAD)
@@ -26,20 +34,32 @@
  * The read routes have a token bucket per remote address of their own (`readRateLimit`), so page
  * loads never use up a leader's allowance for `POST /signals`. The `/l/` routes have a third one
  * (`shareRateLimit`): link-preview crawlers fetch in bursts and must not use up readers' reads.
+ * The two session routes have a fourth (`sessionRateLimit`), and notebook writes a bucket per
+ * leader address (`notebookRateLimit`) besides the read bucket of the remote address.
+ *
+ * Leader sessions. `Authorization: Bearer <token>` (from `POST /leaders/:address/session`) names the
+ * caller's address; a missing, expired or forged token is the same as none. Every answer that
+ * depends on it, and every session and notebook answer, is sent `cache-control: no-store`. The
+ * session and notebook routes require `content-type: application/json` on POST and PUT, as
+ * `POST /signals` does.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { IdentityVerifier } from "./identity.js";
+import { MAX_NOTEBOOK_BYTES, type Notebooks } from "./notebook.js";
 import { publicJob } from "./outcomes.js";
 import type { ReadApi } from "./read-api.js";
 import { RelayBusyError, type Relay } from "./relay.js";
+import type { Sessions } from "./session.js";
 import type { SharePages } from "./share.js";
 
 /** Origins allowed when `CORS_ORIGIN` is not set: the web app's dev server. */
 export const DEFAULT_CORS_ORIGINS = "http://localhost:5174,http://127.0.0.1:5174";
 
 const MAX_BODY = 32 * 1024;
+/** A notebook PUT: 256 KiB of ciphertext in base64, plus the JSON around it. */
+const MAX_NOTEBOOK_BODY = Math.ceil(MAX_NOTEBOOK_BYTES / 3) * 4 + 1024;
 const MINUTE_MS = 60_000;
 
 export interface ApiRequest {
@@ -52,8 +72,10 @@ export interface ApiRequest {
   ip: string;
   /** The `If-None-Match` header, for the share image's ETag. */
   ifNoneMatch?: string;
-  /** Reads the request body. Rejects when it is larger than the limit. */
-  body: () => Promise<string>;
+  /** The `Authorization` header: a leader session token (`Bearer ...`). */
+  authorization?: string;
+  /** Reads the request body. Rejects when it is larger than `max` bytes (default 32 KiB). */
+  body: (max?: number) => Promise<string>;
 }
 
 export interface ApiResponse {
@@ -83,6 +105,19 @@ export interface ApiOptions {
   share?: Pick<SharePages, "route">;
   /** Limits the `/l/` routes per remote address (default: unlimited). */
   shareRateLimit?: RateLimiter;
+  /** Leader sessions; absent, the session routes answer 404 and no token is honoured. */
+  sessions?: Pick<Sessions, "challenge" | "open" | "verify">;
+  /** Limits the two session routes per remote address (default: unlimited). */
+  sessionRateLimit?: RateLimiter;
+  /** Leader notebooks (needs `sessions`); absent, those routes answer 404. */
+  notebooks?: Pick<Notebooks, "get" | "put">;
+  /** Limits notebook writes per leader address (default: unlimited). */
+  notebookRateLimit?: RateLimiter;
+  /**
+   * True for an address that may keep a notebook: one the chain knows as a leader (default: any).
+   * Keeps throwaway keys from filling the relay's disk.
+   */
+  isLeader?: (address: string) => boolean;
 }
 
 /**
@@ -132,8 +167,8 @@ export function parseCorsOrigins(value: string = DEFAULT_CORS_ORIGINS): string[]
 }
 
 const CORS_GRANT = {
-  "access-control-allow-headers": "content-type",
-  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "content-type, authorization",
+  "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
 };
 
 /**
@@ -149,12 +184,18 @@ export function corsHeaders(allowed: readonly string[], origin: string | undefin
 
 const isJson = (contentType: string | undefined) => contentType?.split(";")[0]?.trim().toLowerCase() === "application/json";
 
+const TOO_MANY = { error: "too many requests from this address; try again in a minute" };
+
 /** Build the request handler. It never rejects: every failure becomes a response. */
 export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiResponse> {
   return async (req) => {
     const cors = corsHeaders(opts.corsOrigins, req.origin);
-    const reply = (status: number, body?: unknown): ApiResponse =>
-      body === undefined ? { status, headers: cors } : { status, headers: { "content-type": "application/json", ...cors }, body };
+    // Answers that depend on who asks are never cached, and say so.
+    let personal = req.authorization !== undefined;
+    const reply = (status: number, body?: unknown): ApiResponse => {
+      const headers = personal ? { ...cors, "cache-control": "no-store", vary: cors.vary ? `${cors.vary}, Authorization` : "Authorization" } : cors;
+      return body === undefined ? { status, headers } : { status, headers: { "content-type": "application/json", ...headers }, body };
+    };
     try {
       const url = new URL(req.url, "http://localhost");
       const path = url.pathname;
@@ -162,36 +203,74 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
       const share = req.method === "GET" || req.method === "HEAD" ? opts.share?.route(path, req.ifNoneMatch) : undefined;
       if (share) return await serveShare(share, req.method === "HEAD", opts.shareRateLimit?.take(req.ip) ?? true);
       if (req.method === "GET" && path === "/health") return reply(200, await opts.health());
+      const viewer = opts.sessions?.verify(req.authorization) ?? null;
       if (req.method === "POST" && path === "/signals") {
-        if (!opts.rateLimit.take(req.ip)) return reply(429, { error: "too many requests from this address; try again in a minute" });
+        if (!opts.rateLimit.take(req.ip)) return reply(429, TOO_MANY);
         if (!isJson(req.contentType)) return reply(415, { error: "content-type must be application/json" });
         const body = JSON.parse(await req.body()) as { commitment?: unknown; ciphertext?: unknown } | null;
         if (typeof body?.commitment !== "string" || typeof body.ciphertext !== "string" || !body.commitment || !body.ciphertext) {
           return reply(400, { error: "commitment and ciphertext are required" });
         }
-        return reply(202, publicJob(opts.relay.accept(body.commitment, body.ciphertext)));
+        const job = opts.relay.accept(body.commitment, body.ciphertext);
+        return reply(202, publicJob(job, job.leader !== undefined && viewer === job.leader));
       }
-      if (req.method === "GET" && path === "/signals") return reply(200, opts.relay.list().map(publicJob));
+      if (req.method === "GET" && path === "/signals") return reply(200, opts.relay.list().map((j) => publicJob(j, j.leader !== undefined && viewer === j.leader)));
       const m = /^\/signals\/([0-9a-fA-F]{64})$/.exec(path);
       if (req.method === "GET" && m) {
         const job = opts.relay.get(m[1]!);
-        return job ? reply(200, publicJob(job)) : reply(404, { error: "unknown signal" });
+        return job ? reply(200, publicJob(job, job.leader !== undefined && viewer === job.leader)) : reply(404, { error: "unknown signal" });
       }
+
+      const session = opts.sessions ? /^\/leaders\/([^/]+)\/session(\/challenge)?$/.exec(path) : null;
+      if (session && opts.sessions) {
+        personal = true;
+        if (req.method !== "POST") return reply(405, { error: "use POST" });
+        if (opts.sessionRateLimit && !opts.sessionRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        if (!isJson(req.contentType)) return reply(415, { error: "content-type must be application/json" });
+        const address = decodeURIComponent(session[1]!);
+        if (session[2]) {
+          const out = opts.sessions.challenge(address);
+          return out.ok ? reply(200, out.value) : reply(out.status, { error: out.error });
+        }
+        const body = JSON.parse(await req.body()) as { message?: unknown; signature?: unknown } | null;
+        const out = opts.sessions.open(address, body?.message, body?.signature);
+        return out.ok ? reply(200, out.value) : reply(out.status, { error: out.error });
+      }
+
+      const notebook = opts.sessions && opts.notebooks ? /^\/leaders\/([^/]+)\/notebook$/.exec(path) : null;
+      if (notebook && opts.notebooks) {
+        personal = true;
+        if (req.method !== "GET" && req.method !== "PUT") return reply(405, { error: "use GET or PUT" });
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        const address = decodeURIComponent(notebook[1]!);
+        if (viewer === null || viewer !== address) return reply(401, { error: "the notebook is served only to its leader: sign in with the leader's wallet" });
+        if (req.method === "GET") return reply(200, await opts.notebooks.get(address));
+        if (opts.notebookRateLimit && !opts.notebookRateLimit.take(address)) return reply(429, { error: "too many notebook writes; try again in a minute" });
+        if (!isJson(req.contentType)) return reply(415, { error: "content-type must be application/json" });
+        if (opts.isLeader && !opts.isLeader(address)) {
+          return reply(403, { error: "only an address with a signal on-chain or a following vault keeps a notebook; try again once it is indexed" });
+        }
+        const body = JSON.parse(await req.body(MAX_NOTEBOOK_BODY)) as { ciphertext?: unknown; expect?: unknown } | null;
+        const out = await opts.notebooks.put(address, body?.ciphertext, body && "expect" in body ? body.expect : undefined);
+        return out.ok ? reply(200, { etag: out.etag, updatedAt: out.updatedAt }) : reply(out.status, { error: out.error, ...(out.etag !== undefined ? { etag: out.etag } : {}) });
+      }
+
       const identity = req.method === "GET" ? opts.identity?.route(path) : undefined;
       if (identity) {
-        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, { error: "too many requests from this address; try again in a minute" });
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
         const out = await identity();
         return reply(out.status, out.body);
       }
-      const read = req.method === "GET" ? opts.read?.route(path, url.searchParams) : undefined;
+      const read = req.method === "GET" ? opts.read?.route(path, url.searchParams, viewer) : undefined;
       if (read) {
-        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, { error: "too many requests from this address; try again in a minute" });
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
         const out = read();
         return reply(out.status, out.body);
       }
       return reply(404, { error: "not found" });
     } catch (e) {
       if (e instanceof RelayBusyError) return reply(429, { error: e.message });
+      if (e instanceof Error && e.message === "body too large") return reply(413, { error: "the request body is too large" });
       return reply(400, { error: e instanceof Error ? e.message : String(e) });
     }
   };
@@ -220,15 +299,22 @@ async function serveShare(
   return head || out.status === 304 ? { status: out.status, headers: out.headers } : { status: out.status, headers: out.headers, raw: out.body };
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+/**
+ * Read a request body of at most `max` bytes. Past it, the rest is drained unread and the read
+ * fails, so the 413 still reaches the client; the listener then closes the connection.
+ */
+function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string> {
   return new Promise((ok, fail) => {
     let size = 0;
+    let over = false;
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => {
+      if (over) return;
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > max) {
+        over = true;
+        chunks.length = 0;
         fail(new Error("body too large"));
-        req.destroy();
       } else chunks.push(c);
     });
     req.on("end", () => ok(Buffer.concat(chunks).toString("utf-8")));
@@ -246,10 +332,12 @@ export function nodeListener(api: (req: ApiRequest) => Promise<ApiResponse>): (r
       contentType: req.headers["content-type"],
       ip: req.socket.remoteAddress ?? "unknown",
       ifNoneMatch: req.headers["if-none-match"],
-      body: () => readBody(req),
+      authorization: req.headers.authorization,
+      body: (max) => readBody(req, max),
     })
       .then((out) => {
-        res.writeHead(out.status, out.headers);
+        // An oversized body is not read to its end: close the connection after the answer.
+        res.writeHead(out.status, out.status === 413 ? { ...out.headers, connection: "close" } : out.headers);
         if (out.raw !== undefined) res.end(out.raw);
         else res.end(out.body === undefined ? undefined : JSON.stringify(out.body));
       })

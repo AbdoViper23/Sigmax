@@ -568,7 +568,9 @@ describe("indexer", () => {
     expect(signal!.vaults).toEqual({ submitted: 1, skipped: 0, failed: 0, source: "relay" });
     expect(signal).not.toHaveProperty("reasons");
     expect(read.outcomes(V1)).toEqual([]);
-    expect(read.leader(LEADER).recentTrades).toHaveLength(2);
+    expect(next.store.swaps).toHaveLength(2);
+    // Both swaps are buys of positions still open: not listed publicly.
+    expect(read.leader(LEADER).recentTrades).toEqual([]);
     await next.indexer.stop();
     expect(JSON.parse(await readFile(file, "utf-8"))).toMatchObject({ schema: 3, outcomes: {}, runs: { [SIG_A]: { submitted: 1 } } });
   });

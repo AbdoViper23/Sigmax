@@ -1,0 +1,271 @@
+import { describe, expect, it } from "vitest";
+
+import type { StoredSwap, StoredTransfer } from "../src/index-store.js";
+import { buildPositions, fixedDown, fixedRound, type PositionInputs } from "../src/positions.js";
+import type { VaultEntry } from "../src/vault-snapshot.js";
+import { contractId, LEADER, OTHER_LEADER, USDC, XLM } from "./fakes.js";
+import { at, eventId } from "./index-fakes.js";
+
+const [VA, VB] = [contractId(21), contractId(22)];
+/** 7-decimal tokens: one whole unit. */
+const U = 10_000_000n;
+const OWNER = "GBEFRRTN7A5C47S243CK4FHBHOXNNMZECPBGJABMEOSFHSIPWPXDYE3H";
+const SIG = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
+
+let ledger = 100;
+const next = () => (ledger += 10);
+
+/** A buy: `spend` USDC base units for `get` XLM base units (null: fill unknown, `min` the floor). */
+function buy(vault: string, seq: number, spend: bigint, get: bigint | null, o: { min?: bigint; leader?: string } = {}): StoredSwap {
+  const l = next();
+  return {
+    id: eventId(l),
+    vault,
+    signal: SIG(seq),
+    leader: o.leader ?? LEADER,
+    pool: contractId(90),
+    tokenIn: USDC,
+    tokenOut: XLM,
+    amountIn: spend.toString(),
+    minOut: (o.min ?? get ?? 1n).toString(),
+    amountOut: get === null ? null : get.toString(),
+    usdValue: spend.toString(),
+    ledger: l,
+    at: at(l),
+    tx: `buy-${l}`,
+  };
+}
+
+/** A sell of `amount` XLM for `get` USDC; `usd` is the vault's USD value of the XLM sold. */
+function sell(vault: string, seq: number, amount: bigint, get: bigint | null, usd = get ?? 1n, leader = LEADER): StoredSwap {
+  const l = next();
+  return {
+    id: eventId(l),
+    vault,
+    signal: SIG(seq),
+    leader,
+    pool: contractId(90),
+    tokenIn: XLM,
+    tokenOut: USDC,
+    amountIn: amount.toString(),
+    minOut: "1",
+    amountOut: get === null ? null : get.toString(),
+    usdValue: usd.toString(),
+    ledger: l,
+    at: at(l),
+    tx: `sell-${l}`,
+  };
+}
+
+function transfer(vault: string, kind: "deposit" | "withdraw", token: string, amount: bigint): StoredTransfer {
+  const l = next();
+  return { id: eventId(l), vault, kind, token, account: OWNER, amount: amount.toString(), ledger: l, at: at(l), tx: `${kind}-${l}` };
+}
+
+/** Reflector-style prices: 14 decimals; XLM $0.25 unless given. */
+function inputs(events: (StoredSwap | StoredTransfer)[], o: Partial<PositionInputs> & { xlm?: bigint; balances?: Record<string, bigint>; snapAt?: number | null } = {}): PositionInputs {
+  const entries = new Map<string, VaultEntry>();
+  for (const v of [VA, VB]) {
+    entries.set(v, { vault: v, owner: OWNER, leader: LEADER, fundingAsset: USDC, balances: { [USDC]: 0n, [XLM]: o.balances?.[v] ?? 0n }, usd: 0n, unpriced: [] });
+  }
+  return {
+    swaps: events.filter((e): e is StoredSwap => "tokenIn" in e),
+    transfers: events.filter((e): e is StoredTransfer => "kind" in e),
+    seqOf: (signal) => parseInt(signal.slice(0, 2), 16),
+    fillOf: (s) => s.amountOut,
+    snapshot: {
+      at: o.snapAt === undefined ? Date.parse(at(1_000_000)) : o.snapAt,
+      entries,
+      prices: new Map([
+        [USDC, { price: 10n ** 14n, oracleDecimals: 14, decimals: 7 }],
+        [XLM, { price: o.xlm ?? 25n * 10n ** 12n, oracleDecimals: 14, decimals: 7 }],
+      ]),
+      tokens: new Map([
+        [USDC, { decimals: 7 }],
+        [XLM, { decimals: 7 }],
+      ]),
+    },
+    covered: () => true,
+    ...o,
+  };
+}
+
+const vaultPositions = (o: PositionInputs, vault = VA) => buildPositions(o).byVault.get(vault) ?? [];
+
+describe("fixed-point formatting", () => {
+  it("truncates prices and rounds percentages half away from zero", () => {
+    expect(fixedDown(1n, 3n, 7)).toBe("0.3333333");
+    expect(fixedDown(2n, 3n, 7)).toBe("0.6666666");
+    expect(fixedDown(5n, 1n, 7)).toBe("5.0000000");
+    expect(fixedRound(-19895n, 10_000n, 2)).toBe("-1.99");
+    expect(fixedRound(5n, 1000n, 2)).toBe("0.01");
+    expect(fixedRound(-5n, 1000n, 2)).toBe("-0.01");
+    expect(fixedRound(-4n, 1000n, 2)).toBe("0.00");
+    expect(fixedRound(0n, 7n, 2)).toBe("0.00");
+  });
+});
+
+describe("vault positions", () => {
+  it("opens with a buy and closes with a sell of everything: realized result on spent vs received", () => {
+    // 100 USDC for 400 XLM ($0.25), then 400 XLM for 110 USDC ($0.275).
+    const [p, ...rest] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 400n * U, 110n * U)]));
+    expect(rest).toEqual([]);
+    expect(p).toMatchObject({
+      vault: VA,
+      leader: LEADER,
+      asset: XLM,
+      fundingAsset: USDC,
+      state: "closed",
+      closedBy: "signal",
+      complete: true,
+      priced: true,
+      spent: (100n * U).toString(),
+      bought: (400n * U).toString(),
+      sold: (400n * U).toString(),
+      received: (110n * U).toString(),
+      avgEntryPrice: "0.2500000",
+      avgExitPrice: "0.2750000",
+      resultPct: "10.00",
+      holding: "0",
+      currentValue: null,
+    });
+    expect(p!.entries).toEqual([{ signalSeq: 1, tx: expect.any(String), at: p!.openedAt, spent: (100n * U).toString(), bought: (400n * U).toString(), exact: true }]);
+    expect(p!.exits).toEqual([{ signalSeq: 2, tx: expect.any(String), at: p!.closedAt, sold: (400n * U).toString(), received: (110n * U).toString(), exact: true }]);
+  });
+
+  it("matches the live Testnet vault: two entries, one full close, -1.99%", () => {
+    const [p] = vaultPositions(inputs([buy(VA, 1, 20_000_000n, 167_238_216n), buy(VA, 2, 18_000_000n, 150_454_739n), sell(VA, 3, 317_692_955n, 37_244_002n, 37_568_817n)]));
+    expect(p).toMatchObject({ state: "closed", spent: "38000000", bought: "317692955", sold: "317692955", received: "37244002", resultPct: "-1.99" });
+    expect(p!.entries).toHaveLength(2);
+    expect(p!.avgEntryPrice).toBe("0.1196123");
+    expect(p!.avgExitPrice).toBe("0.1172326");
+  });
+
+  it("averages several entries, weighted by what each bought", () => {
+    // 100 USDC at $0.25 (400 XLM) and 100 USDC at $0.20 (500 XLM): 200 USDC for 900 XLM.
+    const [p] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), buy(VA, 2, 100n * U, 500n * U)]));
+    expect(p).toMatchObject({ state: "open", spent: (200n * U).toString(), bought: (900n * U).toString(), avgEntryPrice: "0.2222222", avgExitPrice: null });
+    // Open: holding from the snapshot, valued at the oracle (XLM $0.25 / USDC $1).
+    const [q] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), buy(VA, 2, 100n * U, 500n * U)], { balances: { [VA]: 900n * U } }));
+    expect(q).toMatchObject({ holding: (900n * U).toString(), currentPrice: "0.2500000", currentValue: (225n * U).toString(), resultPct: "12.50" });
+  });
+
+  it("keeps a partly closed position open, with the realized result of what was sold", () => {
+    const events = [buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 200n * U, 60n * U)];
+    const [p] = vaultPositions(inputs(events, { balances: { [VA]: 200n * U } }));
+    expect(p).toMatchObject({ state: "open", sold: (200n * U).toString(), received: (60n * U).toString(), avgExitPrice: "0.3000000", realizedPct: "20.00", holding: (200n * U).toString() });
+    expect(p!.exits).toHaveLength(1);
+    // The rest is sold later: one position, closed, with both exits.
+    const [q, ...rest] = vaultPositions(inputs([...events, sell(VA, 3, 200n * U, 40n * U)]));
+    expect(rest).toEqual([]);
+    expect(q).toMatchObject({ state: "closed", received: (100n * U).toString(), avgExitPrice: "0.2500000", resultPct: "0.00" });
+    expect(q!.exits.map((e) => e.signalSeq)).toEqual([2, 3]);
+  });
+
+  it("closes when the remainder is dust: worth under $1 at the sell's own rate", () => {
+    // Sells 399 of 400 XLM at $0.25: 1 XLM ($0.25) is left, under $1: closed.
+    const [p] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 399n * U, 99n * U, 9_975n * 10n ** 4n * 10n)]));
+    expect(p).toMatchObject({ state: "closed", closedBy: "signal", holding: (1n * U).toString() });
+    // 10 XLM ($2.50) left is not dust: still open.
+    const [q] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 390n * U, 97n * U, 975n * 10n ** 6n)]));
+    expect(q).toMatchObject({ state: "open" });
+    // A dollar threshold set higher (as POSITION_DUST_USD may be) closes it.
+    const [r] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 390n * U, 97n * U, 975n * 10n ** 6n)], { dustUsd: 3n * U }));
+    expect(r).toMatchObject({ state: "closed" });
+    // A buy right after a close opens a new position.
+    const all = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 399n * U, 99n * U, 9_975n * 10n ** 5n), buy(VA, 3, 10n * U, 40n * U)]));
+    expect(all.map((x) => x.state)).toEqual(["closed", "open"]);
+    expect(all[1]!.entries.map((e) => e.signalSeq)).toEqual([3]);
+  });
+
+  it("closes by withdrawal when the owner takes the asset out unsold: no realized result", () => {
+    const [p] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), transfer(VA, "withdraw", XLM, 400n * U)]));
+    expect(p).toMatchObject({ state: "closed", closedBy: "withdrawal", withdrawn: (400n * U).toString(), resultPct: null, avgExitPrice: null, avgEntryPrice: "0.2500000" });
+    // A partial withdrawal leaves it open.
+    const [q] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), transfer(VA, "withdraw", XLM, 100n * U)]));
+    expect(q).toMatchObject({ state: "open", withdrawn: (100n * U).toString() });
+    // Deposits and withdrawals of the funding asset are not positions.
+    expect(vaultPositions(inputs([transfer(VA, "deposit", USDC, 100n * U), transfer(VA, "withdraw", USDC, 100n * U)]))).toEqual([]);
+  });
+
+  it("marks a position that began before the indexed history: a sell with no holding indexed", () => {
+    const [p] = vaultPositions(inputs([sell(VA, 5, 400n * U, 100n * U)]));
+    expect(p).toMatchObject({ state: "closed", complete: false, openedAt: null, entries: [], avgEntryPrice: null, resultPct: null, avgExitPrice: "0.2500000" });
+    // A vault the history does not cover from its creation: its first position per asset is incomplete.
+    const both = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 400n * U, 100n * U), buy(VA, 3, 10n * U, 40n * U)], { covered: () => false }));
+    expect(both.map((x) => x.complete)).toEqual([false, true]);
+    // A sell of more than was indexed marks it too.
+    const [q] = vaultPositions(inputs([buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 500n * U, 125n * U)]));
+    expect(q).toMatchObject({ state: "closed", complete: false });
+  });
+
+  it("counts deposits of the asset: before the first buy and while open", () => {
+    const [p] = vaultPositions(inputs([transfer(VA, "deposit", XLM, 100n * U), buy(VA, 1, 100n * U, 400n * U), transfer(VA, "deposit", XLM, 50n * U), sell(VA, 2, 550n * U, 137n * U, 1375n * 10n ** 6n)]));
+    expect(p).toMatchObject({ state: "closed", deposited: (150n * U).toString(), bought: (400n * U).toString(), sold: (550n * U).toString() });
+    // A sell of deposited asset alone is a position with no entries, complete: its origin is indexed.
+    const [q] = vaultPositions(inputs([transfer(VA, "deposit", XLM, 100n * U), sell(VA, 2, 100n * U, 25n * U)]));
+    expect(q).toMatchObject({ state: "closed", complete: true, entries: [], deposited: (100n * U).toString(), resultPct: null });
+  });
+
+  it("never prices an unknown fill: it counts its floor in the holding only", () => {
+    const [p] = vaultPositions(inputs([buy(VA, 1, 100n * U, null, { min: 390n * U }), buy(VA, 2, 100n * U, 400n * U)], { snapAt: null }));
+    expect(p).toMatchObject({ state: "open", priced: false, spent: (100n * U).toString(), bought: (400n * U).toString(), holding: (790n * U).toString() });
+    expect(p!.entries[0]).toMatchObject({ exact: false, bought: (390n * U).toString() });
+  });
+
+  it("keeps a position open on a stale snapshot zero: closing is decided by events only", () => {
+    const events = [buy(VA, 1, 100n * U, 400n * U)];
+    // The snapshot was read before the buy and shows 0.
+    const [p] = vaultPositions(inputs(events, { snapAt: Date.parse(at(1)), balances: { [VA]: 0n } }));
+    expect(p).toMatchObject({ state: "open", holding: (400n * U).toString() });
+  });
+});
+
+describe("leader positions", () => {
+  it("groups the vaults' positions: open while any is open, closed when all are, with per-signal legs", () => {
+    const a1 = buy(VA, 1, 100n * U, 400n * U);
+    const b2 = buy(VB, 2, 50n * U, 200n * U);
+    const a3 = sell(VA, 3, 400n * U, 120n * U);
+    const b4 = sell(VB, 4, 200n * U, 60n * U);
+    const first = buildPositions(inputs([a1, b2, a3], { balances: { [VB]: 200n * U } }));
+    const [open] = first.byLeader.get(LEADER)!;
+    expect(open).toMatchObject({ state: "open", vaults: 2, vaultsOpen: 1, spent: (150n * U).toString(), bought: (600n * U).toString(), holding: (200n * U).toString() });
+    expect(open!.entries.map((e) => [e.signalSeq, e.vaults, e.amountIn])).toEqual([
+      [1, 1, (100n * U).toString()],
+      [2, 1, (50n * U).toString()],
+    ]);
+    // Every swap of an open leader position is marked, the closed vault's included.
+    expect([...first.openSwaps].sort()).toEqual([a1.id, b2.id, a3.id].sort());
+
+    const done = buildPositions(inputs([a1, b2, a3, b4]));
+    const [closed] = done.byLeader.get(LEADER)!;
+    expect(closed).toMatchObject({ state: "closed", vaults: 2, vaultsOpen: 0, received: (180n * U).toString(), resultPct: "20.00", closedAt: b4.at });
+    expect(done.openSwaps.size).toBe(0);
+  });
+
+  it("starts a new leader position after the leader was flat, and keeps leaders and assets apart", () => {
+    const events = [
+      buy(VA, 1, 100n * U, 400n * U),
+      sell(VA, 2, 400n * U, 100n * U),
+      buy(VB, 3, 100n * U, 400n * U),
+      buy(VA, 1, 10n * U, 40n * U, { leader: OTHER_LEADER }),
+    ];
+    // VA's second buy came after it closed: a new vault position, under the other leader.
+    const book = buildPositions(inputs(events));
+    expect(book.byLeader.get(LEADER)!.map((p) => [p.state, p.vaults])).toEqual([
+      ["closed", 1],
+      ["open", 1],
+    ]);
+    expect(book.byLeader.get(OTHER_LEADER)!.map((p) => [p.state, p.vaults])).toEqual([["open", 1]]);
+    expect(new Set([...book.byLeader.values()].flat().map((p) => p.id)).size).toBe(3);
+  });
+
+  it("gives stable ids: the same history gives the same ids", () => {
+    const events = [buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 400n * U, 100n * U)];
+    const a = buildPositions(inputs(events));
+    const b = buildPositions(inputs(events));
+    expect(a.byVault.get(VA)![0]!.id).toBe(b.byVault.get(VA)![0]!.id);
+    expect(a.byLeader.get(LEADER)![0]!.id).toBe(b.byLeader.get(LEADER)![0]!.id);
+    expect(a.byVault.get(VA)![0]!.id).toMatch(/^[0-9a-f]{32}$/);
+  });
+});

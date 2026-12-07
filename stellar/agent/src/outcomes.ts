@@ -38,7 +38,7 @@
  * later copy lifts it.
  */
 
-import type { FanOut, SignalJob, VaultResult } from "./relay.js";
+import { CIPHERTEXT_MISMATCH, type FanOut, type SignalJob, type VaultResult } from "./relay.js";
 
 export const REASON_CODES = [
   "below_min_size",
@@ -122,29 +122,51 @@ export function maskCode<T extends ReasonCode | null>(code: T, copied: boolean):
 /** A vault's result as `GET /signals` serves it: the reason is a code, never the text. */
 export type PublicVaultResult = Omit<VaultResult, "reason"> & { reason: ReasonCode | null };
 
-/** A job's fan-out as served: plan skips counted by code; per-pool budgets only once a vault copied. */
+/** A job's fan-out as served: plan skips counted by code; per-pool budgets only to the job's leader. */
 export type PublicFanOut = Omit<FanOut, "planSkips"> & { planSkips: Partial<Record<ReasonCode, number>> };
 
 export type PublicSignalJob = Omit<SignalJob, "results" | "fanOut"> & { results: PublicVaultResult[]; fanOut?: PublicFanOut };
 
+/** Job errors that name nothing of the signal (`relay.ts`). */
+const SAFE_ERRORS: ReadonlySet<string> = new Set([CIPHERTEXT_MISMATCH, "commitment never appeared in the Signal Registry"]);
+
+/** What a vault's result keeps for anyone but the job's leader: nothing that names the trade. */
+const ANYONE: readonly (keyof VaultResult)[] = ["vault", "status", "attempts", "order", "channel", "at"];
+
 /**
  * A job as the HTTP API serves it. Every vault's `reason` is its code (null for a submitted swap),
  * masked while no vault of the job has copied; the raw texts stay in the relay's log. The plan's
- * skips are counted by code the same way, and its per-pool budgets (input-token amounts that
- * would tell which side of the pool the signal sells) are left out until a vault has copied.
+ * skips are counted by code the same way.
+ *
+ * `own` is true only for the job's leader (its session token, `session.ts`). For anyone else each
+ * result drops what names the trade: the tokens, amounts, transaction and ledger; and the plan's
+ * per-pool budgets (they name the pool) are left out. A copied entry is an open position until its
+ * close, and Sigmax does not surface a leader's open positions to others (the swap itself is public
+ * on-chain; finished trades are served by the positions routes).
  */
-export function publicJob(job: SignalJob): PublicSignalJob {
+export function publicJob(job: SignalJob, own = false): PublicSignalJob {
   const copied = job.results.some((r) => r.status === "submitted");
-  const results = job.results.map((r): PublicVaultResult => ({ ...r, reason: maskCode(outcomeOf(r).reason, copied) }));
+  const results = job.results.map((r): PublicVaultResult => {
+    const reason = maskCode(outcomeOf(r).reason, copied);
+    if (own) return { ...r, reason };
+    const kept: Partial<VaultResult> = {};
+    for (const k of ANYONE) if (r[k] !== undefined) (kept as Record<string, unknown>)[k] = r[k];
+    return { ...(kept as Pick<VaultResult, "vault" | "status" | "attempts">), reason };
+  });
   const { fanOut, ...rest } = job;
   const out: PublicSignalJob = { ...rest, results };
+  // A run's error is the relay's or the enclave's text, which can name an asset: only fixed texts
+  // that name nothing go to anyone but the leader.
+  if (!own && out.error !== undefined && !SAFE_ERRORS.has(out.error)) out.error = "the run stopped on an error";
   if (fanOut) {
     const planSkips: Partial<Record<ReasonCode, number>> = {};
     for (const [text, n] of Object.entries(fanOut.planSkips)) {
       const code = maskCode(reasonCode(text), copied);
       planSkips[code] = (planSkips[code] ?? 0) + n;
     }
-    out.fanOut = { ...fanOut, planSkips, budgets: copied ? fanOut.budgets : [] };
+    out.fanOut = { ...fanOut, planSkips, budgets: own && copied ? fanOut.budgets : [] };
+    // The plan's error is the enclave's or the RPC's text: only the leader sees it.
+    if (!own && out.fanOut.planError !== undefined) out.fanOut.planError = "the plan could not be made";
   }
   return out;
 }

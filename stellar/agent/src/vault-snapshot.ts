@@ -23,6 +23,8 @@ export interface VaultEntry {
   owner: string | null;
   /** Leader the current policy follows; null when the policy cannot be read or decoded. */
   leader: string | null;
+  /** The policy's funding asset (token C...); null when the policy cannot be read or decoded. */
+  fundingAsset: string | null;
   /** Token -> balance in base units, for the policy's assets. */
   balances: Record<string, bigint>;
   /** Balances at the oracle's price, 7-decimal USD. */
@@ -52,6 +54,11 @@ export interface SnapshotState {
    * policy names any more keeps the price it had when one last did.
    */
   prices: Map<string, TokenPrice>;
+  /**
+   * Token -> its oracle symbol and decimals, for every asset a vault's policy listed, priced or not.
+   * A token no policy names any more keeps what it had.
+   */
+  tokens: Map<string, { symbol: string; decimals: number }>;
 }
 
 export type SnapshotChain = Pick<Chain, "deployment" | "vaultCount" | "vaultPage" | "vaultPolicy" | "read" | "tokenBalance" | "oracleState">;
@@ -67,7 +74,7 @@ export class VaultSnapshot {
   private readonly index: string[] = [];
   private readonly indexed = new Set<string>();
   private indexing: Promise<void> = Promise.resolve();
-  private current: SnapshotState = { at: null, entries: new Map(), leaderCounts: new Map(), prices: new Map() };
+  private current: SnapshotState = { at: null, entries: new Map(), leaderCounts: new Map(), prices: new Map(), tokens: new Map() };
   private readonly concurrency: number;
   private readonly log: (line: string) => void;
   /** Increases on every change of `state`, so readers can cache what they computed. */
@@ -135,6 +142,8 @@ export class VaultSnapshot {
     for (const r of reads) if (!("kept" in r)) for (const a of r.assets) symbols.set(a.token, { symbol: a.symbol, decimals: a.decimals });
     const oracle = await this.chain.oracleState([...new Set([...symbols.values()].map((s) => s.symbol))]);
 
+    const tokens = new Map(this.current.tokens);
+    for (const [token, s] of symbols) tokens.set(token, s);
     const prices = new Map(this.current.prices);
     for (const [token, s] of symbols) {
       const price = oracle.prices[s.symbol]?.price;
@@ -169,7 +178,7 @@ export class VaultSnapshot {
       if (n !== undefined) leaderCounts.set(leader, n);
     });
 
-    this.current = { at: Date.now(), entries, leaderCounts, prices };
+    this.current = { at: Date.now(), entries, leaderCounts, prices, tokens };
     this.version++;
   }
 
@@ -189,11 +198,11 @@ export class VaultSnapshot {
       const policy = await this.chain.vaultPolicy(vault);
       const balances: Record<string, bigint> = {};
       for (const a of policy.assets) balances[a.token] = await this.chain.tokenBalance(a.token, vault);
-      return { entry: { vault, owner, leader: policy.leader, balances }, assets: policy.assets };
+      return { entry: { vault, owner, leader: policy.leader, fundingAsset: policy.fundingAsset, balances }, assets: policy.assets };
     } catch (e) {
       if (e instanceof ChainError || previous === undefined) {
         if (!(e instanceof ChainError)) this.log(`snapshot: vault ${vault.slice(0, 8)}… not read: ${messageOf(e)}`);
-        return { entry: { vault, owner, leader: null, balances: {} }, assets: [] };
+        return { entry: { vault, owner, leader: null, fundingAsset: null, balances: {} }, assets: [] };
       }
       this.log(`snapshot: vault ${vault.slice(0, 8)}… not read, keeping the last read: ${messageOf(e)}`);
       return { kept: { ...previous, owner } };
