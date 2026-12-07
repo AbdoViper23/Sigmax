@@ -42,6 +42,8 @@ export interface Issue {
 /** What a journey gets: one place to open pages, record problems and save screenshots. */
 export class Harness {
   readonly issues: Issue[] = [];
+  /** The first line of every message the test wallet signed (SEP-53), in order, across contexts. */
+  readonly signedMessages: string[] = [];
   private shots = 0;
 
   constructor(
@@ -57,7 +59,7 @@ export class Harness {
   /** A fresh context at `width`, with reduced motion so screenshots show end states. */
   async context(width: Width, opts: { wallet: boolean; walletNetwork?: string }): Promise<BrowserContext> {
     const ctx = await this.browser.newContext({ viewport: { width, height: HEIGHT[width] }, reducedMotion: "reduce", deviceScaleFactor: 1 });
-    if (opts.wallet) await installWalletBridge(ctx, this.wallet, opts.walletNetwork);
+    if (opts.wallet) await installWalletBridge(ctx, this.wallet, opts.walletNetwork, (m) => this.signedMessages.push(m.split("\n")[0] ?? ""));
     return ctx;
   }
 
@@ -129,13 +131,16 @@ export class Harness {
  * the client's own `keypairSigner`; the page only ever sees the public key and signed envelopes.
  * Messages are signed as SEP-53 (`ed25519(sha256("Stellar Signed Message:\n" + message))`, the
  * SDK's `Keypair.signMessage`, what the relay checks with `Keypair.verifyMessage`) and handed back
- * as base64, as Freighter's `signMessage` does.
+ * as base64, as Freighter's `signMessage` does. `onMessage` sees each message before it is signed.
  */
-export async function installWalletBridge(ctx: BrowserContext, wallet: Keypair, network?: string): Promise<void> {
+export async function installWalletBridge(ctx: BrowserContext, wallet: Keypair, network?: string, onMessage?: (message: string) => void): Promise<void> {
   const sign = keypairSigner(wallet);
   await ctx.exposeFunction("__sigmaxE2eAddress", () => wallet.publicKey());
   await ctx.exposeFunction("__sigmaxE2eSign", (xdr: string, passphrase: string) => sign(xdr, passphrase));
-  await ctx.exposeFunction("__sigmaxE2eSignMessage", (message: string) => Buffer.from(wallet.signMessage(message)).toString("base64"));
+  await ctx.exposeFunction("__sigmaxE2eSignMessage", (message: string) => {
+    onMessage?.(message);
+    return Buffer.from(wallet.signMessage(message)).toString("base64");
+  });
   if (network) await ctx.exposeFunction("__sigmaxE2eNetwork", () => network);
   // A string, not a function: tsx compiles functions with `__name` helpers that do not exist in the page.
   await ctx.addInitScript({

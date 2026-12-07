@@ -1,22 +1,31 @@
 /**
- * The leader's private session with the relay: one wallet signature proves the connected wallet
- * controls the leader's address, and the relay hands back a short-lived token for the routes only
- * that leader may read (its open trades, its encrypted notebook, every amount of its own signal
- * runs). It moves no funds and signs no transaction.
+ * A private session with the relay for one address: one wallet signature proves the connected
+ * wallet controls the address, and the relay hands back a short-lived token for the routes only
+ * that address may read. A token is for its address; each route checks the role itself: the
+ * leader's open trades, encrypted notebook and every amount of its own signal runs, or a vault
+ * owner's open trades, outcomes and exits. It moves no funds and signs no transaction.
  *
- *   POST /leaders/:address/session/challenge -> { message, expiresAt }
+ *   POST /sessions/:address/challenge -> { message, expiresAt }
  *   sign `message` with the wallet (SEP-53 `signMessage`), checked here before it is sent
- *   POST /leaders/:address/session { message, signature } -> { token, expiresAt }
+ *   POST /sessions/:address { message, signature } -> { token, expiresAt }
  *
- * The app signs a relay-issued message only when its first line is exactly `Sigmax leader session`
- * and it names the connected address (`isSessionChallenge`). Any other text is refused before the
- * wallet is asked: a relay that sent the notebook key message (`lib/notebook.ts`) as a "challenge"
- * would otherwise obtain the key to the leader's private notes.
+ * A relay without the generic routes (404) is asked on the older leader routes instead,
+ * `POST /leaders/:address/session/challenge` and `POST /leaders/:address/session`; the token is
+ * then opened on the route family that issued the challenge (`relay.sessionChallenge`).
+ *
+ * The app signs a relay-issued message only when its first line is exactly `Sigmax session` (or
+ * the older `Sigmax leader session`) and its second line is exactly `Address: <the connected
+ * address>` (`isSessionChallenge`). Any other text is refused before the wallet is asked: a relay
+ * that sent the notebook key message (`lib/notebook.ts`) as a "challenge" would otherwise obtain
+ * the key to the leader's private notes.
  *
  * The token lives in memory and in this tab's sessionStorage (it survives a reload, not a new tab),
  * for 12 hours at most. A relay restart forgets every token: the first 401 signs in again once,
- * without asking first; a second 401 ends the session and the page asks the leader again.
- * Sign-in is single-flight per address, so several readers never raise several wallet prompts.
+ * without asking first; a second 401 ends the session and the page asks again. Sign-in is
+ * single-flight per address, so several readers never raise several wallet prompts.
+ *
+ * Use `useSession(address)` in components (`useLeaderSession` is the same hook under its older
+ * name), `withSession` outside React.
  */
 
 import { useCallback, useSyncExternalStore } from "react";
@@ -26,17 +35,24 @@ import { relay, RelayError, type SessionChallenge, type SessionToken } from "./r
 import { WalletError } from "./wallet/adapter";
 import { useWallet } from "./wallet/context";
 
-/** First line of every challenge the relay issues (`stellar/agent/src/session.ts`). */
-export const CHALLENGE_HEADER = "Sigmax leader session";
+/** First line of every challenge the relay issues on `POST /sessions/:address/challenge` (`stellar/agent/src/session.ts`). */
+export const CHALLENGE_HEADER = "Sigmax session";
+
+/** First line of a challenge from the older leader routes; still accepted while relays switch. */
+export const LEGACY_CHALLENGE_HEADER = "Sigmax leader session";
+
+/** Every first line a challenge may have. Nothing else is ever signed as a session challenge. */
+export const CHALLENGE_HEADERS: readonly string[] = [CHALLENGE_HEADER, LEGACY_CHALLENGE_HEADER];
 
 /**
- * True when `message` is a session challenge for `address`: its first line is exactly
- * `CHALLENGE_HEADER` and its second names the address. Everything else is refused unsigned.
+ * True when `message` is a session challenge for `address`: its first line is exactly one of
+ * `CHALLENGE_HEADERS` and its second is exactly `Address: <address>`. Everything else is refused
+ * unsigned.
  */
 export function isSessionChallenge(message: unknown, address: string): message is string {
-  if (typeof message !== "string" || message.length > 2_000) return false;
+  if (typeof message !== "string" || message.length > 2_000 || !address) return false;
   const lines = message.split("\n");
-  return lines[0] === CHALLENGE_HEADER && lines[1] === `Address: ${address}`;
+  return CHALLENGE_HEADERS.includes(lines[0]!) && lines[1] === `Address: ${address}`;
 }
 
 // -- the token store ------------------------------------------------------------------------------
@@ -79,7 +95,7 @@ function writeStored(address: string, s: Stored | null) {
   }
 }
 
-/** The leader's live token, or null. Reads this tab's sessionStorage once after a reload. */
+/** The address's live token, or null. Reads this tab's sessionStorage once after a reload. */
 export function sessionToken(address: string, now = Date.now()): string | null {
   const s = memory.get(address) ?? readStored(address);
   if (!s || s.expiresAt - MARGIN_MS <= now) {
@@ -107,7 +123,7 @@ export function signOut(address: string) {
 /** Fired by the wallet provider when the user disconnects (`detail`: the address that was connected). */
 export const WALLET_DISCONNECT_EVENT = "sigmax:wallet-disconnect";
 
-// Disconnecting ends the leader's private session in this tab.
+// Disconnecting ends the address's private session in this tab.
 if (typeof window !== "undefined") {
   window.addEventListener(WALLET_DISCONNECT_EVENT, (e) => {
     const address = (e as CustomEvent<unknown>).detail;
@@ -120,15 +136,16 @@ if (typeof window !== "undefined") {
 /** What signing in needs from the outside world; the relay and the wallet by default. */
 export interface SessionDeps {
   challenge: (address: string) => Promise<SessionChallenge>;
-  open: (address: string, message: string, signature: string) => Promise<SessionToken>;
+  /** `challenge`: the one `message` came from (it says which relay route family issued it). */
+  open: (address: string, message: string, signature: string, challenge?: SessionChallenge) => Promise<SessionToken>;
   /** The wallet's SEP-53 signature of `message`, standard base64. */
   sign: (message: string) => Promise<string>;
 }
 
 /** The relay's half of `SessionDeps`. */
-export const relaySession = {
-  challenge: (address: string) => relay.sessionChallenge(address),
-  open: (address: string, message: string, signature: string) => relay.openSession(address, message, signature),
+export const relaySession: Pick<SessionDeps, "challenge" | "open"> = {
+  challenge: (address) => relay.sessionChallenge(address),
+  open: (address, message, signature, challenge) => relay.openSession(address, message, signature, { route: challenge?.route }),
 };
 
 /** Thrown when the relay asked to sign something that is not a session challenge for this address. */
@@ -147,10 +164,11 @@ export function signIn(address: string, deps: SessionDeps): Promise<string> {
   const running = flights.get(address);
   if (running) return running;
   const flight = (async () => {
-    const { message } = await deps.challenge(address);
+    const issued = await deps.challenge(address);
+    const message = issued?.message;
     if (!isSessionChallenge(message, address)) throw new ForeignMessageError();
     const signature = await deps.sign(message);
-    const opened = await deps.open(address, message, signature);
+    const opened = await deps.open(address, message, signature, issued);
     const expiresAt = Date.parse(opened.expiresAt);
     if (typeof opened.token !== "string" || !opened.token || !Number.isFinite(expiresAt)) throw new Error("The relay sent an unreadable session.");
     const s = { token: opened.token, expiresAt };
@@ -178,10 +196,10 @@ export class SessionLockedError extends Error {
 }
 
 /**
- * Run `fn` with the leader's token. No token: sign in first when `prompt`, otherwise throw
+ * Run `fn` with the address's token. No token: sign in first when `prompt`, otherwise throw
  * `SessionLockedError`. A 401 (the relay restarted, or the token expired) signs in again once,
  * without asking, and runs `fn` again; a second 401 ends the session and throws
- * `SessionLockedError`, so the page asks the leader.
+ * `SessionLockedError`, so the page asks again.
  */
 export async function withSession<T>(address: string, deps: SessionDeps, fn: (token: string) => Promise<T>, opts: { prompt?: boolean } = {}): Promise<T> {
   let token = sessionToken(address);
@@ -210,7 +228,7 @@ export async function withSession<T>(address: string, deps: SessionDeps, fn: (to
   }
 }
 
-/** A sign-in failure in words for the leader. */
+/** A sign-in failure in words for the person signing in. */
 export function sessionProblem(e: unknown): string {
   if (e instanceof WalletError && e.code === "rejected") return "You declined in your wallet, so nothing was shared. Unlock again when you are ready.";
   if (e instanceof ForeignMessageError || e instanceof SessionLockedError) return e.message;
@@ -233,7 +251,7 @@ export type SessionStatus = "locked" | "unlocking" | "unlocked";
 export interface SessionSnapshot {
   status: SessionStatus;
   token: string | null;
-  /** The last failure, written for the leader; null when none. */
+  /** The last failure, in plain words; null when none. */
   error: string | null;
 }
 
@@ -256,12 +274,30 @@ const subscribe = (l: () => void) => {
 
 const LOCKED: SessionSnapshot = { status: "locked", token: null, error: null };
 
+export interface Session extends SessionSnapshot {
+  /** Ask the wallet once (single-flight). Never throws: false and `error` when it did not open. */
+  start: () => Promise<boolean>;
+  /** End the session in this tab. */
+  end: () => void;
+  /**
+   * Call the relay with the token: `fn` gets it, a 401 signs in again once without asking and
+   * runs `fn` again. Locked: rejects with `SessionLockedError`, or signs in first with `prompt`.
+   */
+  run: <T>(fn: (token: string) => Promise<T>, opts?: { prompt?: boolean }) => Promise<T>;
+}
+
 /**
- * The leader's session for `address` (the connected wallet's own address; null: none). `start()`
- * asks the wallet once and never throws (problems land in `error`). `run(fn)` calls the relay with
- * the token, signing in again once on a 401.
+ * The private session of `address` with the relay (null: none). Only the connected wallet's own
+ * address can have one: for any other address the hook stays `locked` and `start()` resolves
+ * false. One store per address, shared by every component, so one wallet prompt serves them all.
+ *
+ *   const s = useSession(vault.owner);
+ *   s.status            // "locked" | "unlocking" | "unlocked"
+ *   await s.start();    // one wallet prompt
+ *   s.run((token) => relay.vaultOutcomes(vault, token));
+ *   s.end();
  */
-export function useLeaderSession(address: string | null) {
+export function useSession(address: string | null): Session {
   const wallet = useWallet();
   const snap = useSyncExternalStore(subscribe, () => (address ? snapshot(address) : LOCKED));
   const mine = !!address && wallet.address === address;
@@ -280,15 +316,25 @@ export function useLeaderSession(address: string | null) {
     }
   }, [address, mine, deps]);
 
+  const end = useCallback(() => {
+    if (address) signOut(address);
+  }, [address]);
+
   const run = useCallback(
     <T,>(fn: (token: string) => Promise<T>, opts: { prompt?: boolean } = {}): Promise<T> => {
-      if (!address || !mine) return Promise.reject(new SessionLockedError("Connect the leader's wallet first."));
+      if (!address || !mine) return Promise.reject(new SessionLockedError("Connect this address's wallet first."));
       return withSession(address, deps(), fn, opts);
     },
     [address, mine, deps],
   );
 
-  return { ...(mine ? snap : LOCKED), start, run, signOut: () => address && signOut(address) };
+  return { ...(mine ? snap : LOCKED), start, end, run };
+}
+
+/** The leader's session: `useSession` under its older name, with `signOut` as an alias of `end`. */
+export function useLeaderSession(address: string | null) {
+  const session = useSession(address);
+  return { ...session, signOut: session.end };
 }
 
 /** For tests: forget every token and flight. */

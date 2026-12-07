@@ -4,9 +4,12 @@
  * Existing API: `GET /health`, `POST /signals`, `GET /signals`, `GET /signals/:commitment`.
  * Read API (read-only, built from chain data; shapes from `.claude/web-redesign/SPEC.md`):
  * `GET /leaders`, `GET /leaders/:address`, `GET /vaults?owner=G...`, `GET /vaults/:vault/activity`.
- * Leader session (`lib/session.ts`): `POST /leaders/:address/session/challenge`,
- * `POST /leaders/:address/session`, then the token on the leader's own routes, such as
- * `GET|PUT /leaders/:address/notebook` (`lib/notebook.ts`).
+ * Sessions (`lib/session.ts`): `POST /sessions/:address/challenge`, `POST /sessions/:address`
+ * (older relays: `POST /leaders/:address/session/challenge`, `POST /leaders/:address/session`),
+ * then the token on the routes only that address may use: the leader's own, such as
+ * `GET|PUT /leaders/:address/notebook` (`lib/notebook.ts`), and a vault owner's:
+ * `GET /vaults/:vault/positions?state=open`, `GET /vaults/:vault/outcomes`, the open trades'
+ * swaps in `GET /vaults/:vault/activity`, and `POST /vaults/:vault/exits`.
  *
  * Amounts on the wire are decimal strings of base units (7 decimals), never floats. Job times are
  * milliseconds; read-API times are ISO-8601 strings. `toDate` in `format.ts` reads all of them.
@@ -14,6 +17,8 @@
 
 import type { ReasonCode } from "./copy";
 import { RELAY_URL } from "./deployment";
+import type { VaultOutcome } from "./portfolio";
+import type { VaultPosition, VaultPositions } from "./positions";
 
 // -- wire types: existing API -------------------------------------------------------------------
 
@@ -208,6 +213,8 @@ export interface RelayRequestInit {
    * the leader's own reads and writes; public reads go without it, so they stay cacheable for all.
    */
   token?: string | null;
+  /** A 2xx answer without a JSON body resolves to `{}` instead of an error (write routes). */
+  allowEmpty?: boolean;
 }
 
 export async function request<T>(path: string, init?: RelayRequestInit): Promise<T> {
@@ -228,20 +235,35 @@ export async function request<T>(path: string, init?: RelayRequestInit): Promise
   }
   const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!res.ok) throw new RelayError(json?.error ?? `The relay answered HTTP ${res.status}.`, res.status, json ?? undefined);
-  if (json === null) throw new RelayError("The relay sent an empty or unreadable answer.", res.status);
+  if (json === null) {
+    if (init?.allowEmpty) return {} as T;
+    throw new RelayError("The relay sent an empty or unreadable answer.", res.status);
+  }
   return json;
 }
 
-/** `token`: the leader's session token, on routes whose answer depends on it (see `RelayRequestInit.token`). */
+/** `token`: the session token, on routes whose answer depends on it (see `RelayRequestInit.token`). */
 type Opts = { signal?: AbortSignal; token?: string | null };
 
-/** `POST /leaders/:address/session/challenge`: a message to sign; it starts with `Sigmax leader session`. */
+/**
+ * Which relay routes issued a session challenge: the generic `/sessions/:address` ones, or the
+ * older `/leaders/:address/session` ones. The token must be opened on the same family.
+ */
+export type SessionRoute = "sessions" | "leaders";
+
+/**
+ * `POST /sessions/:address/challenge` (or the older leader route): a message to sign. Its first
+ * line is `Sigmax session` (`Sigmax leader session` on the older route), its second
+ * `Address: <address>`; `lib/session.ts` refuses anything else unsigned.
+ */
 export interface SessionChallenge {
   message: string;
   expiresAt: string;
+  /** Added by this client, not the relay: the route family that answered. Absent: `sessions`. */
+  route?: SessionRoute;
 }
 
-/** `POST /leaders/:address/session`: a bearer token for the leader's own routes (12 hours; a relay restart ends it). */
+/** `POST /sessions/:address` (or the older leader route): a bearer token for that address's own routes (12 hours; a relay restart ends it). */
 export interface SessionToken {
   token: string;
   expiresAt: string;
@@ -256,7 +278,58 @@ export interface NotebookBlob {
   updatedAt: string | null;
 }
 
+/**
+ * `POST /vaults/:vault/exits`: the owner's Exit now, recorded as a sale. `withdrawTx` took the
+ * asset from the vault to the owner; `saleTx` sold it for the funding asset in the vault's pool
+ * from the owner's wallet, after the withdrawal and within an hour of it. Both are transaction
+ * hashes (hex). The relay checks both on chain before it closes the position.
+ */
+export interface VaultExitRequest {
+  withdrawTx: string;
+  saleTx: string;
+}
+
+/**
+ * The relay's answer to a recorded exit (`stellar/agent/src/exits.ts`): 201 when recorded now, 200
+ * when this pair was recorded before (posting again is safe). `position`: the vault position it
+ * closed, as served to the owner (null when not found); `pending`: true until the relay's index has
+ * read the sale into that position (refetch the vault's positions until it is false).
+ */
+export interface VaultExitRecorded {
+  exit?: {
+    vault: string;
+    owner: string;
+    asset: string;
+    fundingAsset: string;
+    pool: string;
+    withdrawTx: string;
+    saleTx: string;
+    withdrawn: string;
+    [k: string]: unknown;
+  };
+  position?: VaultPosition | null;
+  pending?: boolean;
+}
+
+/**
+ * Why the relay refused to record an exit: `RelayError.body.code` (with `error` in words). 400
+ * `bad_request`, 401 `no_session`, 403 `not_owner`, 404 `not_a_vault`, 503 `indexing`, 502
+ * `chain_unavailable`; the transactions not proving an exit of this vault give codes such as
+ * `withdraw_not_found`, `not_a_withdrawal`, `withdraw_not_to_owner`, `no_open_position`,
+ * `not_a_sale`, `sale_not_by_owner`, `pool_not_allowlisted`, `wrong_pair`, `sale_before_withdrawal`,
+ * `sale_too_late`, `sold_more_than_withdrawn` (the full list is the relay's `ExitCode`).
+ */
+export type VaultExitRefusal = { error: string; code: string };
+
 const leaderPath = (address: string) => `/leaders/${encodeURIComponent(address)}`;
+const vaultPath = (vault: string) => `/vaults/${encodeURIComponent(vault)}`;
+const sessionPath = (address: string) => `/sessions/${encodeURIComponent(address)}`;
+
+/** `o` as options: a bare string (or null) is a token. */
+const optsOf = (o?: Opts | string | null): Opts | undefined => (typeof o === "string" || o === null ? { token: o } : o);
+
+/** The leader routes' answer when the relay has no generic session routes yet. */
+const isMissingRoute = (e: unknown) => e instanceof RelayError && e.status === 404;
 
 export const relay = {
   health: (o?: Opts) => request<RelayHealth>("/health", o),
@@ -274,11 +347,30 @@ export const relay = {
   /** With the leader's own token the answer adds `holdings` and the trades of its open positions. */
   leader: (address: string, o?: Opts) => request<LeaderDetail>(leaderPath(address), o),
 
-  /** A challenge for `address` to sign with its wallet (the relay requires a JSON body, even empty). */
-  sessionChallenge: (address: string, o?: Opts) => request<SessionChallenge>(`${leaderPath(address)}/session/challenge`, { body: {}, ...o }),
-  /** Trade a signed challenge (`signature`: 64 bytes, base64) for a session token. */
-  openSession: (address: string, message: string, signature: string, o?: Opts) =>
-    request<SessionToken>(`${leaderPath(address)}/session`, { body: { message, signature }, ...o }),
+  /**
+   * A challenge for `address` to sign with its wallet: `POST /sessions/:address/challenge`, or the
+   * older `POST /leaders/:address/session/challenge` when the relay answers 404 (the relay requires
+   * a JSON body, even empty). `route` says which answered; pass it on to `openSession`.
+   */
+  sessionChallenge: async (address: string, o?: Opts): Promise<SessionChallenge> => {
+    try {
+      const c = await request<SessionChallenge>(`${sessionPath(address)}/challenge`, { body: {}, ...o });
+      return { ...c, route: "sessions" };
+    } catch (e) {
+      if (!isMissingRoute(e)) throw e;
+    }
+    const c = await request<SessionChallenge>(`${leaderPath(address)}/session/challenge`, { body: {}, ...o });
+    return { ...c, route: "leaders" };
+  },
+  /**
+   * Trade a signed challenge (`signature`: 64 bytes, base64) for a session token, on the route
+   * family that issued the challenge (`route`; default the generic `POST /sessions/:address`).
+   */
+  openSession: (address: string, message: string, signature: string, o?: Opts & { route?: SessionRoute }) => {
+    const { route, ...rest } = o ?? {};
+    const path = route === "leaders" ? `${leaderPath(address)}/session` : sessionPath(address);
+    return request<SessionToken>(path, { body: { message, signature }, ...rest });
+  },
   /** The leader's encrypted notebook (needs its token). */
   notebook: (address: string, o: Opts & { token: string }) => request<NotebookBlob>(`${leaderPath(address)}/notebook`, o),
   /**
@@ -289,7 +381,36 @@ export const relay = {
     request<{ etag: string; updatedAt: string }>(`${leaderPath(address)}/notebook`, { method: "PUT", body: { ciphertext, expect }, ...o }),
   vaultsOf: (owner: string, o?: Opts) => request<OwnedVault[]>(`/vaults?owner=${encodeURIComponent(owner)}`, o),
   indexStatus: (o?: Opts) => request<IndexStatus>("/index/status", o),
-  vaultActivity: (vault: string, o?: Opts) => request<CopiedTrade[]>(`/vaults/${encodeURIComponent(vault)}/activity`, o),
+  /**
+   * `GET /vaults/:vault/activity`: the vault's copied trades, newest first. Public, but without the
+   * vault owner's session token it leaves out the swaps of trades still open (only finished trades'
+   * swaps). With the owner's token (`o.token`, or `o` itself as a string) it lists them all.
+   */
+  vaultActivity: (vault: string, o?: Opts | string | null) => request<CopiedTrade[]>(`${vaultPath(vault)}/activity`, optsOf(o)),
+  /**
+   * `GET /vaults/:vault/positions?state=open` with the vault owner's session `token` (401 without
+   * it, or with anyone else's): the vault's open trades. 404: not a vault of the factory. Validate
+   * the list with `parsePositions` (`lib/positions.ts`) before showing it. Closed positions stay
+   * public (`fetchVaultPositions(vault, "closed")`).
+   */
+  vaultOpenPositions: (vault: string, token: string, o?: Omit<Opts, "token">) =>
+    request<VaultPositions>(`${vaultPath(vault)}/positions?state=open`, { ...o, token }),
+  /**
+   * `GET /vaults/:vault/outcomes` with the vault owner's session `token` (401 otherwise): what the
+   * vault did with each signal this relay ran, newest first, with a fixed reason code for each skip
+   * or failure. Validate with `parseVaultOutcomes` (`lib/portfolio.ts`).
+   */
+  vaultOutcomes: (vault: string, token: string, o?: Omit<Opts, "token">) => request<VaultOutcome[]>(`${vaultPath(vault)}/outcomes`, { ...o, token }),
+  /**
+   * `POST /vaults/:vault/exits { withdrawTx, saleTx }` with the vault owner's session `token`:
+   * record an Exit now as a sale (TRIAGE round 3, decision 2). The relay verifies both transactions
+   * on chain and closes the position with `closedBy: "owner_exit"`. Any non-2xx throws `RelayError`
+   * with the relay's `error` text and `body` a `VaultExitRefusal` (`code`): 401 means no owner
+   * session (`withSession` signs in again once); 404 a vault outside the factory, or a relay without
+   * the route. Posting the same pair again answers 200 with the same record.
+   */
+  postVaultExit: (vault: string, exit: VaultExitRequest, token: string, o?: Omit<Opts, "token">) =>
+    request<VaultExitRecorded>(`${vaultPath(vault)}/exits`, { body: { withdrawTx: exit.withdrawTx, saleTx: exit.saleTx }, ...o, token, allowEmpty: true }),
 };
 
 /**
