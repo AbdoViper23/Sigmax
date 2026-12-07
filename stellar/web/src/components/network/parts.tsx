@@ -9,7 +9,8 @@ export function Section({ id, title, description, children }: { id: string; titl
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="flex scroll-mt-20 flex-col gap-4" data-testid={`network-${id}`}>
       <div>
-        <h2 id={`${id}-title`} className="text-xl font-semibold tracking-tight">
+        {/* Focusable from script only: a link to this section moves keyboard focus here. */}
+        <h2 id={`${id}-title`} tabIndex={-1} className="rounded-sm text-xl font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
           {title}
         </h2>
         {description && <p className="mt-1 max-w-[70ch] text-sm text-muted-foreground">{description}</p>}

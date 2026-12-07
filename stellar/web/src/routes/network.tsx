@@ -47,11 +47,12 @@ function NetworkPage() {
   const hash = location.hash.replace(/^#/, "");
   const tab = networkTabFor(hash);
   // A tab chosen here: its strip is already on screen with the panel below, so nothing scrolls.
+  // Always consumed by the next effect run, which a tab click always causes (the hash changes).
   const chosen = useRef(false);
   const visit = location.state.__TSR_key ?? location.state.key;
 
   // A hash from a link (a live check, another page, a shared URL): once its tab has rendered, bring
-  // the section into view.
+  // the section into view and move keyboard focus to its heading.
   useEffect(() => {
     if (chosen.current) {
       chosen.current = false;
@@ -62,6 +63,10 @@ function NetworkPage() {
     if (!el) return;
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     el.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+    // A frame later: a native fragment link (the live checks) ends by focusing the document, since a
+    // section is not focusable, and would undo a focus set now.
+    const frame = requestAnimationFrame(() => document.getElementById(`${hash}-title`)?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
   }, [hash, visit]);
 
   const onTab = (next: unknown) => {
@@ -74,7 +79,7 @@ function NetworkPage() {
     <Page>
       <PageHeader
         title="Network"
-        description="Everything that keeps your funds safe runs in contracts on Stellar. Check it yourself: the enclave's key, the contracts' code, who can change them, and the price every trade is held to."
+        description="Everything that keeps your funds safe runs in contracts on Stellar."
       />
       <div className="flex flex-col gap-10">
         <LiveChecks />

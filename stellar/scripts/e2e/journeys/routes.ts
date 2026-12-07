@@ -801,12 +801,12 @@ async function focusNotObscured(h: Harness) {
   }
 }
 
-/** WCAG 1.4.10 at 400% zoom: 320 CSS px wide, no sideways scroll on the network page, the landing and a vault. */
+/** WCAG 1.4.10 at 400% zoom: 320 CSS px wide, no sideways scroll on the network page (Enclave and Contracts tabs), the landing and a vault. */
 async function reflow320(h: Harness) {
   const ctx = await h.browser.newContext({ viewport: { width: 320, height: 640 }, reducedMotion: "reduce", deviceScaleFactor: 1 });
   let where = "";
   const page = await h.page(ctx, () => where);
-  for (const path of ["/network", "/", `/portfolio/${SAMPLE_VAULT}`]) {
+  for (const path of ["/network", "/", "/network#contracts", `/portfolio/${SAMPLE_VAULT}`]) {
     where = `guest 320px ${path}`;
     await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
     await page.locator("main h1").first().waitFor({ timeout: 30_000 });
@@ -844,11 +844,32 @@ async function expectNetworkSection(h: Harness, page: Page, where: string, id: s
     });
 }
 
+/** Keyboard focus is on `#${id}-title` (a link to a section moves it there). */
+async function expectNetworkFocus(h: Harness, page: Page, where: string, id: string | null) {
+  const active = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName.toLowerCase() || null);
+  if (id && active !== `${id}-title`) h.fail(where, `focus is on ${active}, expected the #${id} heading`);
+  if (!id && active?.endsWith("-title")) h.fail(where, `focus moved to ${active} without a link asking for it`);
+}
+
+/** Every network tab in turn: its panel settles, axe finds nothing serious, and phones do not scroll sideways. */
+async function eachNetworkTab(h: Harness, page: Page, prefix: string, width: Width) {
+  for (const tab of ["enclave", "contracts", "market", "verify", "risks"]) {
+    const where = `${prefix} tab ${tab}`;
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await openTab(page, tab).catch(() => h.fail(where, `the ${tab} tab did not open`));
+    await settled(page).catch(() => h.fail(where, "the tab's data did not load"));
+    await h.checkA11y(page, where);
+    if (width === 390) await h.checkNoSideScroll(page, where);
+  }
+}
+
 /**
  * The network page's tabs follow the URL hash: `/network#contracts` and `#governance` open Contracts
  * with the section in view (again once the page's data has loaded); a live check's link opens the
  * tab of its evidence; choosing a tab replaces the hash, keeps the tab strip on screen and adds no
- * history entry; the vault's Verified badge lands on Contracts.
+ * history entry; the vault's Verified badge lands on Contracts. A link moves keyboard focus to the
+ * section's heading; a plain load and a tab click do not. Every tab passes axe (light at both widths,
+ * dark at 1280) and does not scroll sideways at 390.
  */
 async function networkTabs(h: Harness) {
   for (const width of WIDTHS) {
@@ -861,6 +882,7 @@ async function networkTabs(h: Harness) {
       await expectNetworkSection(h, page, where, id, "contracts");
       await settled(page).catch(() => undefined);
       await expectNetworkSection(h, page, `${where} (loaded)`, id, "contracts");
+      await expectNetworkFocus(h, page, where, id);
       if (id === "governance") await h.shot(page, `guest-${width}-network-governance`, { fullPage: false });
     }
 
@@ -871,6 +893,7 @@ async function networkTabs(h: Harness) {
     await page
       .waitForFunction(() => document.querySelector('[data-testid="tab-enclave"]')?.getAttribute("aria-selected") === "true", undefined, { timeout: 5_000 })
       .catch(async () => h.fail(where, `/network opens on ${(await selectedNetworkTab(page)) ?? "no tab"}, expected enclave`));
+    await expectNetworkFocus(h, page, where, null);
     for (const [check, id, tab] of [
       ["proposals", "governance", "contracts"],
       ["index", "indexer", "market"],
@@ -880,6 +903,7 @@ async function networkTabs(h: Harness) {
       await page.locator(`[data-testid="check-${check}"] a`).click();
       await page.waitForURL((u) => u.hash === `#${id}`, { timeout: 5_000 }).catch(() => h.fail(where, `check-${check} did not link to #${id}`));
       await expectNetworkSection(h, page, `${where} check-${check}`, id, tab);
+      await expectNetworkFocus(h, page, `${where} check-${check}`, id);
     }
 
     where = `guest ${width}px network tab click`;
@@ -893,7 +917,8 @@ async function networkTabs(h: Harness) {
     const strip = await page.locator("[data-scroll-strip]").boundingBox();
     const headerBottom = await page.evaluate(() => document.querySelector("body header")?.getBoundingClientRect().bottom ?? 0);
     if (!strip || strip.y < headerBottom - 1) h.fail(where, "choosing a tab scrolled the tab strip under the header");
-    if (width === 390) await h.checkNoSideScroll(page, where);
+    if ((await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))) !== "tab-risks") h.fail(where, "choosing a tab moved focus off it");
+    await eachNetworkTab(h, page, `guest ${width}px network`, width);
 
     where = `guest ${width}px vault Verified badge`;
     await page.goto(`${h.baseUrl}/portfolio/${SAMPLE_VAULT}`, { waitUntil: "domcontentloaded" });
@@ -902,14 +927,24 @@ async function networkTabs(h: Harness) {
       await badge.click();
       await page.waitForURL((u) => u.pathname === "/network" && u.hash === "#contracts", { timeout: 10_000 }).catch(() => h.fail(where, `the badge led to ${page.url()}`));
       await expectNetworkSection(h, page, where, "contracts", "contracts");
+      await expectNetworkFocus(h, page, where, "contracts");
     } else h.fail(where, "the sample vault shows no Verified badge");
     await ctx.close();
   }
+
+  // The dark pass sees only the Enclave tab: every tab once more in dark at 1280.
+  const ctx = await h.context(1280, { wallet: false, colorScheme: "dark" });
+  const where = "dark 1280px network tabs";
+  const page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}/network`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="network-checks"]').waitFor({ timeout: DATA_TIMEOUT });
+  await eachNetworkTab(h, page, "dark 1280px network", 1280);
+  await ctx.close();
 }
 
 /**
  * Round 3, decision 1: a guest's vault page shows balances, limits and finished trades, and says
- * "Open trades are shown only to the vault's owner." It never asks the relay for the owner-only
+ * "Open trades are shown only to the vault's owner…" It never asks the relay for the owner-only
  * reads (open positions, outcomes), and shows no open trade, held-asset card or "Signals not
  * copied" list.
  */
@@ -929,7 +964,7 @@ async function guestVaultPrivacy(h: Harness) {
     await page.locator('#history [data-testid="vault-history"], #history [data-slot="empty"]').first().waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "History did not load for a guest"));
     await settled(page).catch(() => undefined);
     const text = ((await note.innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
-    if (!text.includes("Open trades are shown only to the vault's owner.")) h.fail(where, `the note reads "${text}"`);
+    if (!text.includes("Open trades are shown only to the vault's owner")) h.fail(where, `the note reads "${text}"`);
     for (const id of ["vault-position", "held-asset", "exit-now", "activity-missed", "unlock-open-trades"]) {
       if (await page.locator(`[data-testid="${id}"]`).count()) h.fail(where, `a guest sees ${id}`);
     }
