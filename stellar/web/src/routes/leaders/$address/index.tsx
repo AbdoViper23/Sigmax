@@ -24,9 +24,10 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isAccountAddress } from "@/lib/address";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
+import { FEE_NOTES } from "@/lib/copy";
 import { isIndexing, isLeaderTab, type LeaderTab } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
-import { POSITIONS_LIMIT, resultSeries, splitFinished, useLeaderPositions } from "@/lib/positions";
+import { POSITIONS_LIMIT, resultSeries, sharedFeeText, splitFinished, useLeaderPositions } from "@/lib/positions";
 import { useLeader, useOwnedVaults } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
 import { useWallet } from "@/lib/wallet/context";
@@ -173,10 +174,8 @@ function Record({ leader }: { leader: LeaderDetail }) {
             }
           />
         </div>
-        <div className="grid gap-4 md:grid-cols-2 md:items-start">
-          <TrustPoints />
-          <CostPoints />
-        </div>
+        <TrustPoints className="max-w-3xl" />
+        <CostPoints className="max-w-3xl" />
       </div>
     );
 
@@ -190,7 +189,7 @@ function Record({ leader }: { leader: LeaderDetail }) {
       <StatRow leader={leader} />
       <Tabs value={tab} onValueChange={onTab} className="gap-6">
         {/* On phones the four tabs scroll sideways inside this strip, never the page. */}
-        <div className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:mx-0 md:px-0">
+        <div className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:-mx-1 md:px-1">
           <TabsList variant="line" aria-label="This leader's record" className="h-11 w-max min-w-full justify-start gap-2 p-0 pb-1 sm:h-11">
             <TabsTrigger value="trades" className="flex-none px-1" data-testid="tab-trades">
               Finished trades
@@ -305,8 +304,11 @@ function FinishedTrades({ closed, renderSignal }: { closed: ReturnType<typeof us
               renderSignal={renderSignal}
               hint={
                 <Hint label="finished trades">
-                  Trades this leader&apos;s signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool&apos;s fills;
-                  each trade names its signals.
+                  <p>
+                    Trades this leader&apos;s signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool&apos;s
+                    fills; each trade names its signals.
+                  </p>
+                  {data.positions.some((p) => p.state === "closed") && <p>{FEE_NOTES.resultsLine(sharedFeeText(data.positions))}</p>}
                 </Hint>
               }
               empty={<NoFinishedTrades compact description="A trade is listed here once the vaults have fully sold it, with its entry and exit prices and its result." />}
