@@ -140,3 +140,49 @@ export const TRUST_RISKS: RiskId[] = ["software", "admin", "stops", "audit", "ne
 
 /** The footer's honest status line. */
 export const STATUS_LINE = `Sigmax runs on Stellar ${IS_TESTNET ? "Testnet: assets here have no value" : "Mainnet"}. Spot swaps only. The enclave runs in software mode; hardware attestation comes in a later release. The contracts are not audited yet.`;
+
+// -- why a vault did not copy a signal -----------------------------------------------------------
+
+/**
+ * The relay's fixed reason codes (`stellar/agent/src/outcomes.ts`). Codes that would reveal a sealed
+ * signal's direction or asset are served as `other` until a vault has copied it.
+ */
+export type ReasonCode =
+  | "below_min_size"
+  | "limit_per_buy"
+  | "limit_daily"
+  | "limit_buys_per_day"
+  | "price_band"
+  | "paused"
+  | "expired"
+  | "no_balance"
+  | "already_traded"
+  | "unsupported"
+  | "pool_depth"
+  | "other";
+
+/**
+ * One plain sentence per reason. `vault` reads as the owner's own vault ("this vault"), `public` as a
+ * count on a leader's profile ("2 vaults: ..."). The price band skip is usually the network-wide guard
+ * on pool versus oracle price, not the vault's own rule, so it is never worded as the follower's choice.
+ */
+export const REASON_TEXT: Record<ReasonCode, { vault: string; public: string }> = {
+  below_min_size: { vault: "the trade was below this vault's minimum size", public: "the trade was below the vault's minimum size" },
+  limit_per_buy: { vault: "the trade was over this vault's limit per buy", public: "over the vault's limit per buy" },
+  limit_daily: { vault: "this vault had reached its dollars per 24 hours", public: "the vault had reached its dollars per 24 hours" },
+  limit_buys_per_day: { vault: "this vault had reached its trades per 24 hours", public: "the vault had reached its trades per 24 hours" },
+  price_band: { vault: "the pool price was too far from the oracle price", public: "the pool price was too far from the oracle price" },
+  paused: { vault: "copying was paused", public: "copying was paused in the vault" },
+  expired: { vault: "the copying period had ended", public: "the vault's copying period had ended" },
+  no_balance: { vault: "this vault held none of the asset to sell", public: "the vault held none of the asset to sell" },
+  already_traded: { vault: "this vault had already traded this signal", public: "the vault had already traded this signal" },
+  unsupported: { vault: "this vault's setup does not support this trade", public: "the vault's setup does not support this trade" },
+  pool_depth: { vault: "the signal had used its share of the pool's depth", public: "the signal had used its share of the pool's depth" },
+  other: { vault: "the copy did not go through", public: "the copy did not go through" },
+};
+
+/** Plain text for a reason code; unknown codes read as `other`. */
+export function reasonText(code: string | null | undefined, perspective: "vault" | "public" = "vault"): string {
+  const known = code && code in REASON_TEXT ? (code as ReasonCode) : "other";
+  return REASON_TEXT[known][perspective];
+}
