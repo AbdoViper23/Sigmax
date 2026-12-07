@@ -11,19 +11,19 @@ import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { deployment } from "@/lib/deployment";
-import { plural, shortAddress } from "@/lib/format";
+import { formatBps, plural, shortAddress } from "@/lib/format";
 import { useTokenBalance } from "@/lib/queries";
 import type { VaultResult } from "@/lib/relay";
 import {
   countResults,
   MAX_REPOSTS,
-  plainReason,
   runOutcome,
   WARNING_OUTCOMES,
   type PublishRun,
   type PublishStep,
   type ResultCounts,
   type RunOutcome,
+  vaultReason,
 } from "@/lib/studio";
 import type { TxPhase } from "@/lib/tx";
 import { cn } from "@/lib/utils";
@@ -95,20 +95,20 @@ function publishSteps(run: PublishRun, outcome: RunOutcome | null, counts: Resul
  * One publish, as it happens: the four steps in the app's progress list (a polite live region),
  * then each vault's outcome as the relay reports it. A signal that reached no vault is amber, with
  * each vault's reason and what it still holds. Everything stays on the page until the next publish.
+ * Once settled, the form's "Publish another signal" is the one primary action; this panel offers
+ * only the next close, as a secondary button.
  */
 export function PublishProgress({
   run,
   onReset,
-  onCloseEntry,
-  onCloseAgain,
+  onStartClose,
   className,
 }: {
   run: PublishRun;
+  /** After an error: back to the form. */
   onReset: () => void;
-  /** Settled entry: prefill a full close of it. */
-  onCloseEntry?: () => void;
-  /** Settled close that left vaults holding: prefill a full close of the same entry. */
-  onCloseAgain?: () => void;
+  /** Prefill a full close of the run's asset (after a copied entry, or a close that left vaults holding). */
+  onStartClose?: () => void;
   className?: string;
 }) {
   const ref = useRef<HTMLElement>(null);
@@ -168,8 +168,8 @@ export function PublishProgress({
           <AlertTitle>{isClose ? `No follower sold ${run.base}` : `No follower bought ${run.base}`}</AlertTitle>
           <AlertDescription>
             {isClose
-              ? `Every vault that follows you skipped this close or failed it, so your followers are still in the position. Each row below says why, and what that vault holds now.`
-              : `Every vault that follows you skipped this entry or failed it. Each row below says why.`}
+              ? `Every vault that follows you skipped this close or failed it, so your followers are still in the position. Each row below gives the reason the relay recorded, and what that vault holds now.`
+              : `Every vault that follows you skipped this entry or failed it. Each row below gives the reason the relay recorded.`}
           </AlertDescription>
         </Alert>
       )}
@@ -178,7 +178,7 @@ export function PublishProgress({
         <Alert variant="warning">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{`${plural(counts.skipped + counts.failed, "vault")} did not sell`}</AlertTitle>
-          <AlertDescription>Those followers are still in the position. Each row says why, and what that vault holds now.</AlertDescription>
+          <AlertDescription>Those followers are still in the position. Each row gives the reason the relay recorded, and what that vault holds now.</AlertDescription>
         </Alert>
       )}
 
@@ -200,7 +200,7 @@ export function PublishProgress({
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>Partly done</AlertTitle>
           <AlertDescription>
-            Some vaults still failed after the relay's retries and {plural(run.reposts, "re-post")} from this page. Each row says why. Vaults that
+            Some vaults still failed after the relay's retries and {plural(run.reposts, "re-post")} from this page. Each row gives the recorded reason. Vaults that
             did trade are not affected; a new signal gives the others another chance.
           </AlertDescription>
         </Alert>
@@ -217,7 +217,9 @@ export function PublishProgress({
         </Alert>
       )}
 
-      {results.length > 0 && <VaultResults results={results} holdingSymbol={isClose ? run.base : run.quote} isClose={isClose} />}
+      {results.length > 0 && (
+        <VaultResults results={results} holdingSymbol={isClose ? run.base : run.quote} isClose={isClose} closeNote={closeNote(run.closeBps)} />
+      )}
 
       {(run.commitment || run.commitTx) && (
         <dl className="grid gap-1.5 border-t pt-4 text-sm" data-testid="run-ids">
@@ -240,21 +242,24 @@ export function PublishProgress({
         </dl>
       )}
 
-      {(run.step === "settled" || run.step === "error") && (
+      {run.step === "settled" && onStartClose && ((!isClose && counts.submitted > 0) || leftHolding) && (
         <div className="flex flex-wrap gap-2">
-          {run.step === "settled" && !isClose && counts.submitted > 0 && onCloseEntry && (
-            <Button onClick={onCloseEntry} data-testid="close-this-entry">
-              Close this entry
+          {isClose ? (
+            <Button variant="outline" onClick={onStartClose} data-testid="close-again">
+              Close again: sell all {run.base}
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={onStartClose} data-testid="start-close">
+              Close: sell back {run.base}
             </Button>
           )}
-          {run.step === "settled" && leftHolding && onCloseAgain && (
-            <Button onClick={onCloseAgain} data-testid="close-again">
-              Close again: sell all
-            </Button>
-          )}
+        </div>
+      )}
+      {run.step === "error" && (
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={onReset} data-testid="publish-another">
             <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-            {run.step === "error" ? "Back to the form" : "Publish another"}
+            Back to the form
           </Button>
         </div>
       )}
@@ -300,8 +305,25 @@ function copyStatus(run: PublishRun, outcome: RunOutcome | null, c: ResultCounts
   }
 }
 
-/** Each vault's outcome: a table on wide screens, stacked rows on phones. */
-function VaultResults({ results, holdingSymbol, isClose }: { results: VaultResult[]; holdingSymbol: string; isClose: boolean }) {
+/** After a close's sold amount: the share of the vault's position the close asked for. */
+function closeNote(bps: number | null): string | undefined {
+  if (bps === null) return undefined;
+  // A close is still capped by the pool's depth and the price band, so the share is an upper bound.
+  return `${bps >= 10_000 ? "all it held" : `${formatBps(bps)} of what it held`}, up to the pool's depth`;
+}
+
+/** Each vault's outcome: a table on wide screens, compact stacked rows on phones (vault and badge on one line). */
+function VaultResults({
+  results,
+  holdingSymbol,
+  isClose,
+  closeNote,
+}: {
+  results: VaultResult[];
+  holdingSymbol: string;
+  isClose: boolean;
+  closeNote?: string;
+}) {
   const sorted = [...results].sort((a, b) => order[a.status] - order[b.status]);
   // What a vault that did not trade holds now: read for the first few only (one chain read each).
   const holdingRows = new Set(sorted.filter((r) => r.status !== "submitted").slice(0, 10).map((r) => r.vault));
@@ -323,15 +345,20 @@ function VaultResults({ results, holdingSymbol, isClose }: { results: VaultResul
       </thead>
       <tbody>
         {sorted.map((r) => (
-          <tr key={r.vault} className="border-b last:border-0 max-sm:flex max-sm:flex-col max-sm:gap-1.5 max-sm:py-3" data-testid="vault-result" data-status={r.status}>
-            <td className="py-2.5 pr-3 align-top whitespace-nowrap">
+          <tr
+            key={r.vault}
+            className="border-b last:border-0 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-x-3 max-sm:gap-y-1 max-sm:py-2.5"
+            data-testid="vault-result"
+            data-status={r.status}
+          >
+            <td className="py-2.5 pr-3 align-top whitespace-nowrap max-sm:py-0">
               <Address value={r.vault} copy={false} />
             </td>
-            <td className="py-2.5 pr-3 align-top max-sm:py-0">
+            <td className="py-2.5 pr-3 align-top max-sm:justify-self-end max-sm:py-0 max-sm:pr-0">
               <ResultBadge status={r.status} />
             </td>
-            <td className="py-2.5 align-top text-muted-foreground max-sm:py-0">
-              <ResultDetail r={r} />
+            <td className="py-2.5 align-top text-muted-foreground max-sm:col-span-2 max-sm:py-0">
+              <ResultDetail r={r} closeNote={closeNote} />
               {holdingRows.has(r.vault) && <Holding vault={r.vault} symbol={holdingSymbol} isClose={isClose} />}
             </td>
           </tr>
@@ -356,7 +383,7 @@ function ResultBadge({ status }: { status: VaultResult["status"] }) {
   );
 }
 
-function ResultDetail({ r }: { r: VaultResult }) {
+function ResultDetail({ r, closeNote }: { r: VaultResult; closeNote?: string }) {
   if (r.status === "submitted") {
     return (
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -369,6 +396,7 @@ function ResultDetail({ r }: { r: VaultResult }) {
                 <span className="text-muted-foreground">for</span> <Amount value={r.amountOut} token={r.tokenOut} />
               </>
             )}
+            {closeNote && <span className="text-muted-foreground"> ({closeNote})</span>}
           </span>
         )}
         {r.tx && <TxLink hash={r.tx} />}
@@ -377,7 +405,7 @@ function ResultDetail({ r }: { r: VaultResult }) {
   }
   return (
     <span>
-      {plainReason(r.reason)}
+      {vaultReason(r.reason)}
       {r.status === "failed" && r.attempts > 1 && <span className="text-muted-foreground"> After {r.attempts} attempts.</span>}
     </span>
   );

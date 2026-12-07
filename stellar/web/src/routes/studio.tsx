@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { ArrowUpRightIcon, EyeIcon } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
@@ -8,7 +8,7 @@ import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
 import { ExternalLink } from "@/components/sigmax/ExternalLink";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { LeaderRecord } from "@/components/studio/LeaderRecord";
-import { initialPublishInput, PublishForm, type PickableEntry } from "@/components/studio/PublishForm";
+import { initialPublishInput, PublishForm } from "@/components/studio/PublishForm";
 import { PublishProgress } from "@/components/studio/PublishProgress";
 import { SealedPreview } from "@/components/studio/SealedPreview";
 import { ShareCard } from "@/components/studio/ShareCard";
@@ -17,8 +17,9 @@ import { cardClass } from "@/components/ui/card";
 import { IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { titled } from "@/lib/meta";
+import { cn } from "@/lib/utils";
 import { useRegistryKeys } from "@/lib/queries";
-import { entryStatuses, usePublish, useStudioRecord, type PublishInput } from "@/lib/studio";
+import { pairPosition, usePublish, useStudioRecord, type PublishInput } from "@/lib/studio";
 import { INSTALL_URL } from "@/lib/wallet/freighter";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -81,7 +82,7 @@ function GuestStudio() {
           </Badge>
         </div>
         <p className="max-w-[65ch] text-sm text-muted-foreground">
-          The publish form, and beside it exactly who sees what. Connect your wallet to use it.
+          The publish form, beside it exactly who sees what, and the link you share. Connect your wallet to use it.
         </p>
         {/* Inert: a picture of the studio, not a second form (nothing in it can be focused or sent). */}
         <div inert className="grid grid-cols-1 items-start gap-6 select-none lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
@@ -90,15 +91,16 @@ function GuestStudio() {
               value={initialPublishInput()}
               onChange={noop}
               onPublish={noop}
-              entries={[]}
-              sentEntries={0}
               busy={false}
               disabled
               disabledReason="Connect your wallet to publish."
               preview
             />
           </div>
-          <SealedPreview value={initialPublishInput()} />
+          <div className="flex flex-col gap-6">
+            <SealedPreview value={initialPublishInput()} />
+            <LinkExample />
+          </div>
         </div>
       </section>
     </div>
@@ -107,6 +109,35 @@ function GuestStudio() {
 
 const noop = () => undefined;
 
+/**
+ * What a leader's link looks like when posted, for the guest preview: the generic card and the
+ * page's wording, marked as an example. A connected leader sees their own card, with their counts.
+ */
+function LinkExample() {
+  return (
+    <figure className={cn(cardClass, "flex flex-col gap-3")} data-testid="studio-link-example">
+      <figcaption className="flex flex-wrap items-center gap-2 font-semibold">
+        Your link, posted on X or Telegram
+        <Badge variant="outline" className="font-normal text-muted-foreground">
+          Example
+        </Badge>
+      </figcaption>
+      <div className="overflow-hidden rounded-xl border bg-background">
+        <img src="/og.png" width={1200} height={630} alt="" className="aspect-[1200/630] h-auto w-full border-b bg-muted object-cover" loading="lazy" />
+        <div className="flex flex-col gap-0.5 px-3 py-2.5">
+          <span className="text-sm font-medium">Leader G…your address on Sigmax</span>
+          <span className="text-xs text-muted-foreground">
+            Your sealed signals, the vaults following you and their copied trades. Copy from a vault you own, inside limits only you can change.
+          </span>
+        </div>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Once you publish, the card carries your real counts from the chain, and your domain once you verify it.
+      </p>
+    </figure>
+  );
+}
+
 function Studio({ address }: { address: string }) {
   const wallet = useWallet();
   const keys = useRegistryKeys();
@@ -114,20 +145,18 @@ function Studio({ address }: { address: string }) {
   const { leader, view } = useStudioRecord(address, history);
   const [form, setForm] = useState<PublishInput>(initialPublishInput);
 
-  const sentEntries = history.filter((h) => h.kind === "entry");
-  const statuses = useMemo(() => entryStatuses(history, leader.data), [history, leader.data]);
-  const pickable: PickableEntry[] = sentEntries.flatMap((signal) => {
-    const status = statuses.get(signal.commitment);
-    return status && status.state !== "closed" ? [{ signal, status }] : [];
-  });
+  const lagging = !!view && (view.signalsUpdating || view.tradesUpdating);
+  const position = pairPosition(leader.data, form.base, history, lagging);
+  const latestCommitment = leader.data?.recentSignals[0]?.commitment ?? null;
 
   const onPublish = useCallback(
     (v: PublishInput) => {
-      void publish(v);
+      // A close's reference: this page's latest entry in the pair, else the leader's latest signal.
+      void publish(v, latestCommitment);
       // The prices are sealed in the signal now; do not keep them on screen for the next one.
       setForm((f) => ({ ...f, takeProfit: "", stopLoss: "" }));
     },
-    [publish],
+    [publish, latestCommitment],
   );
 
   /** Start a new signal: the run panel goes back to "Who sees what", the form keeps only the pair. */
@@ -136,11 +165,11 @@ function Studio({ address }: { address: string }) {
     setForm((f) => ({ ...initialPublishInput(), base: f.base, quote: f.quote }));
   }, [reset]);
 
-  /** A full close of `entry`, ready to publish. */
-  const closeOf = useCallback(
-    (entry: string | null) => {
+  /** A full close of the last run's pair, ready to publish. */
+  const startClose = useCallback(
+    (base: string, quote: string) => {
       reset();
-      setForm((f) => ({ ...initialPublishInput(), base: f.base, quote: f.quote, kind: "close", closeAll: true, entryRef: entry ?? "" }));
+      setForm({ ...initialPublishInput(), base, quote, kind: "close", closeAll: true });
     },
     [reset],
   );
@@ -161,8 +190,7 @@ function Studio({ address }: { address: string }) {
             value={form}
             onChange={setForm}
             onPublish={onPublish}
-            entries={pickable}
-            sentEntries={sentEntries.length}
+            position={position}
             busy={busy}
             disabled={!!blocked}
             disabledReason={blocked}
@@ -174,22 +202,28 @@ function Studio({ address }: { address: string }) {
           {run.step === "idle" ? (
             <SealedPreview value={form} />
           ) : (
-            <PublishProgress run={run} onReset={startAnother} onCloseEntry={() => closeOf(run.commitment)} onCloseAgain={() => closeOf(run.entryRef)} />
+            <PublishProgress run={run} onReset={startAnother} onStartClose={() => startClose(run.base, run.quote)} />
           )}
           <p className="px-1 text-xs text-muted-foreground">
             Publishing as{" "}
             <span className="font-mono" translate="no" title={address}>
               {shortAddress(address)}
             </span>
-            . This browser keeps the commitments you sent, whether each was an entry or a close, which entry a close refers to and whether it sold
-            all of it, and which vaults copied each. Never the size, the prices or the pair.
+            . This browser keeps the commitments you sent, whether each was an entry or a close, and which vaults copied each. Never the size,
+            the prices or the pair.
           </p>
         </div>
       </div>
 
+      {/* "Your link" comes first: on phones it sits above the long record; on wide screens it is the right column. */}
       <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-6">
-        <LeaderRecord leader={leader} view={view} />
-        <ShareCard address={address} counts={counts} updating={{ signals: !!view?.signalsUpdating, trades: !!view?.tradesUpdating }} />
+        <ShareCard
+          address={address}
+          counts={counts}
+          updating={{ signals: !!view?.signalsUpdating, trades: !!view?.tradesUpdating }}
+          className="lg:col-start-2 lg:row-start-1"
+        />
+        <LeaderRecord leader={leader} view={view} className="lg:col-start-1 lg:row-start-1" />
       </div>
     </div>
   );

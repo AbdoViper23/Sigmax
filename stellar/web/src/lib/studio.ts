@@ -16,10 +16,11 @@ import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { chain, SHARE_ORIGIN } from "./deployment";
+import { reasonText } from "./copy";
+import { chain, deployment, SHARE_ORIGIN } from "./deployment";
 import { errorMessage, plural } from "./format";
 import { qk, useLeader, useSignalJob } from "./queries";
-import { FINAL_JOB_STATUSES, relay, RelayError, type LeaderDetail, type SignalJob, type VaultResult } from "./relay";
+import { FINAL_JOB_STATUSES, relay, RelayError, type LeaderDetail, type LeaderSignal, type SignalJob, type VaultResult } from "./relay";
 import { loadList, saveList, storageKeys } from "./storage";
 import { describeTxError, trackSigner, type TxProblem } from "./tx";
 
@@ -27,9 +28,8 @@ import { describeTxError, trackSigner, type TxProblem } from "./tx";
 
 /**
  * What this browser remembers about a published signal: never the size, the prices or the pair.
- * Besides the commitment and its kind: which entry a close refers to and whether it was a partial
- * close (both needed to say whether an entry is still open), and, once the run settled, which
- * vaults copied it and how many skipped or failed (the relay's job, which the chain does not keep).
+ * The commitment and its kind, and, once the run settled, which vaults copied it and how many
+ * skipped or failed (the relay's job, which the chain does not keep).
  */
 export interface SentSignal {
   commitment: string;
@@ -37,10 +37,6 @@ export interface SentSignal {
   /** Milliseconds since the epoch. */
   at: number;
   commitTx?: string;
-  /** Close only: the entry it closes. */
-  entryRef?: string;
-  /** Close only: true when it sold only part of each vault's position. */
-  partial?: boolean;
   /** Set once the run settled with the relay's results: the vaults (C...) that copied it. */
   copied?: string[];
   skipped?: number;
@@ -49,18 +45,26 @@ export interface SentSignal {
 
 const HISTORY_LIMIT = 50;
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const count = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined);
 
-/** Sent signals of `leader` in this browser, newest first. Same key as the Tranche 1 app; older rows load too. */
+/**
+ * Sent signals of `leader` in this browser, newest first. Same key as the Tranche 1 app; older rows
+ * load too. Rows written before closes stopped naming an entry (`entryRef`, `partial`) keep their
+ * commitment, kind and outcome; the fields no longer used are dropped. Malformed rows are skipped.
+ */
 export function loadHistory(leader: string): SentSignal[] {
-  return loadList<SentSignal>(storageKeys.signals(leader)).filter(
-    (s) =>
-      s &&
-      typeof s.commitment === "string" &&
-      (s.kind === "entry" || s.kind === "close") &&
-      typeof s.at === "number" &&
-      (s.copied === undefined || isStrings(s.copied)) &&
-      (s.entryRef === undefined || typeof s.entryRef === "string"),
-  );
+  return loadList<Record<string, unknown>>(storageKeys.signals(leader)).flatMap((s): SentSignal[] => {
+    if (!s || typeof s !== "object" || typeof s.commitment !== "string" || (s.kind !== "entry" && s.kind !== "close") || typeof s.at !== "number") return [];
+    if (s.copied !== undefined && !isStrings(s.copied)) return [];
+    const row: SentSignal = { commitment: s.commitment, kind: s.kind, at: s.at };
+    if (typeof s.commitTx === "string") row.commitTx = s.commitTx;
+    if (s.copied !== undefined) {
+      row.copied = s.copied as string[];
+      row.skipped = count(s.skipped) ?? 0;
+      row.failed = count(s.failed) ?? 0;
+    }
+    return [row];
+  });
 }
 
 function rememberSignal(leader: string, entry: SentSignal): SentSignal[] {
@@ -93,8 +97,6 @@ export interface PublishInput {
   closePct: string;
   takeProfit: string;
   stopLoss: string;
-  /** Close only: commitment (hex) of the entry it closes. */
-  entryRef: string;
 }
 
 const PRICE = /^\d+(\.\d+)?$/;
@@ -127,9 +129,31 @@ export function publishErrors(v: PublishInput): Partial<Record<keyof PublishInpu
     }
   } else {
     if (!v.closeAll && sizeBpsOf(v.closePct) === null) e.closePct = size;
-    if (!/^[0-9a-f]{64}$/.test(v.entryRef)) e.entryRef = "Choose the entry this close refers to.";
   }
   return e;
+}
+
+// -- the close's reference -----------------------------------------------------------------------
+
+/** 32 zero bytes: a close's reference when nothing earlier is known. */
+export const NO_ENTRY_REF = "0".repeat(64);
+
+const HEX32 = /^[0-9a-f]{64}$/;
+
+/** The key of a pair in this page's memory, e.g. "XLM/USDC". */
+export const pairKey = (base: string, quote: string) => `${base}/${quote}`;
+
+/**
+ * The `entry_ref` a close carries. It does not change what the close does (each vault sells its
+ * share of everything it holds of the asset, whichever entries bought it), so it is never a choice:
+ * the latest entry this page published for the same pair, else the leader's latest commitment on
+ * the relay, else 32 zero bytes.
+ */
+export function closeEntryRef(pair: string, sessionEntries: ReadonlyMap<string, string>, latestCommitment?: string | null): string {
+  const mine = sessionEntries.get(pair)?.toLowerCase();
+  if (mine && HEX32.test(mine)) return mine;
+  const latest = latestCommitment?.toLowerCase();
+  return latest && HEX32.test(latest) ? latest : NO_ENTRY_REF;
 }
 
 // -- the publish run -----------------------------------------------------------------------------
@@ -164,8 +188,8 @@ export interface PublishRun {
   /** The pair, kept in memory for this run's words ("still holds 16.7 XLM"); public once vaults trade. */
   base: string;
   quote: string;
-  /** Close only: the entry it closes. */
-  entryRef: string | null;
+  /** Close only: the share of each vault's asset it sells, in basis points (10 000: all of it). */
+  closeBps: number | null;
 }
 
 const IDLE: Omit<PublishRun, "job"> = {
@@ -180,7 +204,7 @@ const IDLE: Omit<PublishRun, "job"> = {
   jobLost: false,
   base: "",
   quote: "",
-  entryRef: null,
+  closeBps: null,
 };
 
 /**
@@ -194,6 +218,8 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   /** The sealed signal, while a run may still need to post it again. Never rendered or stored. */
   const sealed = useRef<{ commitmentHex: string; ciphertextHex: string } | null>(null);
   const reposting = useRef(false);
+  /** The latest entry this page published per pair, for a close's reference. Memory only. */
+  const sessionEntries = useRef(new Map<string, string>());
 
   // Polled while copying; kept (final, so no longer polled) once settled, unless the relay lost it.
   const job = useSignalJob(run.step === "copying" || (run.step === "settled" && !run.jobLost) ? run.commitment : null);
@@ -232,14 +258,16 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
       });
   }, [run.step, run.commitment, run.reposts, job.data?.status, job.isError, job.dataUpdatedAt, job.errorUpdatedAt, queryClient, settle]);
 
+  /** `latestCommitment`: the leader's latest signal on the relay, the close's fallback reference. */
   const publish = useCallback(
-    async (v: PublishInput) => {
+    async (v: PublishInput, latestCommitment?: string | null) => {
       if (!leader) return;
       const sizeBps = signalSizeBps(v);
       if (sizeBps === null) return;
       const isClose = v.kind === "close";
       sealed.current = null;
-      setRun({ ...IDLE, step: "sealing", kind: v.kind, base: v.base, quote: v.quote, entryRef: isClose ? v.entryRef : null });
+      const pair = pairKey(v.base, v.quote);
+      setRun({ ...IDLE, step: "sealing", kind: v.kind, base: v.base, quote: v.quote, closeBps: isClose ? sizeBps : null });
       try {
         const input: SignalInput = {
           kind: v.kind,
@@ -249,7 +277,7 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
           sizeBps,
           takeProfit: isClose ? undefined : v.takeProfit.trim() || undefined,
           stopLoss: isClose ? undefined : v.stopLoss.trim() || undefined,
-          entryRef: isClose ? v.entryRef : undefined,
+          entryRef: isClose ? closeEntryRef(pair, sessionEntries.current, latestCommitment) : undefined,
         };
         // Read fresh, not from the cache: a key rotated a minute ago must not get this signal.
         const key = await chain.enclaveEncryptionKey();
@@ -269,15 +297,8 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
           if (phase === "submitted" && hash) setRun((r) => (r.commitment === prepared.commitmentHex ? { ...r, signedTx: hash } : r));
         });
         const sent = await chain.commitSignal(leader, tracked, prepared);
-        setHistory(
-          rememberSignal(leader, {
-            commitment: prepared.commitmentHex,
-            kind: v.kind,
-            at: Date.now(),
-            commitTx: sent.hash,
-            ...(isClose ? { entryRef: v.entryRef, partial: sizeBps < 10_000 } : {}),
-          }),
-        );
+        if (!isClose) sessionEntries.current.set(pair, prepared.commitmentHex);
+        setHistory(rememberSignal(leader, { commitment: prepared.commitmentHex, kind: v.kind, at: Date.now(), commitTx: sent.hash }));
         setRun((r) => ({ ...r, step: "copying", commitTx: sent.hash }));
         void queryClient.invalidateQueries({ queryKey: qk.leader(leader) });
       } catch (e) {
@@ -288,8 +309,8 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
     [leader, signer, queryClient],
   );
 
-  // A finished run keeps its outcome in this browser's history (entry status, the record's rows
-  // until the index catches up) and refreshes the leader's record.
+  // A finished run keeps its outcome in this browser's history (the last close's outcome, the
+  // record's rows until the index catches up) and refreshes the leader's record.
   const settledResults = run.step === "settled" ? job.data?.results : undefined;
   useEffect(() => {
     if (run.step !== "settled" || !leader) return;
@@ -334,36 +355,14 @@ export function publishProblem(e: unknown, step: PublishStep): TxProblem {
 
 // -- outcomes in plain words ---------------------------------------------------------------------
 
-const REASONS: [RegExp, string][] = [
-  [/vault is paused/, "Its owner has paused copying."],
-  [/delegation expired/, "Its owner's copying period has ended."],
-  [/follows another leader/, "It now follows another leader."],
-  [/already traded this signal/, "It had already copied this signal."],
-  [/too old for this vault/, "The signal arrived after this vault's time window for it."],
-  [/is not in the vault policy/, "Its owner did not allow this asset."],
-  [/funding asset is not supported|not the asset this enclave supports/, "It is funded in an asset this deployment does not trade."],
-  [/no allowlisted pool/, "No allowed pool could trade this pair just now."],
-  [/token order changed/, "The pool changed since the owner set this vault up."],
-  [/oracle has no price/, "The Reflector oracle had no price for this asset."],
-  [/oracle price .* is stale/, "The Reflector price was too old to trade against."],
-  [/holds none of the asset to sell/, "It held none of the asset to sell."],
-  [/daily trade count/, "It reached its owner's limit of buys per 24 hours."],
-  [/daily USD volume/, "It reached its owner's daily USD limit."],
-  [/share of pool depth/, "The pool was too shallow for one more copy of this signal."],
-  [/further from the oracle than the enclave allows|outside the vault's oracle band/, "The pool price was too far from the Reflector price."],
-  [/below the minimum (size|trade)/, "Its share was below the smallest trade worth making."],
-  [/not running the official vault code/, "It does not run the official vault code."],
-  [/bound to other registries/, "It trusts other registries than this deployment's."],
-  [/snapshot is invalid/, "The enclave's read of the chain looked inconsistent, so it did not sign."],
-  [/chain read failed/, "The enclave could not read the chain for this vault."],
-];
-
-/** A relay or enclave reason as a sentence a leader understands; unknown reasons keep their own words. */
-export function plainReason(reason: string | undefined): string {
-  if (!reason) return "No reason was given.";
-  for (const [re, text] of REASONS) if (re.test(reason)) return text;
-  const t = reason.trim();
-  return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
+/**
+ * A vault's reason as a sentence for the leader. The relay serves a fixed reason code (never its
+ * own or the enclave's text); anything else, including a raw string from an older relay, reads as
+ * "the copy did not go through" (`reasonText`), so no free text reaches the page.
+ */
+export function vaultReason(reason: string | null | undefined): string {
+  const t = reasonText(reason, "vault");
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
 }
 
 export interface ResultCounts {
@@ -405,59 +404,53 @@ export function runOutcome(run: Pick<PublishRun, "step" | "job" | "jobLost">): R
 /** Outcomes the leader must act on or know about: shown amber. */
 export const WARNING_OUTCOMES: readonly RunOutcome[] = ["reached-none", "relay-failed", "lost"];
 
-// -- entry status --------------------------------------------------------------------------------
+// -- where followers stand, per pair -----------------------------------------------------------
 
 /**
- * Whether an entry sent from this browser is still held by the vaults that copied it:
- * - `open`: no close of it has settled yet (or only partial closes);
- * - `closed`: a full close reached every vault that copied it;
- * - `close-skipped`: a full close settled, and some vaults still hold the position.
- * `held`: vaults that still hold it, when known.
+ * Fields of `GET /leaders/:address` that newer relays add (TRIAGE decisions 5 and 6). Read through
+ * these helpers so an older relay, which sends neither, simply hides what needs them.
  */
-export interface EntryStatus {
-  state: "open" | "closed" | "close-skipped";
-  held: number | null;
-  /** Vaults that copied the entry, when known. */
-  copied: number | null;
-  /** A partial close of it was copied somewhere. */
-  partlyClosed: boolean;
+type NewerLeaderFields = { holdings?: unknown; signalsTotal?: unknown };
+
+/** How many of the leader's follower vaults hold some of `symbol` now (the relay's snapshot), or null when the relay does not say. */
+export function vaultsHolding(data: LeaderDetail | undefined, symbol: string): number | null {
+  const holdings = (data as NewerLeaderFields | undefined)?.holdings;
+  if (!holdings || typeof holdings !== "object") return null;
+  const map = holdings as Record<string, { vaults?: unknown } | undefined>;
+  const token = deployment.assets[symbol]?.token;
+  const entry = (token ? map[token] : undefined) ?? map[symbol];
+  if (entry === undefined) return 0;
+  const n = entry?.vaults;
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null;
 }
 
-/**
- * `indexed`: copies per commitment from the relay's index, used when this browser did not see the
- * entry's own run settle. Closes count once they settled (their results are stored).
- */
-export function entryStatus(entry: SentSignal, history: SentSignal[], indexed: ReadonlyMap<string, number> = new Map()): EntryStatus {
-  const closes = history.filter((h) => h.kind === "close" && h.entryRef === entry.commitment && h.copied !== undefined);
-  const full = closes.filter((c) => !c.partial);
-  const partlyClosed = closes.some((c) => c.partial && (c.copied?.length ?? 0) > 0);
-  if (entry.copied) {
-    const closedVaults = new Set(full.flatMap((c) => c.copied ?? []));
-    const held = entry.copied.filter((v) => !closedVaults.has(v)).length;
-    const copied = entry.copied.length;
-    if (closes.length === 0) return { state: "open", held: copied, copied, partlyClosed };
-    if (held === 0 && (full.length > 0 || copied === 0)) return { state: "closed", held: 0, copied, partlyClosed };
-    if (full.length > 0) return { state: "close-skipped", held, copied, partlyClosed };
-    return { state: "open", held, copied, partlyClosed };
-  }
-  const copied = indexed.get(entry.commitment) ?? null;
-  if (closes.length === 0) return { state: "open", held: copied, copied, partlyClosed };
-  const closedIn = full.reduce((n, c) => n + (c.copied?.length ?? 0), 0);
-  if (full.length > 0 && (copied === null ? closedIn > 0 : closedIn >= copied)) return { state: "closed", held: 0, copied, partlyClosed };
-  if (full.length > 0) return { state: "close-skipped", held: copied === null ? null : copied - closedIn, copied, partlyClosed };
-  return { state: "open", held: copied, copied, partlyClosed };
+/** Every signal the leader committed, as the relay counts them (`signalsTotal`, else `signals`). */
+export function signalsTotal(data: LeaderDetail): number {
+  const t = (data as NewerLeaderFields).signalsTotal;
+  return typeof t === "number" && Number.isInteger(t) && t >= 0 ? t : data.signals;
 }
 
-export const ENTRY_STATE_LABEL: Record<EntryStatus["state"], string> = { open: "Open", closed: "Closed", "close-skipped": "Close skipped" };
+/** What the close form says about the pair: who still holds the asset, and how the last close went. */
+export interface PairPosition {
+  /** Follower vaults holding the asset now; null when the relay does not say. */
+  vaultsHolding: number | null;
+  /** The relay's index is behind a signal this page just sent: the count may be about to change. */
+  updating: boolean;
+  /** The latest close sent from this browser, with its outcome once settled. */
+  lastClose: SentSignal | null;
+}
 
-/** One line about where the entry stands, e.g. "Still open in 1 vault". Empty when there is nothing to add. */
-export function entryStatusDetail(s: EntryStatus): string {
-  const vaults = (n: number) => plural(n, "vault");
-  if (s.state === "closed") return s.copied ? `Sold back in ${vaults(s.copied)}` : "No vault held it";
-  if (s.state === "close-skipped") return s.held === null ? "Some vaults may still hold it" : `Still open in ${vaults(s.held)}`;
-  if (s.copied === 0) return "No vault copied it";
-  if (s.partlyClosed) return s.held === null ? "Partly sold back" : `Partly sold back, open in ${vaults(s.held)}`;
-  return s.held === null ? "" : `Held in ${vaults(s.held)}`;
+export function pairPosition(data: LeaderDetail | undefined, symbol: string, history: SentSignal[], updating: boolean): PairPosition {
+  return { vaultsHolding: vaultsHolding(data, symbol), updating, lastClose: history.find((h) => h.kind === "close") ?? null };
+}
+
+/** A settled close's outcome in one line, e.g. "sold in 2 vaults, 1 skipped". Null while unknown. */
+export function closeOutcomeLine(close: SentSignal): string | null {
+  if (!close.copied) return null;
+  const parts = [close.copied.length ? `sold in ${plural(close.copied.length, "vault")}` : "no vault sold"];
+  if (close.skipped) parts.push(`${close.skipped} skipped`);
+  if (close.failed) parts.push(`${close.failed} failed`);
+  return parts.join(", ");
 }
 
 // -- the record, live ----------------------------------------------------------------------------
@@ -483,8 +476,9 @@ export interface RecordRow {
   tx?: string;
   /** Null while neither the index nor this browser knows the outcome yet. */
   copies: Copies | null;
+  /** Why vaults did not copy it, as the relay recorded (reason codes), when it ran the signal. */
+  reasons?: LeaderSignal["reasons"];
   indexed: boolean;
-  status?: EntryStatus;
 }
 
 export interface RecordView {
@@ -514,17 +508,13 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
     const mine = fromBrowser(h);
     // This browser saw the relay's results: they carry skips and reasons the chain does not.
     const copies: Copies = s.vaults.source === "relay" || !mine || mine.submitted < s.vaults.submitted ? s.vaults : mine;
-    return { commitment: s.commitment, seq: s.seq, kind: h?.kind, at: s.committedAt, tx: s.tx, copies, indexed: true };
+    return { commitment: s.commitment, seq: s.seq, kind: h?.kind, at: s.committedAt, tx: s.tx, copies, reasons: s.reasons, indexed: true };
   });
   const known = new Set(rows.map((r) => r.commitment));
   for (const h of history) {
     if (!known.has(h.commitment) && h.commitTx && fresh(h)) {
       rows.push({ commitment: h.commitment, kind: h.kind, at: h.at, tx: h.commitTx, copies: fromBrowser(h), indexed: false });
     }
-  }
-  for (const r of rows) {
-    const h = sent.get(r.commitment);
-    if (h?.kind === "entry") r.status = entryStatus(h, history, indexedCopies);
   }
   const time = (r: RecordRow) => (typeof r.at === "number" ? r.at : Date.parse(r.at));
   rows.sort((a, b) => time(b) - time(a));
@@ -533,12 +523,6 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
   // The index lists the latest 50 trades: a signal copied into more vaults is checked against 20.
   const tradesUpdating = history.some((h) => h.copied && h.copied.length > 0 && fresh(h) && tradesOf(h.commitment) < Math.min(h.copied.length, 20));
   return { rows, signalsUpdating, tradesUpdating };
-}
-
-/** Status of every entry in `history`, keyed by commitment. */
-export function entryStatuses(history: SentSignal[], data?: LeaderDetail): Map<string, EntryStatus> {
-  const indexed = new Map((data?.recentSignals ?? []).map((s) => [s.commitment, s.vaults.submitted]));
-  return new Map(history.filter((h) => h.kind === "entry").map((h) => [h.commitment, entryStatus(h, history, indexed)]));
 }
 
 /**
@@ -576,11 +560,24 @@ export interface ShareCounts {
 }
 
 /**
- * The post text: what is true today, nothing more. With the record's counts (only when they are
- * settled), the ones above zero go in, so a post carries the leader's real numbers.
+ * The relay's preview image for the leader, with the same `?v=` its share page puts on `og:image`
+ * (`<signals>-<followers>-<copied trades>`, or `new` for an address nothing names yet), so the
+ * studio never shows an image cached under older counts.
  */
-export function shareText(counts?: ShareCounts | null): string {
-  const lead = "I publish sealed trading signals on Sigmax, on Stellar Testnet";
+export function ogImageUrl(address: string, counts: ShareCounts, origin = SHARE_ORIGIN): string {
+  const isNew = counts.signals === 0 && counts.followers === 0 && counts.copiedTrades === 0;
+  const v = isNew ? "new" : `${counts.signals}-${counts.followers}-${counts.copiedTrades}`;
+  return `${origin}/l/${address}/og.png?v=${encodeURIComponent(v)}`;
+}
+
+/**
+ * The post text: what is true today, nothing more. With a domain whose stellar.toml check passed,
+ * it says "as <domain> (verified)". With the record's counts (only when they are settled), the
+ * ones above zero go in, so a post carries the leader's real numbers.
+ */
+export function shareText(counts?: ShareCounts | null, verifiedDomain?: string | null): string {
+  const who = verifiedDomain ? ` as ${verifiedDomain} (verified)` : "";
+  const lead = `I publish sealed trading signals on Sigmax${who}, on Stellar Testnet`;
   const tail = "Copy my trades from a vault you own, inside limits only you set:";
   const parts = counts
     ? [

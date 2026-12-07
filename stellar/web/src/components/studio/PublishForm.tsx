@@ -1,5 +1,5 @@
 import { ChevronDownIcon, LockKeyholeIcon, RotateCcwIcon, SendIcon } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,8 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { deployment } from "@/lib/deployment";
-import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
-import { ENTRY_STATE_LABEL, entryStatusDetail, publishErrors, type EntryStatus, type PublishInput, type SentSignal } from "@/lib/studio";
+import { formatDateTime, formatRelative } from "@/lib/format";
+import { closeOutcomeLine, publishErrors, sizeBpsOf, type PairPosition, type PublishInput } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 
 const ASSETS = Object.keys(deployment.assets);
@@ -28,27 +28,21 @@ export const initialPublishInput = (): PublishInput => ({
   closePct: "50",
   takeProfit: "",
   stopLoss: "",
-  entryRef: "",
 });
-
-/** An entry the close picker offers (every entry not yet fully closed), with where it stands. */
-export interface PickableEntry {
-  signal: SentSignal;
-  status: EntryStatus;
-}
 
 /**
  * The publish form: entry or close, the pair, the size, and (for entries) the two sealed prices,
- * folded away because the enclave does not act on them yet. Controlled by the page so the sealed
- * preview beside it can mirror it. Errors show after the first submit. Once a signal is published
- * the form is locked until the leader starts another, so one click cannot publish it twice.
+ * folded away because the enclave does not act on them yet. A close never names an entry: each
+ * vault sells its share of everything it holds of the asset, so it can be sent from any browser.
+ * Controlled by the page so the sealed preview beside it can mirror it. Errors show after the
+ * first submit. Once a signal is published the form is locked until the leader starts another, so
+ * one click cannot publish it twice.
  */
 export function PublishForm({
   value,
   onChange,
   onPublish,
-  entries,
-  sentEntries,
+  position,
   busy,
   disabled,
   disabledReason,
@@ -59,10 +53,8 @@ export function PublishForm({
   value: PublishInput;
   onChange: (v: PublishInput) => void;
   onPublish: (v: PublishInput) => void;
-  /** Entries that can still be closed, newest first. */
-  entries: PickableEntry[];
-  /** How many entries this browser sent at all (to tell "none yet" from "all closed"). */
-  sentEntries: number;
+  /** For a close: who holds the asset now and how the last close went (absent in the guest preview). */
+  position?: PairPosition;
   busy: boolean;
   disabled: boolean;
   disabledReason?: string;
@@ -79,11 +71,6 @@ export function PublishForm({
   const shown = tried ? errors : {};
   const set = <K extends keyof PublishInput>(k: K, v: PublishInput[K]) => onChange({ ...value, [k]: v });
   const frozen = busy || locked;
-
-  // A close needs an entry: pick the latest open one when switching to close with none chosen.
-  useEffect(() => {
-    if (value.kind === "close" && !value.entryRef && entries[0]) onChange({ ...value, entryRef: entries[0].signal.commitment });
-  }, [value, entries, onChange]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -124,11 +111,11 @@ export function PublishForm({
             className="w-full"
             disabled={frozen}
           >
-            <ToggleGroupItem value="entry" className="h-10 flex-1 aria-pressed:bg-accent aria-pressed:text-accent-foreground" data-testid="kind-entry">
-              Entry: buy
+            <ToggleGroupItem value="entry" className="h-10 flex-1" data-testid="kind-entry">
+              Entry: buy {value.base}
             </ToggleGroupItem>
-            <ToggleGroupItem value="close" className="h-10 flex-1 aria-pressed:bg-accent aria-pressed:text-accent-foreground" data-testid="kind-close">
-              Close: sell
+            <ToggleGroupItem value="close" className="h-10 flex-1" data-testid="kind-close">
+              Close: sell back {value.base}
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
@@ -189,72 +176,13 @@ export function PublishForm({
           />
         )}
 
-        {isClose && (
-          <FieldSet className="gap-2" aria-describedby={`${id}-entry-help`} data-testid="entry-picker">
-            <FieldLegend variant="label" className="mb-1">
-              Closes this entry
-            </FieldLegend>
-            {entries.length === 0 ? (
-              <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground" id={`${id}-entry-help`}>
-                {sentEntries === 0
-                  ? "No entry sent from this browser yet. A close refers to an entry you published here: publish an entry first."
-                  : "Every entry sent from this browser is closed. Publish a new entry first."}
-              </p>
-            ) : (
-              <>
-                <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto p-0.5">
-                  {entries.slice(0, 8).map(({ signal: h, status }) => {
-                    const detail = entryStatusDetail(status);
-                    return (
-                      <label
-                        key={h.commitment}
-                        className={cn(
-                          "flex cursor-pointer items-center gap-3 rounded-lg border bg-background px-3 py-2.5 text-sm transition-colors has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50",
-                          value.entryRef === h.commitment ? "border-primary/50 bg-accent/60" : "hover:bg-muted/60",
-                        )}
-                        data-testid="entry-option"
-                        data-entry-state={status.state}
-                      >
-                        <input
-                          type="radio"
-                          name={`${id}-entry`}
-                          value={h.commitment}
-                          checked={value.entryRef === h.commitment}
-                          onChange={() => set("entryRef", h.commitment)}
-                          className="size-4 accent-[var(--primary)]"
-                        />
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span>
-                              Entry <span className="text-muted-foreground">{formatRelative(h.at)}</span>
-                            </span>
-                            <EntryBadge state={status.state} />
-                          </span>
-                          <span className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
-                            <span>{detail}</span>
-                            <span className="font-mono" translate="no" title={`${h.commitment}, ${formatDateTime(h.at)}`}>
-                              {shortAddress(h.commitment, 6)}
-                            </span>
-                          </span>
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <p className="text-sm text-muted-foreground" id={`${id}-entry-help`}>
-                  Open entries sent from this browser. Fully closed ones are not listed.
-                </p>
-              </>
-            )}
-            {shown.entryRef && entries.length > 0 && <FieldError>{shown.entryRef}</FieldError>}
-          </FieldSet>
-        )}
+        {isClose && position && <ClosePosition symbol={value.base} position={position} />}
 
         {!isClose && (
           <Collapsible open={pricesShown} onOpenChange={setPricesOpen} className="rounded-xl border border-primary/25 bg-accent/30">
             <CollapsibleTrigger
               disabled={frozen || hasPrices}
-              className="flex w-full items-center gap-2 rounded-xl p-4 text-left text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default"
+              className="flex w-full items-center gap-2 rounded-xl p-4 text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-default"
               data-testid="prices-toggle"
             >
               <LockKeyholeIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -302,16 +230,50 @@ export function PublishForm({
   );
 }
 
-/** Open, Closed or Close skipped, as a quiet chip with a coloured dot. */
-export function EntryBadge({ state }: { state: EntryStatus["state"] }) {
+/**
+ * Where followers stand in this asset before a close: how many follower vaults hold it now (the
+ * relay's snapshot; hidden when the relay does not say), and how the last close from this browser
+ * went. True whichever browser or entry bought the asset.
+ */
+function ClosePosition({ symbol, position }: { symbol: string; position: PairPosition }) {
+  const { vaultsHolding, updating, lastClose } = position;
+  const outcome = lastClose && closeOutcomeLine(lastClose);
+  if (vaultsHolding === null && !lastClose) return null;
   return (
-    <Badge variant="outline" className="gap-1.5 bg-background text-foreground" data-testid="entry-status">
-      <span
-        aria-hidden="true"
-        className={cn("size-1.5 rounded-full", state === "open" ? "bg-primary" : state === "closed" ? "bg-muted-foreground" : "bg-warning")}
-      />
-      {ENTRY_STATE_LABEL[state]}
-    </Badge>
+    <div className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3 text-sm" data-testid="close-position">
+      <dl className="grid gap-2">
+        {vaultsHolding !== null && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3" data-testid="holding-count">
+            <dt className="text-muted-foreground">Followers&apos; vaults holding {symbol}</dt>
+            <dd className="font-medium tabular-nums">
+              {updating ? (
+                <span className="inline-flex items-center gap-1.5 font-normal text-muted-foreground">
+                  <Spinner className="size-3" aria-hidden="true" />
+                  Updating…
+                </span>
+              ) : (
+                vaultsHolding.toLocaleString("en-US")
+              )}
+            </dd>
+          </div>
+        )}
+        {lastClose && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3" data-testid="last-close">
+            <dt className="text-muted-foreground">Last close from this browser</dt>
+            <dd>
+              <time dateTime={new Date(lastClose.at).toISOString()} title={formatDateTime(lastClose.at)}>
+                {formatRelative(lastClose.at)}
+              </time>
+              {": "}
+              {outcome ?? "its outcome was not seen here"}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {vaultsHolding === 0 && !updating && (
+        <p className="text-muted-foreground">At the relay&apos;s last read, no vault that follows you held {symbol}.</p>
+      )}
+    </div>
   );
 }
 
@@ -345,17 +307,20 @@ function CloseSize({
           className="w-full"
           disabled={disabled}
         >
-          <ToggleGroupItem value="all" className="h-10 flex-1 aria-pressed:bg-accent aria-pressed:text-accent-foreground" data-testid="close-all">
+          <ToggleGroupItem value="all" className="h-10 flex-1" data-testid="close-all">
             Close all
           </ToggleGroupItem>
-          <ToggleGroupItem value="partial" className="h-10 flex-1 aria-pressed:bg-accent aria-pressed:text-accent-foreground" data-testid="close-partial">
+          <ToggleGroupItem value="partial" className="h-10 flex-1" data-testid="close-partial">
             Partial close
           </ToggleGroupItem>
         </ToggleGroup>
-        <p id={`${id}-close-help`} className="text-sm text-muted-foreground">
+        <p id={`${id}-close-help`} className="text-sm text-muted-foreground" data-testid="close-help">
+          <span className="text-foreground">
+            Each vault sells {closeShare(value)} of all the {value.base} it holds, including what earlier entries bought.
+          </span>{" "}
           {value.closeAll
-            ? `Each vault sells all of its ${value.base} back into ${value.quote}, as far as the pool's depth allows.`
-            : `Each vault sells this share of its ${value.base} and keeps the rest.`}
+            ? `It goes back into ${value.quote}, as far as the pool's depth allows.`
+            : `It goes back into ${value.quote}, and the vault keeps the rest.`}
         </p>
       </div>
       {!value.closeAll && (
@@ -373,6 +338,13 @@ function CloseSize({
       )}
     </div>
   );
+}
+
+/** "100%" for a full close; the partial share as typed when valid, else "the chosen share". */
+function closeShare(v: PublishInput): string {
+  if (v.closeAll) return "100%";
+  const bps = sizeBpsOf(v.closePct);
+  return bps === null ? "the chosen share" : `${v.closePct.trim()}%`;
 }
 
 function SizeField({
@@ -428,7 +400,7 @@ function SizeField({
           disabled={disabled}
         >
           {presets.map((p) => (
-            <ToggleGroupItem key={p} value={p} className="tabular-nums aria-pressed:border-primary/50 aria-pressed:bg-accent aria-pressed:text-accent-foreground">
+            <ToggleGroupItem key={p} value={p} className="tabular-nums">
               {p}%
             </ToggleGroupItem>
           ))}

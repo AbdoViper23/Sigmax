@@ -2,7 +2,6 @@ import { Link } from "@tanstack/react-router";
 import { EyeIcon, LockKeyholeIcon, ScrollTextIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { shortAddress } from "@/lib/format";
 import { signalSizeBps, type PublishInput } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 import { cardClass } from "@/components/ui/card";
@@ -14,8 +13,9 @@ import { cardClass } from "@/components/ui/card";
  */
 export function SealedPreview({ value, className }: { value: PublishInput; className?: string }) {
   const isClose = value.kind === "close";
+  // A close's size is a share of everything each vault holds of the asset, whichever entry bought it.
   const size =
-    isClose && value.closeAll ? "All of it" : signalSizeBps(value) !== null ? `${(isClose ? value.closePct : value.sizePct).trim()}%` : "Not set";
+    isClose && value.closeAll ? "All it holds" : signalSizeBps(value) !== null ? `${(isClose ? value.closePct : value.sizePct).trim()}%` : "Not set";
   return (
     <figure className={cn(cardClass, "flex flex-col gap-4", className)} aria-labelledby="sealed-preview-title" data-testid="sealed-preview">
       <figcaption id="sealed-preview-title" className="font-semibold">
@@ -45,17 +45,6 @@ export function SealedPreview({ value, className }: { value: PublishInput; class
               {value.stopLoss.trim() ? <Sealed shown="Set" /> : <NotSet />}
             </Row>
           </>
-        )}
-        {isClose && (
-          <Row label="Closes">
-            {value.entryRef ? (
-              <span className="font-mono text-xs" translate="no">
-                {shortAddress(value.entryRef, 6)}
-              </span>
-            ) : (
-              <NotSet />
-            )}
-          </Row>
         )}
         <p className="text-xs text-muted-foreground" data-testid="software-mode-note">
           Today the enclave runs in software mode: its operator could read signals. Hardware attestation removes this in a later release.{" "}

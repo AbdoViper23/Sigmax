@@ -1,20 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resolveShareOrigin } from "@/lib/deployment";
 import { formatDuration, proposalsOf, type Governance } from "@/lib/network";
 import type { LeaderDetail, SignalJob } from "@/lib/relay";
 import {
+  closeEntryRef,
+  closeOutcomeLine,
   countResults,
-  entryStatus,
-  plainReason,
+  loadHistory,
+  NO_ENTRY_REF,
+  ogImageUrl,
+  pairKey,
+  pairPosition,
   profileUrl,
   publishErrors,
   recordView,
   runOutcome,
   shareText,
   signalSizeBps,
+  signalsTotal,
   sizeBpsOf,
   telegramShareUrl,
+  vaultReason,
+  vaultsHolding,
   xIntentUrl,
   type PublishInput,
   type SentSignal,
@@ -29,7 +37,6 @@ const form = (over: Partial<PublishInput> = {}): PublishInput => ({
   closePct: "50",
   takeProfit: "",
   stopLoss: "",
-  entryRef: "",
   ...over,
 });
 
@@ -51,20 +58,71 @@ describe("studio form", () => {
     expect(publishErrors(form({ takeProfit: "0.42", stopLoss: "0.3" }))).toEqual({});
   });
 
-  it("needs an entry commitment for a close", () => {
-    expect(publishErrors(form({ kind: "close" })).entryRef).toBeDefined();
-    expect(publishErrors(form({ kind: "close", entryRef: "ab".repeat(32) }))).toEqual({});
+  it("publishes a close without naming an entry", () => {
+    expect(publishErrors(form({ kind: "close" }))).toEqual({});
   });
 
   it("closes all of it by default, and checks the share only for a partial close", () => {
-    const ref = "ab".repeat(32);
-    expect(signalSizeBps(form({ kind: "close", entryRef: ref, sizePct: "5" }))).toBe(10_000);
-    expect(signalSizeBps(form({ kind: "close", entryRef: ref, closeAll: false, closePct: "25" }))).toBe(2500);
+    expect(signalSizeBps(form({ kind: "close", sizePct: "5" }))).toBe(10_000);
+    expect(signalSizeBps(form({ kind: "close", closeAll: false, closePct: "25" }))).toBe(2500);
     expect(signalSizeBps(form({ sizePct: "5" }))).toBe(500);
-    expect(publishErrors(form({ kind: "close", entryRef: ref, closePct: "abc" }))).toEqual({});
-    expect(publishErrors(form({ kind: "close", entryRef: ref, closeAll: false, closePct: "abc" })).closePct).toBeDefined();
+    expect(publishErrors(form({ kind: "close", closePct: "abc" }))).toEqual({});
+    expect(publishErrors(form({ kind: "close", closeAll: false, closePct: "abc" })).closePct).toBeDefined();
     // A close carries no prices: stale ones in the form are not its problem.
-    expect(publishErrors(form({ kind: "close", entryRef: ref, takeProfit: "x" }))).toEqual({});
+    expect(publishErrors(form({ kind: "close", takeProfit: "x" }))).toEqual({});
+  });
+});
+
+describe("a close's reference", () => {
+  const A = "a".repeat(64);
+  const B = "b".repeat(64);
+  it("uses this page's latest entry in the same pair first", () => {
+    const session = new Map([[pairKey("XLM", "USDC"), A]]);
+    expect(closeEntryRef("XLM/USDC", session, B)).toBe(A);
+  });
+
+  it("falls back to the leader's latest signal on the relay, then to 32 zero bytes", () => {
+    const session = new Map([[pairKey("USDC", "XLM"), A]]);
+    expect(closeEntryRef("XLM/USDC", session, B)).toBe(B);
+    expect(closeEntryRef("XLM/USDC", new Map(), B.toUpperCase())).toBe(B);
+    expect(closeEntryRef("XLM/USDC", new Map(), null)).toBe(NO_ENTRY_REF);
+    expect(closeEntryRef("XLM/USDC", new Map(), "not-hex")).toBe(NO_ENTRY_REF);
+    expect(NO_ENTRY_REF).toMatch(/^0{64}$/);
+  });
+});
+
+describe("history in this browser", () => {
+  const G = "GLEADER";
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  });
+  afterEach(() => store.clear());
+
+  it("loads rows stored before closes stopped naming an entry, without their old fields", () => {
+    store.set(
+      `sigmax.signals.${G}`,
+      JSON.stringify([
+        { commitment: "c2", kind: "close", at: 2, commitTx: "t2", entryRef: "e".repeat(64), partial: true, copied: ["CA"], skipped: 1, failed: 0 },
+        { commitment: "c1", kind: "entry", at: 1, copied: ["CA"] },
+        { commitment: "c0", kind: "entry", at: 0 },
+      ]),
+    );
+    const rows = loadHistory(G);
+    expect(rows).toEqual([
+      { commitment: "c2", kind: "close", at: 2, commitTx: "t2", copied: ["CA"], skipped: 1, failed: 0 },
+      { commitment: "c1", kind: "entry", at: 1, copied: ["CA"], skipped: 0, failed: 0 },
+      { commitment: "c0", kind: "entry", at: 0 },
+    ]);
+  });
+
+  it("skips malformed rows and survives a broken store", () => {
+    store.set(`sigmax.signals.${G}`, JSON.stringify([null, 3, { commitment: 1 }, { commitment: "x", kind: "other", at: 1 }, { commitment: "y", kind: "entry", at: 1, copied: [1] }]));
+    expect(loadHistory(G)).toEqual([]);
+    store.set(`sigmax.signals.${G}`, "{not json");
+    expect(loadHistory(G)).toEqual([]);
   });
 });
 
@@ -89,38 +147,36 @@ describe("run outcome", () => {
   });
 });
 
-describe("entry status", () => {
-  const E = "e".repeat(64);
-  const entry = (copied?: string[]): SentSignal => ({ commitment: E, kind: "entry", at: 1, copied });
-  const close = (c: string, copied: string[] | undefined, partial = false): SentSignal => ({ commitment: c, kind: "close", at: 2, entryRef: E, partial, copied });
+describe("where followers stand", () => {
+  const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+  const detail = (extra: Record<string, unknown> = {}) =>
+    ({ address: "G", signals: 3, lastSignalAt: null, followers: 2, delegatedUsd: "0", copiedTrades: 0, homeDomain: null, verified: false, recentSignals: [], recentTrades: [], ...extra }) as LeaderDetail;
 
-  it("is open until a close settles", () => {
-    const e = entry(["CA"]);
-    expect(entryStatus(e, [e]).state).toBe("open");
-    expect(entryStatus(e, [close("1", undefined), e]).state).toBe("open");
+  it("reads how many follower vaults hold the asset, by contract id", () => {
+    expect(vaultsHolding(detail({ holdings: { [XLM]: { vaults: 2 } } }), "XLM")).toBe(2);
+    // A token no follower lists is absent: none holds it.
+    expect(vaultsHolding(detail({ holdings: {} }), "XLM")).toBe(0);
   });
 
-  it("is closed once a full close reached every vault that copied it", () => {
-    const e = entry(["CA", "CB"]);
-    expect(entryStatus(e, [close("1", ["CA", "CB"]), e])).toMatchObject({ state: "closed", held: 0 });
-    expect(entryStatus(e, [close("2", ["CB"]), close("1", ["CA"]), e]).state).toBe("closed");
+  it("says nothing when the relay does not send holdings", () => {
+    expect(vaultsHolding(detail(), "XLM")).toBeNull();
+    expect(vaultsHolding(undefined, "XLM")).toBeNull();
+    expect(vaultsHolding(detail({ holdings: { [XLM]: { vaults: "2" } } }), "XLM")).toBeNull();
   });
 
-  it("says the close was skipped, and how many vaults still hold it", () => {
-    const e = entry(["CA", "CB"]);
-    expect(entryStatus(e, [close("1", []), e])).toMatchObject({ state: "close-skipped", held: 2 });
-    expect(entryStatus(e, [close("1", ["CA"]), e])).toMatchObject({ state: "close-skipped", held: 1 });
+  it("counts every signal, from signalsTotal when the relay sends it", () => {
+    expect(signalsTotal(detail())).toBe(3);
+    expect(signalsTotal(detail({ signalsTotal: 250 }))).toBe(250);
   });
 
-  it("never calls a partial close a close", () => {
-    const e = entry(["CA"]);
-    expect(entryStatus(e, [close("1", ["CA"], true), e])).toMatchObject({ state: "open", partlyClosed: true, held: 1 });
-  });
-
-  it("falls back to the index's copy count when this browser did not see the entry settle", () => {
-    const e = entry();
-    expect(entryStatus(e, [close("1", ["CA"]), e], new Map([[E, 2]]))).toMatchObject({ state: "close-skipped", held: 1 });
-    expect(entryStatus(e, [close("1", ["CA", "CB"]), e], new Map([[E, 2]])).state).toBe("closed");
+  it("names the last close from this browser and its outcome", () => {
+    const close: SentSignal = { commitment: "c", kind: "close", at: 2, copied: ["CA", "CB"], skipped: 1, failed: 0 };
+    const entry: SentSignal = { commitment: "e", kind: "entry", at: 1 };
+    expect(pairPosition(detail(), "XLM", [close, entry], false).lastClose).toBe(close);
+    expect(pairPosition(detail(), "XLM", [entry], false).lastClose).toBeNull();
+    expect(closeOutcomeLine(close)).toBe("sold in 2 vaults, 1 skipped");
+    expect(closeOutcomeLine({ ...close, copied: [], skipped: 0, failed: 2 })).toBe("no vault sold, 2 failed");
+    expect(closeOutcomeLine({ ...close, copied: undefined })).toBeNull();
   });
 });
 
@@ -150,7 +206,12 @@ describe("record view", () => {
     expect(v.signalsUpdating).toBe(false);
     expect(v.tradesUpdating).toBe(false);
     expect(v.rows).toHaveLength(1);
-    expect(v.rows[0]!.status?.state).toBe("open");
+    expect(v.rows[0]).toMatchObject({ kind: "entry", indexed: true });
+  });
+
+  it("carries the relay's reason codes onto the row", () => {
+    const v = recordView({ ...base, recentSignals: [{ ...sig("s9", 0, "relay"), reasons: { below_min_size: 2 } }] }, [], now);
+    expect(v.rows[0]!.reasons).toEqual({ below_min_size: 2 });
   });
 
   it("keeps this browser's skips over a chain-only count, and gives up waiting after the grace period", () => {
@@ -162,12 +223,12 @@ describe("record view", () => {
 });
 
 describe("outcomes", () => {
-  it("puts known reasons in plain words and keeps unknown ones", () => {
-    expect(plainReason("vault is paused")).toBe("Its owner has paused copying.");
-    expect(plainReason("vault reached its daily USD volume")).toMatch(/daily USD limit/);
-    expect(plainReason("oracle price for XLM is stale")).toMatch(/too old/);
-    expect(plainReason("something new")).toBe("Something new.");
-    expect(plainReason(undefined)).toBe("No reason was given.");
+  it("words a vault's reason code as a sentence, and never shows free text", () => {
+    expect(vaultReason("below_min_size")).toBe("The trade was below this vault's minimum size.");
+    expect(vaultReason("paused")).toBe("Copying was paused.");
+    expect(vaultReason("vault holds none of the asset to sell")).toBe("The copy did not go through.");
+    expect(vaultReason(null)).toBe("The copy did not go through.");
+    expect(vaultReason(undefined)).toBe("The copy did not go through.");
   });
 
   it("counts results by status", () => {
@@ -179,6 +240,18 @@ describe("outcomes", () => {
     expect(shareText()).not.toMatch(/\d/);
     expect(shareText({ signals: 7, followers: 0, copiedTrades: 1 })).toMatch(/7 signals on the record, 1 copied trade\./);
     expect(shareText({ signals: 0, followers: 0, copiedTrades: 0 })).toBe(shareText());
+  });
+
+  it("names a verified domain in full in the post", () => {
+    const domain = "trading-desk.long-domain-name.io";
+    expect(shareText({ signals: 2, followers: 1, copiedTrades: 0 }, domain)).toContain(`as ${domain} (verified)`);
+    expect(shareText(null, null)).not.toMatch(/verified/);
+  });
+
+  it("asks for the preview image under the relay's own version, so it is never a stale card", () => {
+    const G = "GABC";
+    expect(ogImageUrl(G, { signals: 26, followers: 1, copiedTrades: 3 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=26-1-3");
+    expect(ogImageUrl(G, { signals: 0, followers: 0, copiedTrades: 0 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=new");
   });
 
   it("shares the relay's /l/ page, never the SPA profile path", () => {

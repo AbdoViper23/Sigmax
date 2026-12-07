@@ -1,34 +1,40 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { HourglassIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Usd } from "@/components/sigmax/Amount";
 import { ErrorState, LoadingState } from "@/components/sigmax/states";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { RESULTS_NOT_SHOWN } from "@/lib/copy";
 import { formatDateTime, formatRelative, plural, shortAddress } from "@/lib/format";
 import { signalScale } from "@/lib/leaders";
 import { RelayError, type LeaderDetail, type LeaderSignal } from "@/lib/relay";
-import { entryStatusDetail, type Copies, type EntryStatus, type RecordRow, type RecordView } from "@/lib/studio";
+import { signalsTotal, type Copies, type RecordRow, type RecordView } from "@/lib/studio";
+import { cn } from "@/lib/utils";
 import { SignalRow } from "@/components/leaders/SignalList";
 
 import { FirstSignalSteps } from "./FirstSignalSteps";
-import { EntryBadge } from "./PublishForm";
+
+/** Rows shown before "Show all": phones (below 768 px) and wider screens, as on the profile. */
+const FIRST = { narrow: 3, wide: 10 } as const;
 
 /**
  * The leader's record as the chain shows it, through the relay's index, merged with what this
  * browser saw (`recordView`): four counts, then recent signals with what is proven about each.
  * A count the index has not caught up with says "Updating…" instead of a stale number, so it
- * never contradicts the result shown above it.
+ * never contradicts the result shown above it. The list shows 3 rows on phones and 10 on wider
+ * screens until "Show all", and says "Latest N of M" whenever the relay lists fewer than all.
  */
-export function LeaderRecord({ leader, view }: { leader: UseQueryResult<LeaderDetail>; view: RecordView | null }) {
-  if (leader.isPending) return <Shell><LoadingState label="Reading your record…" rows={4} /></Shell>;
+export function LeaderRecord({ leader, view, className }: { leader: UseQueryResult<LeaderDetail>; view: RecordView | null; className?: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (leader.isPending) return <RecordShell className={className}><LoadingState label="Reading your record…" rows={4} /></RecordShell>;
   if (leader.isError) {
     if (leader.error instanceof RelayError && leader.error.status === 503) {
       return (
-        <Shell>
+        <RecordShell className={className}>
           <div role="status" className="flex items-start gap-3 rounded-lg border border-dashed p-4 text-sm">
             <HourglassIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <p>
@@ -36,25 +42,30 @@ export function LeaderRecord({ leader, view }: { leader: UseQueryResult<LeaderDe
               <span className="text-muted-foreground">Your record appears here in a minute or so.</span>
             </p>
           </div>
-        </Shell>
+        </RecordShell>
       );
     }
     return (
-      <Shell>
+      <RecordShell className={className}>
         <ErrorState title="Your record could not be loaded" error={leader.error} onRetry={() => void leader.refetch()} />
-      </Shell>
+      </RecordShell>
     );
   }
 
   const data = leader.data;
   const rows = view?.rows ?? [];
-  if (data.signals === 0 && rows.length === 0) return <Shell><FirstSignalSteps /></Shell>;
+  if (data.signals === 0 && rows.length === 0) return <RecordShell className={className}><FirstSignalSteps /></RecordShell>;
   const fromChainOnly = rows.some((r) => r.copies?.source === "chain");
-  const shown = rows.slice(0, 10);
-  const scale = signalScale(shown.flatMap((r) => (r.copies ? [asSignal(r, r.copies)] : [])));
+  const scale = signalScale(rows.flatMap((r) => (r.copies ? [asSignal(r, r.copies)] : [])));
+  // Rows include signals sent from here that the index has not counted yet.
+  const total = Math.max(signalsTotal(data), rows.length);
+  const partial = rows.length < total;
+  const hiddenNarrow = Math.max(0, rows.length - FIRST.narrow);
+  const hiddenWide = Math.max(0, rows.length - FIRST.wide);
+  const more = (hidden: number) => (partial ? `Show ${hidden} more` : `Show all ${plural(total, "signal")}`);
 
   return (
-    <Shell>
+    <RecordShell className={className}>
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4" data-testid="leader-stats">
         <Stat label="Signals" updating={view?.signalsUpdating} testId="stat-signals">
           {data.signals.toLocaleString("en-US")}
@@ -72,28 +83,56 @@ export function LeaderRecord({ leader, view }: { leader: UseQueryResult<LeaderDe
       </p>
 
       <div className="flex flex-col gap-2">
-        <h3 className="font-semibold">Recent signals</h3>
-        <ol className="flex flex-col divide-y rounded-xl border bg-card" data-testid="recent-signals">
-          {shown.map((r) =>
-            r.indexed && r.seq !== undefined && r.tx && r.copies ? (
-              <SignalRow key={r.commitment} signal={asSignal(r, r.copies)} scale={scale} kind={r.kind} status={r.status && <StatusLine status={r.status} />} />
-            ) : (
-              <PendingRow key={r.commitment} r={r} />
-            ),
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+          <h3 className="font-semibold" id="recent-signals-title">
+            Recent signals
+          </h3>
+          {partial && (
+            <p className="text-sm text-muted-foreground tabular-nums" data-testid="signals-window">
+              Latest {rows.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+            </p>
           )}
+        </div>
+        <ol className="flex flex-col divide-y rounded-xl border bg-card" aria-labelledby="recent-signals-title" data-testid="recent-signals">
+          {rows.map((r, i) => {
+            const hide = cn(!expanded && i >= FIRST.narrow && "max-md:hidden", !expanded && i >= FIRST.wide && "md:hidden");
+            return r.indexed && r.seq !== undefined && r.tx && r.copies ? (
+              <SignalRow key={r.commitment} signal={asSignal(r, r.copies)} scale={scale} kind={r.kind} className={hide} />
+            ) : (
+              <PendingRow key={r.commitment} r={r} className={hide} />
+            );
+          })}
         </ol>
+        {(hiddenNarrow > 0 || hiddenWide > 0) && (
+          <Button
+            variant="outline"
+            className={cn("self-start", hiddenWide === 0 && "md:hidden")}
+            onClick={() => setExpanded((e) => !e)}
+            aria-expanded={expanded}
+            data-testid="record-more"
+          >
+            {expanded ? (
+              "Show fewer"
+            ) : (
+              <>
+                <span className="md:hidden">{more(hiddenNarrow)}</span>
+                <span className="max-md:hidden">{more(hiddenWide)}</span>
+              </>
+            )}
+          </Button>
+        )}
         <p className="max-w-[65ch] text-xs text-muted-foreground">
-          {fromChainOnly && "Skipped and failed copies, with each vault's reason, are known only for signals this relay ran itself. "}
-          Entry or close, and whether an entry is still open, are known for signals sent from this browser; the chain stores only hashes.
+          {fromChainOnly && "Skipped and failed copies, with each vault's reason, are known only for signals Sigmax copied since its index began. "}
+          Entry or close is known for signals sent from this browser; the chain stores only hashes.
         </p>
       </div>
-    </Shell>
+    </RecordShell>
   );
 }
 
-function Shell({ children }: { children: ReactNode }) {
+function RecordShell({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <section aria-labelledby="record-title" className="flex flex-col gap-4" data-testid="leader-record">
+    <section aria-labelledby="record-title" className={cn("flex min-w-0 flex-col gap-4", className)} data-testid="leader-record">
       <h2 id="record-title" className="text-xl font-semibold tracking-tight">
         Your record
       </h2>
@@ -132,38 +171,23 @@ function asSignal(r: RecordRow, copies: Copies): LeaderSignal {
     ledger: 0,
     tx: r.tx ?? "",
     vaults: empty ? { submitted: 0, skipped: null, failed: null, source: "chain" } : copies,
+    ...(r.reasons ? { reasons: r.reasons } : {}),
   };
 }
 
-/** An entry's status under its time: the badge, then where it stands. */
-function StatusLine({ status }: { status: EntryStatus }) {
-  const detail = entryStatusDetail(status);
-  return (
-    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-testid="entry-status-line" data-entry-state={status.state}>
-      <EntryBadge state={status.state} />
-      {detail}
-    </span>
-  );
-}
-
 /** A signal sent from this browser that the relay's index has not listed yet: same layout as `SignalRow`. */
-function PendingRow({ r }: { r: RecordRow }) {
+function PendingRow({ r, className }: { r: RecordRow; className?: string }) {
   const at = typeof r.at === "number" ? new Date(r.at).toISOString() : r.at;
   return (
-    <li className="grid gap-x-6 gap-y-2 px-4 py-3.5 sm:grid-cols-[10.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5" data-testid="signal-row" data-pending="">
+    <li className={cn("grid gap-x-6 gap-y-2 px-4 py-3.5 sm:grid-cols-[12.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5", className)} data-testid="signal-row" data-pending="">
       <div>
         <div className="flex items-center gap-2 font-medium">
           New signal
           {r.kind && <Badge variant="outline">{r.kind === "entry" ? "Entry" : "Close"}</Badge>}
         </div>
-        <time dateTime={at} title={formatDateTime(at)} className="text-sm text-muted-foreground">
+        <time dateTime={at} title={formatDateTime(at)} className="block text-sm whitespace-nowrap text-muted-foreground">
           Committed {formatRelative(at)}
         </time>
-        {r.status && (
-          <div className="mt-1">
-            <StatusLine status={r.status} />
-          </div>
-        )}
       </div>
       <div className="min-w-0 text-sm text-muted-foreground">
         {r.copies ? <CopiesText copies={r.copies} /> : "Waiting for the relay's index…"}
