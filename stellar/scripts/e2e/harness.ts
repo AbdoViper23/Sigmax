@@ -146,12 +146,6 @@ export async function openTab(page: Page, id: string, timeout = 30_000): Promise
 }
 
 /**
- * The studio's ticket at 1280 x 600: scroll the publish button into view (the ticket column scrolls
- * inside itself when taller than the window) and say what is wrong, or null when the button is on
- * screen, inside the column's visible part, and not covered (the sticky header included). The
- * viewport is left at 1280 x 900.
- */
-/**
  * What, if anything, makes the open Share dialog repeat the record's counts: a stats list (`dl`) on
  * the share card, or "copied trades" in its text outside the link preview (the preview mirrors the
  * unfurl's description, which names them). Null when it holds no counts of its own.
@@ -167,6 +161,12 @@ export async function shareCardCounts(page: Page): Promise<string | null> {
   });
 }
 
+/**
+ * The studio's ticket at 1280 x 600: scroll the publish button into view (the ticket column scrolls
+ * inside itself when taller than the window) and say what is wrong, or null when the button is on
+ * screen, inside the column's visible part, and not covered (the sticky header included). The
+ * viewport is left at 1280 x 900.
+ */
 export async function ticketSubmitProblem(page: Page): Promise<string | null> {
   await page.setViewportSize({ width: 1280, height: 600 });
   await page.evaluate(() => window.scrollTo(0, 0));
