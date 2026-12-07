@@ -121,15 +121,16 @@ function GuestStudio() {
           <h2 id="studio-preview-title" className="text-xl font-semibold tracking-tight">
             What you get
           </h2>
+          <Hint label="what you get">
+            Once connected, you also see your open trades and each signal&apos;s full details, after two wallet signatures that move no funds. Only you see
+            those.
+          </Hint>
           <Badge variant="outline" className="gap-1 font-normal text-muted-foreground">
             <EyeIcon aria-hidden="true" />
             Preview
           </Badge>
         </div>
-        <p className="max-w-[65ch] text-sm text-muted-foreground">
-          The publish form, exactly who sees what, and the link you share. Once connected, you also see your open trades and each signal&apos;s
-          full details, after two wallet signatures that move no funds. Only you see those.
-        </p>
+        <p className="max-w-[65ch] text-sm text-muted-foreground">The publish form, exactly who sees what, and the link you share.</p>
         {/* Inert: a picture of the studio, not a second form (nothing in it can be focused or sent). */}
         {/* The same two columns as the studio: the ticket (form, then who sees what), and beside it the link. */}
         <div inert className="grid grid-cols-1 items-start gap-6 select-none lg:grid-cols-[22rem_minmax(0,1fr)]" data-testid="studio-preview-columns">

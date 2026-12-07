@@ -100,8 +100,13 @@ export function LimitsCard({
   return (
     <Section
       id="limits"
-      title="Limits"
-      description={`${manage ? "Enforced by your vault contract." : "Enforced by the vault contract."} ${COPY_TERMS.sellBack}.`}
+      title={
+        <span className="inline-flex items-center gap-1">
+          Limits
+          <Hint label="limits">{COPY_TERMS.sellBack}.</Hint>
+        </span>
+      }
+      description={manage ? "Enforced by your vault contract." : "Enforced by the vault contract."}
       action={
         manage &&
         !editing && (

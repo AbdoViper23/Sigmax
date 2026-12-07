@@ -1,6 +1,7 @@
 import { ChevronDownIcon, PauseIcon, PlayIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 
+import { Hint } from "@/components/sigmax/Hint";
 import { Figure, Section } from "@/components/sigmax/Section";
 import { TxStatus } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -10,7 +11,7 @@ import { COPY_TERMS } from "@/lib/copy";
 import { chain, symbolFor } from "@/lib/deployment";
 import { formatRelative, toDate } from "@/lib/format";
 import { DAY_SECS, delegationState, RENEW_DAYS } from "@/lib/policy";
-import { formatDateTimeZone, renewal, statusHint, viewAssets, type VaultStatusKind } from "@/lib/portfolio";
+import { formatDateTimeZone, renewal, statusHint, statusMore, viewAssets, type VaultStatusKind } from "@/lib/portfolio";
 import { qk } from "@/lib/queries";
 import type { TxController } from "@/lib/tx";
 import type { VaultView } from "@/lib/vault";
@@ -69,7 +70,7 @@ export function CopyingCard({
   const showReceipt = renewed && tx.run?.action === "renew" && tx.run.phase === "confirmed";
 
   return (
-    <Section id="copying" title="Copying">
+    <Section id="copying" title={<CopyingTitle status={status} />}>
       <p className="text-sm text-muted-foreground">{statusHint[status]}</p>
       <dl>
         {policy && d ? (
@@ -114,6 +115,18 @@ export function CopyingCard({
       )}
       <GettingBack view={view} status={status} />
     </Section>
+  );
+}
+
+/** "Copying", with what to do about the status in a hint beside it when there is something to do. */
+export function CopyingTitle({ status }: { status: VaultStatusKind }) {
+  const more = statusMore[status];
+  if (!more) return "Copying";
+  return (
+    <span className="inline-flex items-center gap-1">
+      Copying
+      <Hint label="copying">{more}</Hint>
+    </span>
   );
 }
 

@@ -73,12 +73,20 @@ export const statusTone: Record<VaultStatusKind, Tone> = {
 
 /** One sentence per status: what it means for the follower's money. */
 export const statusHint: Record<VaultStatusKind, string> = {
-  limited: "This app could not read the vault's limits. The owner can still withdraw and pause.",
-  unverified: "The vault failed the code and registry check. Do not deposit; the owner can still withdraw.",
-  expired: "The copying period has ended, so the enclave can no longer trade this vault. Renew to start copying again.",
+  limited: "This app could not read the vault's limits.",
+  unverified: "The vault failed the code and registry check.",
+  expired: "The copying period has ended, so the enclave can no longer trade this vault.",
   paused: "No trade is copied until the owner resumes.",
-  ending: "Copying stops when the copying period ends. Renew to keep copying.",
+  ending: "Copying stops when the copying period ends.",
   copying: "Trades of the leader are copied within the vault's limits.",
+};
+
+/** What to do about a status, said in the hint beside "Copying" (the page's alerts say it too). */
+export const statusMore: Partial<Record<VaultStatusKind, string>> = {
+  limited: "The owner can still withdraw and pause.",
+  unverified: "Do not deposit; the owner can still withdraw.",
+  expired: "Renew to start copying again.",
+  ending: "Renew to keep copying.",
 };
 
 /** `check` is undefined while the verification runs; the status then ignores it. */

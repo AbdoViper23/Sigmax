@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
+import { Hint } from "@/components/sigmax/Hint";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
 import { OpenVaultForm } from "@/components/portfolio/OpenVaultForm";
@@ -33,7 +34,14 @@ function PortfolioPage() {
     <Page>
       <PageHeader
         title="Portfolio"
-        description="The vaults you own, what they hold, and the trades they copied. Pause or withdraw at any time: your funds never leave your own vault."
+        description={
+          <>
+            The vaults you own, what they hold, and the trades they copied.{" "}
+            <span className="inline-flex align-middle">
+              <Hint label="your vaults">Pause or withdraw at any time: your funds never leave your own vault.</Hint>
+            </span>
+          </>
+        }
         actions={
           wallet.address && (
             <ButtonLink to="/leaders" variant="outline">

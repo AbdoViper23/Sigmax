@@ -5,7 +5,7 @@ import { delegationState } from "@/lib/policy";
 import { statusHint, type VaultStatusKind } from "@/lib/portfolio";
 import type { VaultView } from "@/lib/vault";
 
-import { EndDate } from "./CopyingCard";
+import { CopyingTitle, EndDate } from "./CopyingCard";
 
 /**
  * What a visitor (no wallet, another account, or the proposed owner) sees instead of the owner's
@@ -16,7 +16,7 @@ export function ReadOnlySummary({ view, status, pending }: { view: VaultView; st
   const policy = view.state?.policy;
   const d = policy ? delegationState(policy.expiresAt) : null;
   return (
-    <Section id="copying" title="Copying" data-testid="read-only-summary">
+    <Section id="copying" title={<CopyingTitle status={status} />} data-testid="read-only-summary">
       <p className="text-sm text-muted-foreground">{statusHint[status]}</p>
       <dl className="grid gap-4">
         {policy && d ? (
