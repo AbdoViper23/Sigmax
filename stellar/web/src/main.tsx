@@ -8,6 +8,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { Toaster } from "@/components/ui/toast";
+import { WalletPicker } from "@/components/wallet/WalletPicker";
 import { WalletProvider } from "@/lib/wallet/WalletProvider";
 
 import { queryClient, router } from "./router";
@@ -22,6 +23,7 @@ createRoot(document.getElementById("root")!).render(
         <WalletProvider>
           <Toaster>
             <RouterProvider router={router} />
+            <WalletPicker />
           </Toaster>
         </WalletProvider>
       </QueryClientProvider>

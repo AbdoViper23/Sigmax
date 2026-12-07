@@ -32,7 +32,8 @@ export function testBridgeAdapter(): WalletAdapter | null {
   if (!bridge) return null;
   console.info("[sigmax] test wallet bridge active (development build)");
   return {
-    kind: "test",
+    id: "test",
+    capabilities: { signMessage: bridge.signMessage ? "yes" : "no", network: bridge.networkPassphrase ? "reported" : "unknown" },
     restore: async () => (await bridge.address()) || null,
     connect: async () => {
       const a = await bridge.address();
@@ -41,7 +42,7 @@ export function testBridgeAdapter(): WalletAdapter | null {
     },
     // Without `networkPassphrase` the bridge signs for whatever network it is handed (no warning).
     networkPassphrase: async () => (bridge.networkPassphrase ? await bridge.networkPassphrase() : null),
-    sign: async (txXdr, networkPassphrase) => {
+    signTransaction: async (txXdr, networkPassphrase) => {
       try {
         return await bridge.signTransaction(txXdr, networkPassphrase);
       } catch (e) {
@@ -49,7 +50,7 @@ export function testBridgeAdapter(): WalletAdapter | null {
       }
     },
     signMessage: async (message, _networkPassphrase, address) => {
-      if (!bridge.signMessage) throw new WalletError("The test wallet bridge cannot sign messages.", "failed");
+      if (!bridge.signMessage) throw new WalletError("The test wallet bridge cannot sign messages.", "unsupported");
       let raw: string;
       try {
         raw = await bridge.signMessage(message);

@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { FinishedTradesTable, NoOpenTrades, PositionsBoundary } from "@/components/positions";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
 import { FEE_NOTES } from "@/lib/copy";
 import { deployment } from "@/lib/deployment";
 import { plural } from "@/lib/format";
@@ -182,6 +183,8 @@ function PrivateViewStatus({ address, view }: { address: string; view: PrivateVi
 
 /** Before the session: what unlocking does, said up front, and the one button. */
 function LockedView({ view, error }: { view: PrivateView; error: string | null }) {
+  const canSign = useCanSignMessages();
+  if (!canSign) return <NoMessageSigning what="your private view" />;
   return (
     <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed bg-card p-5 sm:p-6" data-testid="trades-locked">
       <div className="flex items-center gap-2 font-medium">

@@ -11,6 +11,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
+import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
 import { formatToken, plural } from "@/lib/format";
 import {
   exitRecordFinal,
@@ -294,6 +295,8 @@ export function OpenTradesCard({
 /** The owner, locked: one signature shows the open trades (and the signals not copied). */
 function Unlock({ session }: { session: Session }) {
   const busy = session.status === "unlocking";
+  const canSign = useCanSignMessages();
+  if (!canSign) return <NoMessageSigning what="your open trades" />;
   return (
     <div className="flex flex-col items-start gap-3" data-testid="open-trades-locked">
       <p className="max-w-[65ch] text-sm text-muted-foreground">

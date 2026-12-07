@@ -109,7 +109,7 @@ pnpm verify-deployment
 pnpm load-test setup --vaults 50
 pnpm load-test run --label mine
 
-# Web app on http://localhost:5174 (needs Varial, formerly Freighter, on Testnet)
+# Web app on http://localhost:5174 (needs a Stellar wallet on Testnet, see "Wallets" below)
 pnpm --filter @sigmax/stellar-web dev
 pnpm smoke:web   # headless check against live Testnet
 ```
@@ -140,6 +140,7 @@ Service settings that matter:
 | `POSITION_DUST_USD` | agent | A position ends when what is left is worth less than this, 7-decimal USD (default 10000000, the enclave's $1 minimum trade; keep them equal). |
 | `VITE_RELAY_URL` | web | Relay base URL, inlined at build time and allowed in the build's CSP (default `http://127.0.0.1:8788`). |
 | `VITE_SHARE_ORIGIN` | web | Origin of leaders' share links, `<origin>/l/<address>` (default `VITE_RELAY_URL`). Set it when a proxy serves `/l/*` under another origin. See `web/.env.example`. |
+| `VITE_WALLETCONNECT_PROJECT_ID` | web | Reown (WalletConnect) project ID. Unset: WalletConnect is not offered and the CSP allows none of its origins. See [Wallets](#wallets). |
 
 `register-enclave.sh` registers whatever key file the enclave uses. A different key file means a
 different enclave key, and vaults then reject the running enclave until you register its key.
@@ -159,6 +160,53 @@ Content-Security-Policy in production builds. Your wallet signs every transactio
 | Vault | `/portfolio/<C-address>` | Balances, finished trades, and for the owner after one signature: open trades with Exit now (withdraw, then sell from the wallet), signals not copied and why. Deposit and withdraw, pause, edit limits, renew the copying period, hand over ownership |
 | Studio | `/studio` | For leaders: seal and publish an entry or a close, see every vault's result; after one unlock, your open trades with Close now and your signal details from an encrypted notebook; finished trades, your record, your share link |
 | Network | `/network` | Enclave mode and keys, contract addresses and timelocks, pool against oracle price |
+
+### Wallets
+
+The app connects through [Stellar Wallets Kit](https://github.com/Creit-Tech/Stellar-Wallets-Kit)
+(`@creit.tech/stellar-wallets-kit` 2.8.0, MIT) with its own wallet picker. It drives the kit's wallet
+modules directly and does not use the kit's modal: the modal styles itself with Twind, which inserts
+a `<style>` element that the production CSP (`style-src 'self'`) refuses. Each wallet module is a
+separate chunk, loaded when the picker opens. Every pick goes through one adapter interface
+(`web/src/lib/wallet/adapter.ts`), so another wallet, such as an embedded wallet created at sign-in,
+can be added as another adapter without changing any page.
+
+| Wallet | How it connects | Transactions | Private views (SEP-53 message) | Network check |
+| --- | --- | --- | --- | --- |
+| Varial (formerly Freighter) | Browser extension | Yes | Yes | Reported: wrong-network warning |
+| LOBSTR | Signer extension; you approve in the LOBSTR phone app | See below | Offered, not confirmed SEP-53 | Not reported |
+| xBull | Extension, or the xBull web wallet in a new window | Yes | Offered, not confirmed SEP-53 | Not reported |
+| Albedo | Web wallet in a new window | Yes | No: cannot sign messages | Not reported |
+| Hana | Browser extension | Yes | Offered, not confirmed SEP-53 | Not reported |
+| WalletConnect | QR code to a phone wallet (only with a project ID) | Yes, if the wallet supports `stellar:testnet` | Only if the wallet offers `stellar_signMessage` | Not reported |
+
+- **Every signature is checked before use.** A signed transaction must carry the connected account's
+  signature for the deployment's network. A wallet that signed for Mainnet gets a plain message, and
+  nothing is sent. A message signature must verify as SEP-53 for the address.
+- **LOBSTR on Testnet.** LOBSTR takes no network passphrase and reports none. Its API knows a single
+  "stellar" network, whose explorer link is Mainnet. Testnet transactions are probably signed for
+  Mainnet, and the check above then refuses them. This has not been tried with a real LOBSTR. The
+  app uses `@lobstrco/signer-extension-api` 3.0.0 directly, because the kit pins 2.0.0, and LOBSTR's 3.0.0
+  release notes say current extensions may refuse connections made with older versions.
+- **Wallets that cannot sign messages** (Albedo) can follow, deposit, withdraw, use Exit now and
+  publish. The private views (a leader's open trades and notebook, a vault owner's open trades) say
+  plainly that the wallet cannot open them and name Varial.
+- **Silent reconnect.** The app remembers the wallet you picked. Varial is asked silently. The other
+  wallets cannot be asked without a prompt, so the remembered address is restored while the wallet is
+  present.
+- **Dependencies trimmed.** The kit hard-depends on the SDKs of every wallet it supports.
+  `pnpm-workspace.yaml` removes the ones this app does not load: Ledger, Trezor, HOT, MetaMask Snap and
+  Reown AppKit. They are never bundled, and `pnpm audit --prod` stays clean.
+
+**WalletConnect setup.** Create a project at [cloud.reown.com](https://cloud.reown.com) and set
+`VITE_WALLETCONNECT_PROJECT_ID` before `dev` or `build`. In the project's domain allowlist, add every
+origin that serves the app: `http://localhost:5174` for development, and the production origin, for
+example `https://app.example`. The relay refuses other origins. The app sends this metadata to wallets:
+name `Sigmax`, description "Confidential, spot-only copy trading on Stellar.", URL `window.location.origin`,
+icon `<origin>/favicon.svg`. Only builds with the ID add these entries to the CSP:
+`connect-src wss://relay.walletconnect.org https://verify.walletconnect.org https://verify.walletconnect.com`
+and `frame-src https://verify.walletconnect.org https://verify.walletconnect.com` (Verify's attestation
+frame). Telemetry is off.
 
 The relay serves the read API the pages use. Every number comes from chain events and vault state;
 until the indexer has read up to the chain's tip once, the index-backed routes and the share pages
@@ -230,13 +278,15 @@ only when named. The exit journey reads its two wallets from `~/.sigmax-loadtest
   cannot publish yet.
 - **Allowlisted pools are trusted to enforce `min_amount_out`.** See decisions.md, D7.
 - **Not yet built:** take-profit and stop-loss execution (they travel sealed but are not acted on),
-  averaged performance or rankings (only each finished trade's own result is shown), and Stellar
-  Wallets Kit. All are Tranche 2.
+  and averaged performance or rankings (only each finished trade's own result is shown). Both are
+  Tranche 2.
 - **Exit is two signatures.** The deployed vault lets its owner withdraw but not swap, so Exit now
   withdraws the asset and then sells it from the owner's wallet. A one-step owner exit inside the vault
   needs a new vault version.
 - **Testnet pools need alignment** before demos (decisions.md, D10).
-- **Wallet flows untested with a real wallet.** The web app's Varial flows, including message signing
-  for sessions, were built against `@stellar/freighter-api` 6.0.1 and tested through a development-only
-  wallet bridge, not with the extension itself. Phones need WalletConnect, which is not supported yet.
+- **Wallet flows untested with a real wallet.** The wallet adapters (Stellar Wallets Kit modules,
+  LOBSTR, WalletConnect) were tested with unit tests against mocked wallets, the picker under the
+  production CSP, and the e2e journeys through a development-only wallet bridge. None was tested with
+  a real extension, a real phone wallet or a real WalletConnect project ID. LOBSTR on Testnet is
+  doubtful (see [Wallets](#wallets)).
 - **Not audited.**

@@ -12,9 +12,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
-import { explorerUrl } from "@/lib/deployment";
+import { explorerUrl, IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { walletInfo } from "@/lib/wallet/catalog";
 import { useWallet, walletName } from "@/lib/wallet/context";
 
 import { AddressAvatar } from "./AddressAvatar";
@@ -83,10 +84,15 @@ export function WalletButton({ className, block = false, compact = false, inMenu
       <DropdownMenuContent align="end" className="w-60">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex flex-col gap-0.5">
-            <span className="text-xs font-normal text-muted-foreground">{walletName(wallet.kind, "Varial (Freighter)")}</span>
+            <span className="text-xs font-normal text-muted-foreground">{walletInfo(wallet.kind)?.label ?? walletName(wallet.kind)}</span>
             <span className="truncate font-mono text-xs" translate="no" title={address}>
               {shortAddress(address, 8)}
             </span>
+            {wallet.capabilities?.network === "unknown" && (
+              <span className="text-xs font-normal text-muted-foreground" data-testid="wallet-network-unknown">
+                {walletName(wallet.kind)} does not report its network: keep it on {IS_TESTNET ? "Testnet" : "Mainnet"}.
+              </span>
+            )}
           </DropdownMenuLabel>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />

@@ -14,8 +14,8 @@
  *
  * `E2E_FOLLOW_DRY=1` stops at the signing step without signing (for working on the pages).
  *
- * Also, for a newcomer from X: a visitor with no wallet sees the install notice inline, next to the
- * Connect button they tapped (390 px); and a brand-new random Testnet account goes through "Get
+ * Also, for a newcomer from X: a visitor with no wallet on a phone is told which wallets work and
+ * gets the wallet picker with every wallet's state (390 px); and a brand-new random Testnet account goes through "Get
  * test funds" on the amount step (Friendbot, then a USDC trustline signed through the bridge) until
  * the card explains where test USDC comes from. `E2E_FOLLOW_NEWCOMER=0` skips the newcomer part.
  */
@@ -186,8 +186,9 @@ export const followJourney: Journey = {
 };
 
 /**
- * A visitor with no wallet extension, on a phone: Connect in the step panel must answer in the
- * panel itself (not only at the page top, scrolled out of view), and say first what is needed.
+ * A visitor with no wallet extension, on a phone: the step panel says first which wallets work
+ * (and, on a phone, which work there), and Connect opens the wallet picker listing every wallet
+ * with its state: extensions not installed (with a link to get them), web wallets ready.
  */
 async function noWallet(h: Harness) {
   const where = "follow no wallet 390px";
@@ -198,24 +199,35 @@ async function noWallet(h: Harness) {
   if (!(await page.locator('[data-testid="follow-needs"]').count())) h.fail(where, 'no "What you need" note for a visitor without a wallet');
   await page.locator('[data-testid="follow-continue"]').click();
   await page.locator('[data-testid="wallet-needed"]').waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "the connect panel does not say a Stellar wallet is needed"));
-  if (!/browser extension on a computer for now/.test(await page.locator('[data-testid="wallet-needed"]').innerText().catch(() => ""))) h.fail(where, "the wallet line does not say a computer is needed for now");
+  const needed = (await page.locator('[data-testid="wallet-needed"]').innerText().catch(() => "")).replace(/\s+/g, " ");
+  if (!/Varial/.test(needed) || !/LOBSTR/.test(needed) || !/Albedo/.test(needed)) h.fail(where, `the wallet line does not name the wallets: "${needed}"`);
+  const phoneLine = (await page.locator('[data-testid="phone-wallet-line"]').innerText().catch(() => "")).replace(/\s+/g, " ");
+  if (!/try Albedo or the xBull web wallet/.test(phoneLine) || !/extensions .* need a computer/.test(phoneLine)) h.fail(where, `the phone line reads "${phoneLine}"`);
+  if (/Varial mobile app (works|is supported)/i.test(phoneLine)) h.fail(where, "the phone line claims Varial mobile support");
+  if (!(await page.locator('[data-testid="copy-page-link"]').count())) h.fail(where, "no Copy link button to move to a computer");
+
   const connect = page.locator('[data-testid="follow-step-1"] [data-testid="wallet-connect"]');
   await connect.scrollIntoViewIfNeeded();
   await connect.click();
-  const notice = page.locator('[data-testid="follow-wallet-error"]');
-  await notice.waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "tapping Connect without a wallet shows nothing in the panel"));
-  if (await notice.count()) {
-    const text = await notice.innerText();
-    // Decision 7: on a phone, say plainly that Sigmax needs the browser extension on a computer for now.
-    const flat = text.replace(/\s+/g, " ");
-    if (!/No wallet found/.test(flat) || !/Sigmax works with the Varial \(formerly Freighter\) browser extension on a computer for now/.test(flat) || !/Open this page on a computer to follow/.test(flat))
-      h.fail(where, `the inline notice reads "${flat.slice(0, 200)}"`);
-    if (/Varial mobile app (works|is supported)/i.test(flat)) h.fail(where, "the notice claims mobile support");
-    if (!(await page.locator('[data-testid="copy-page-link"]').count())) h.fail(where, "no Copy link button to move to a computer");
-    const box = await notice.boundingBox();
-    const height = page.viewportSize()!.height;
-    if (!box || box.y < 0 || box.y > height) h.fail(where, "the inline wallet notice is not in view after the tap");
+  const picker = page.locator('[data-testid="wallet-picker"]');
+  await picker.waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "Connect did not open the wallet picker"));
+  // Every extension answers "not there" within its probe time (LOBSTR's is 2 s).
+  await page
+    .waitForFunction(() => document.querySelectorAll('[data-testid^="wallet-option-"][data-availability="checking"]').length === 0, undefined, { timeout: 10_000 })
+    .catch(() => h.fail(where, "a wallet stayed on 'Checking…'"));
+  const states = await page.$$eval('[data-testid^="wallet-option-"]', (els) => els.map((e) => `${e.getAttribute("data-testid")!.slice(14)}=${e.getAttribute("data-availability")}`));
+  const want = ["varial=missing", "lobstr=missing", "hana=missing", "xbull=ready", "albedo=ready"];
+  for (const w of want) if (!states.includes(w)) h.fail(where, `picker state ${w} missing (got ${states.join(", ")})`);
+  if (states.some((s) => s.startsWith("walletconnect")) !== !!process.env.VITE_WALLETCONNECT_PROJECT_ID) h.fail(where, `WalletConnect listed: ${states.join(", ")}`);
+  for (const id of ["varial", "lobstr", "hana"]) {
+    if (!(await page.locator(`[data-testid="wallet-install-${id}"]`).count())) h.fail(where, `no install link for ${id}`);
   }
+  if (!/browser extensions need a computer/.test(await page.locator('[data-testid="picker-notes"]').innerText())) h.fail(where, "the picker does not say extensions need a computer on a phone");
+  await h.checkNoSideScroll(page, where);
+  await h.checkA11y(page, `${where} picker`);
+  await h.shot(page, "follow-390-wallet-picker", { fullPage: false });
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "detached", timeout: 5_000 }).catch(() => h.fail(where, "Escape did not close the picker"));
   await page.waitForTimeout(300);
   await h.checkNoSideScroll(page, where);
   await h.checkA11y(page, where);

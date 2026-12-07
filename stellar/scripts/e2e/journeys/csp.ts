@@ -1,7 +1,8 @@
 /**
  * The production build under its own Content-Security-Policy: deep links load (SPA fallback), no
- * `securitypolicyviolation` event fires, nothing logs an error, and a modal (the mobile menu Sheet)
- * opens and locks scrolling without injecting a <style> element. Run it against `vite preview`:
+ * `securitypolicyviolation` event fires, nothing logs an error, the wallet picker opens (every
+ * wallet module loaded) and a modal (the mobile menu Sheet) opens and locks scrolling, neither
+ * injecting a <style> element. Run it against `vite preview`:
  *
  *   VITE_RELAY_URL=http://localhost:8790 pnpm --filter @sigmax/stellar-web build
  *   pnpm --filter @sigmax/stellar-web preview --port 5190
@@ -52,6 +53,30 @@ export const cspJourney: Journey = {
         }
         for (const v of await violations()) h.fail(where, `CSP violation: ${v}`);
       }
+
+      // The wallet picker: our own dialog (the kit's modal would inject a <style>), its icons
+      // self-hosted, every wallet module loaded to detect it, all under the CSP.
+      where = `csp ${width}px wallet picker`;
+      await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
+      await page.locator("main h1").first().waitFor();
+      await page.locator('main [data-testid="wallet-connect"]').first().click();
+      const picker = page.locator('[data-testid="wallet-picker"]');
+      await picker.waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "Connect did not open the wallet picker"));
+      await page
+        .waitForFunction(() => document.querySelectorAll('[data-testid^="wallet-option-"][data-availability="checking"]').length === 0, undefined, { timeout: 10_000 })
+        .catch(() => h.fail(where, "a wallet stayed on 'Checking…'"));
+      await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('[data-testid="wallet-picker"] img')].every((i) => i.complete && i.naturalWidth > 0), undefined, { timeout: 10_000 }).catch(() => h.fail(where, "a wallet icon did not load"));
+      await page.waitForTimeout(400); // the open transition
+      const styles = await page.evaluate(() => document.querySelectorAll("style").length);
+      if (styles > 0) h.fail(where, `${styles} <style> element(s) in the document with the picker open`);
+      const listed = await page.$$eval('[data-testid^="wallet-option-"]', (els) => els.map((e) => e.getAttribute("data-testid")!.slice(14)));
+      console.log(`  picker (${width}px): ${listed.join(", ")}`);
+      await h.checkA11y(page, where);
+      if (width === 390) await h.checkNoSideScroll(page, where);
+      await h.shot(page, `csp-${width}-wallet-picker`, { fullPage: false });
+      await page.keyboard.press("Escape");
+      await picker.waitFor({ state: "detached" });
+      for (const v of await violations()) h.fail(where, `CSP violation: ${v}`);
 
       if (width === 390) {
         where = `csp ${width}px mobile menu`;

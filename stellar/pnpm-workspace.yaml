@@ -4,3 +4,18 @@ packages:
   - "web"
 allowBuilds:
   esbuild: true
+  bufferutil: false
+  utf-8-validate: false
+# Stellar Wallets Kit ships every wallet module's SDK as a hard dependency. The web app imports
+# only the browser-extension and popup modules it lists (src/lib/wallet/kit-modules.ts) and runs
+# WalletConnect through @walletconnect/sign-client with its own dialog, so the hardware-wallet,
+# HOT, MetaMask Snap and Reown AppKit trees are never bundled. Removing them here keeps them out
+# of node_modules and out of `pnpm audit --prod`.
+overrides:
+  "@creit.tech/stellar-wallets-kit>@hot-wallet/sdk": "-"
+  "@creit.tech/stellar-wallets-kit>@trezor/connect-web": "-"
+  "@creit.tech/stellar-wallets-kit>@ledgerhq/hw-app-str": "-"
+  "@creit.tech/stellar-wallets-kit>@ledgerhq/hw-transport": "-"
+  "@creit.tech/stellar-wallets-kit>@ledgerhq/hw-transport-webusb": "-"
+  "@creit.tech/stellar-wallets-kit>@metamask/connect-stellar": "-"
+  "@creit.tech/stellar-wallets-kit>@reown/appkit": "-"

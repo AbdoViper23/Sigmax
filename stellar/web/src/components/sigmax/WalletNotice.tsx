@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { IS_TESTNET } from "@/lib/deployment";
 import { cn } from "@/lib/utils";
-import { INSTALL_URL } from "@/lib/wallet/freighter";
+import { walletInfo } from "@/lib/wallet/catalog";
 import { useWallet, walletName } from "@/lib/wallet/context";
 
 import { ExternalLink } from "./ExternalLink";
@@ -65,20 +65,21 @@ export function WalletNotice() {
   return null;
 }
 
-/** Why the last connection failed (no wallet installed, or refused), or nothing. */
+/** Why the last connection failed (wallet not installed, or refused), or nothing. */
 export function WalletProblem({ className }: { className?: string }) {
   const wallet = useWallet();
   const network = IS_TESTNET ? "Testnet" : "Mainnet";
-  if (!wallet.error) return null;
+  // The picker explains a failure itself while it is open.
+  if (!wallet.error || wallet.pickerOpen) return null;
+  const tried = walletInfo(wallet.kind);
   return (
     <Alert variant={wallet.unavailable ? "info" : "warning"} className={cn("text-left", className)} data-testid="wallet-error">
       <WalletIcon aria-hidden="true" />
-      <AlertTitle>{wallet.unavailable ? "No wallet found" : "The wallet did not connect"}</AlertTitle>
+      <AlertTitle>{wallet.unavailable ? `${tried?.label ?? "The wallet"} was not found` : "The wallet did not connect"}</AlertTitle>
       <AlertDescription>
-        {wallet.unavailable ? (
+        {wallet.unavailable && tried ? (
           <p>
-            Sigmax signs with Varial (formerly Freighter). <ExternalLink href={INSTALL_URL}>Install Varial</ExternalLink>, set it to {network}, then
-            reload this page.
+            <ExternalLink href={tried.installUrl}>Get {tried.name}</ExternalLink>, set it to {network}, then reload this page. Or connect another wallet.
           </p>
         ) : (
           wallet.error

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
+import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
 import { titled } from "@/lib/meta";
 import { useVaultsOpenPositions } from "@/lib/positions";
 import { combinedNetDeposited, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultSummaries, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
@@ -169,6 +170,7 @@ function MyVaults({ owner }: { owner: string }) {
  * this account, in this tab. Without it, the rows count finished trades only, and say so.
  */
 function PrivateView({ session }: { session: Session }) {
+  const canSign = useCanSignMessages();
   if (session.status === "unlocked") {
     return (
       <div className="-mt-4 mb-6 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground" data-testid="portfolio-private-on">
@@ -181,6 +183,7 @@ function PrivateView({ session }: { session: Session }) {
     );
   }
   const busy = session.status === "unlocking";
+  if (!canSign) return <NoMessageSigning what="your open trades" className="-mt-4 mb-6" />;
   return (
     <div className="-mt-4 mb-6 flex flex-col items-start gap-2 rounded-xl border bg-muted/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between" data-testid="portfolio-private-off">
       <p className="max-w-[65ch] text-muted-foreground">

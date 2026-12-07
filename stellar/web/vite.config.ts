@@ -8,6 +8,14 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 
 const DEFAULT_RELAY_URL = "http://127.0.0.1:8788";
 
+/** WalletConnect's relay and Verify API (`@walletconnect/core` 2.23 defaults), allowed only with a project ID. */
+const WALLETCONNECT_CONNECT = [
+  "wss://relay.walletconnect.org",
+  "https://verify.walletconnect.org",
+  "https://verify.walletconnect.com",
+];
+const WALLETCONNECT_FRAME = ["https://verify.walletconnect.org", "https://verify.walletconnect.com"];
+
 /** Origin of a URL, for a CSP source list. */
 const origin = (url: string) => new URL(url).origin;
 
@@ -22,8 +30,14 @@ const origin = (url: string) => new URL(url).origin;
  * on Testnet Friendbot (the "Get test funds" card);
  * `img-src` adds the share origin (`VITE_SHARE_ORIGIN`, default the relay) for the studio's preview
  * of a leader's link card.
- * The wallet extension talks to the page by `postMessage`, and Stellar Expert is only linked, so
- * neither needs a source. Fonts are self-hosted (`public/fonts`). `frame-ancestors` cannot be set
+ * Wallets: the browser extensions (Varial, LOBSTR, Hana, xBull's) talk to the page by
+ * `postMessage`; Albedo and the xBull web wallet open their own window (`window.open`, which CSP
+ * does not govern) and answer by `postMessage`. None needs a source. Wallet icons are self-hosted
+ * (`public/wallets`). WalletConnect, only when `VITE_WALLETCONNECT_PROJECT_ID` is set, adds its relay
+ * (`wss://relay.walletconnect.org`) and Verify (`https://verify.walletconnect.org`,
+ * `.com`) to `connect-src`, and Verify's attestation page to `frame-src` (the dapp registers the
+ * pairing there so phone wallets can show the site as verified). Its telemetry is off. Stellar
+ * Expert is only linked. Fonts are self-hosted (`public/fonts`). `frame-ancestors` cannot be set
  * from a meta tag; send it as a header from whatever hosts the build.
  *
  * Styles: `style-src 'self'` with no exception. The UI library is Base UI (shadcn's Base UI base),
@@ -33,7 +47,7 @@ const origin = (url: string) => new URL(url).origin;
  * (Radix modal layers through react-remove-scroll, sonner, vaul, shadcn's chart `ChartStyle`) are
  * not used for that reason; `pnpm e2e:web` and a preview check catch a regression.
  */
-function contentSecurityPolicy(relayUrl: string | undefined, shareOrigin: string | undefined): Plugin {
+function contentSecurityPolicy(relayUrl: string | undefined, shareOrigin: string | undefined, walletConnect: boolean): Plugin {
   const deployment = JSON.parse(
     readFileSync(fileURLToPath(new URL("../deployments/testnet.json", import.meta.url)), "utf-8"),
   ) as { rpcUrl: string; network: string };
@@ -43,13 +57,15 @@ function contentSecurityPolicy(relayUrl: string | undefined, shareOrigin: string
   const share = shareOrigin ? [origin(shareOrigin)] : relay;
   // Testnet only: the "Get test funds" card calls Friendbot to create a new account.
   const friendbot = deployment.network === "testnet" ? " https://friendbot.stellar.org" : "";
+  const wc = walletConnect ? WALLETCONNECT_CONNECT.map((o) => ` ${o}`).join("") : "";
   const policy = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self'",
     `img-src 'self' data: ${[...new Set(share)].join(" ")}`,
     "font-src 'self'",
-    `connect-src 'self' ${origin(deployment.rpcUrl)} ${relay.join(" ")}${friendbot}`,
+    `connect-src 'self' ${origin(deployment.rpcUrl)} ${relay.join(" ")}${friendbot}${wc}`,
+    ...(walletConnect ? [`frame-src ${WALLETCONNECT_FRAME.join(" ")}`] : []),
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -74,7 +90,7 @@ export default defineConfig(({ mode }) => {
       tanstackRouter({ target: "react", autoCodeSplitting: true, quoteStyle: "double", semicolons: true }),
       react(),
       tailwindcss(),
-      contentSecurityPolicy(env.VITE_RELAY_URL || undefined, env.VITE_SHARE_ORIGIN?.trim() || undefined),
+      contentSecurityPolicy(env.VITE_RELAY_URL || undefined, env.VITE_SHARE_ORIGIN?.trim() || undefined, !!env.VITE_WALLETCONNECT_PROJECT_ID?.trim()),
     ],
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     // stellar-sdk expects Node's `global`; the Buffer polyfill is installed in src/polyfills.ts.

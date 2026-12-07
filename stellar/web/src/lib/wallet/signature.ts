@@ -7,7 +7,7 @@
  * `postMessage` as a `Uint8Array` or as `{ type: "Buffer", data: number[] }`). Hex is accepted too.
  */
 
-import { Keypair } from "@stellar/stellar-sdk";
+import { Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 
 import { WalletError } from "./adapter";
 
@@ -73,4 +73,74 @@ export function checkedSignature(raw: unknown, message: string, address: string)
     throw new WalletError("The wallet's signature does not match your address. Check that the wallet uses the connected account, then try again.", "failed");
   }
   return bytesToBase64(bytes);
+}
+
+/** Networks a wallet may have signed for instead, with the name the user knows. */
+const OTHER_NETWORKS: readonly [string, string][] = [
+  [Networks.PUBLIC, "Mainnet"],
+  [Networks.TESTNET, "Testnet"],
+  [Networks.FUTURENET, "Futurenet"],
+];
+
+/**
+ * A `DecoratedSignature` field as bytes. Its shape differs across stellar-sdk versions: an XDR
+ * accessor method (older), a wrapper `{ value: Uint8Array }` (17.x), or the bytes themselves.
+ */
+type Field = (() => Uint8Array) | { value: Uint8Array } | Uint8Array;
+interface Accessors {
+  hint: Field;
+  signature: Field;
+}
+function field(s: Accessors, name: keyof Accessors): Uint8Array {
+  const v = s[name];
+  if (typeof v === "function") return Uint8Array.from(v.call(s));
+  if (v instanceof Uint8Array) return Uint8Array.from(v);
+  return Uint8Array.from(v.value);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** True when `tx` (parsed for some network) carries a valid signature of `address` over its hash. */
+function signedBy(signedXdr: string, passphrase: string, address: string): boolean {
+  const tx = TransactionBuilder.fromXDR(signedXdr, passphrase);
+  const kp = Keypair.fromPublicKey(address);
+  const hint = Uint8Array.from(kp.signatureHint());
+  const hash = tx.hash();
+  return tx.signatures.some((s) => {
+    const sig = s as unknown as Accessors;
+    return sameBytes(field(sig, "hint"), hint) && kp.verify(hash, Buffer.from(field(sig, "signature")));
+  });
+}
+
+/**
+ * A wallet's signed envelope, after checking it carries `address`'s signature for `passphrase`.
+ * Wallets that do not take a network (LOBSTR, for one) may sign for Mainnet: that is caught here
+ * and said plainly, instead of an opaque `tx_bad_auth` from the network after submitting.
+ */
+export function checkedTransaction(signedXdr: unknown, passphrase: string, address: string, wallet: string): string {
+  if (typeof signedXdr !== "string" || !signedXdr) throw new WalletError(`${wallet} returned no signed transaction. Try again.`, "failed");
+  let ok: boolean;
+  try {
+    ok = signedBy(signedXdr, passphrase, address);
+  } catch {
+    throw new WalletError(`${wallet} returned a transaction Sigmax cannot read. Update the wallet, then try again.`, "failed");
+  }
+  if (ok) return signedXdr;
+  const target = OTHER_NETWORKS.find(([p]) => p === passphrase)?.[1] ?? "this network";
+  for (const [other, label] of OTHER_NETWORKS) {
+    if (other === passphrase) continue;
+    try {
+      if (signedBy(signedXdr, other, address)) {
+        throw new WalletError(
+          `${wallet} signed this transaction for Stellar ${label}, but Sigmax runs on ${target}, so the network would refuse it. Nothing was sent. Switch ${wallet} to ${target}, or connect a wallet that supports ${target}.`,
+          "wrong-network",
+        );
+      }
+    } catch (e) {
+      if (e instanceof WalletError) throw e;
+    }
+  }
+  throw new WalletError(`${wallet} did not sign with the connected account. Check that it uses the account shown in Sigmax, then try again.`, "failed");
 }

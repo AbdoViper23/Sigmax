@@ -98,7 +98,9 @@ export function describeTxError(e: unknown, action: TxAction): TxProblem {
 
   if (e instanceof WalletError) {
     if (e.code === "rejected") return say(declined);
-    if (e.code === "unavailable") return say("No wallet answered. Open your wallet (Varial, formerly Freighter), unlock it, then try again.");
+    if (e.code === "unavailable") return say("No wallet answered. Open your wallet, unlock it, then try again.");
+    // Written for the user by the adapter: a wallet that signed for another network, or cannot do this.
+    if (e.code === "wrong-network" || e.code === "unsupported") return say(e.message);
   }
   if (/declin|reject|denied|cancell?ed by|user cancel/.test(d)) return say(declined);
   // Before the timeout rule: "not found" here is the account, not the transaction.

@@ -7,6 +7,9 @@ import { EmptyState } from "./states";
 import { WalletProblem } from "./WalletNotice";
 import { WalletButton } from "./WalletButton";
 
+/** The wallets Sigmax connects, in one line. */
+export const WALLETS_LINE = `Needs a Stellar wallet set to ${IS_TESTNET ? "Testnet" : "Mainnet"}: Varial (formerly Freighter), LOBSTR, xBull, Albedo or Hana.`;
+
 /**
  * For pages that need an account: says why, what wallet it takes, and offers the connect button in
  * place. A failed connection (no wallet installed, refused) is explained right under the button.
@@ -22,7 +25,7 @@ export function ConnectWalletState({ title, description }: { title: string; desc
         <div className="flex w-full max-w-md flex-col items-center gap-3">
           <WalletButton />
           {!wallet.error && (
-            <p className="text-xs text-muted-foreground">Needs a Stellar wallet: Varial (formerly Freighter), set to {IS_TESTNET ? "Testnet" : "Mainnet"}.</p>
+            <p className="text-xs text-muted-foreground">{WALLETS_LINE}</p>
           )}
           <WalletProblem />
         </div>

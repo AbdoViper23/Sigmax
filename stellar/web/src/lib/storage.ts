@@ -15,6 +15,10 @@ export const storageKeys = {
   signals: (leader: string) => `sigmax.signals.${leader}`,
   /** Set when the user chose "Disconnect": the app then does not reconnect the wallet on load. */
   walletDisconnected: "sigmax.wallet.disconnected",
+  /** The wallet the user connected last (a catalog id, `lib/wallet/catalog.ts`), for silent reconnect. */
+  walletId: "sigmax.wallet.id",
+  /** The address that wallet shared, for wallets that cannot be asked again without a prompt. */
+  walletAddress: "sigmax.wallet.address",
 } as const;
 
 export function loadList<T>(key: string): T[] {
@@ -46,6 +50,23 @@ export function writeFlag(key: string, on: boolean): void {
   try {
     if (on) localStorage.setItem(key, "1");
     else localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+export function readText(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function writeText(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch {
     // ignore
   }

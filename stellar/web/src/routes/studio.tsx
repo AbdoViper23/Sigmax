@@ -45,8 +45,8 @@ import {
   WIDE,
   type PublishInput,
 } from "@/lib/studio";
-import { INSTALL_URL } from "@/lib/wallet/freighter";
 import { useWallet } from "@/lib/wallet/context";
+import { walletInfo } from "@/lib/wallet/catalog";
 
 export const Route = createFileRoute("/studio")({
   head: titled("Studio"),
@@ -85,7 +85,8 @@ function GuestStudio() {
         <h2 className="text-base font-semibold">What you need</h2>
         <ul className="mt-2 flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">
           <li>
-            A Stellar wallet: <ExternalLink href={INSTALL_URL}>Varial (formerly Freighter)</ExternalLink>.
+            A Stellar wallet: <ExternalLink href={walletInfo("varial")!.installUrl}>Varial (formerly Freighter)</ExternalLink>, LOBSTR, xBull, Albedo or
+            Hana. Your private view (open trades, encrypted signal notes) needs a wallet that signs messages: Varial does; Albedo cannot.
           </li>
           <li>A classic account, with an address starting with G{IS_TESTNET ? ", on Testnet" : ""}.</li>
           {IS_TESTNET && (
