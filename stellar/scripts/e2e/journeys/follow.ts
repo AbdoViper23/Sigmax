@@ -246,8 +246,8 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   const zero = page.locator('[data-testid="signal-row"][data-copies="0"]');
   if ((await zero.count()) > 0) {
     if (!(await page.locator('[data-testid="zero-copies-note"]').count())) h.fail(where, "0-copy signals without the footnote");
-    // No empty bar track on a 0-copy row.
-    const bars = await zero.locator(".rounded-full.bg-muted").count();
+    // No empty bar track on a 0-copy row (a bar showing only skipped or failed vaults is fine).
+    const bars = await zero.locator(".rounded-full.bg-muted:not(:has(> div))").count();
     if (bars) h.fail(where, `${bars} empty bar(s) on 0-copy signal rows`);
   }
   for (const label of ["Commitment", "Commit transaction"]) if (!list.includes(label)) h.fail(where, `signal rows lack "${label}"`);
