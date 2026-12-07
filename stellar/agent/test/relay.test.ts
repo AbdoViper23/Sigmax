@@ -3,7 +3,7 @@ import { nativeToScVal, type xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { EnclaveError } from "../src/enclave.js";
-import { CIPHERTEXT_MISMATCH, RelayBusyError } from "../src/relay.js";
+import { CIPHERTEXT_MISMATCH, LEADER_NOT_APPROVED, RelayBusyError } from "../src/relay.js";
 import {
   CIPHERTEXT,
   COMMITMENT,
@@ -226,6 +226,101 @@ describe("pending pool", () => {
     relay.accept(COMMITMENT, CIPHERTEXT);
     expect((await settle(relay)).status).toBe("done");
     expect(enclave.submitSignal.mock.calls).toEqual([[COMMITMENT, CIPHERTEXT]]);
+  });
+
+  it("fails a committed signal of a leader Sigmax has not approved, without asking the enclave", async () => {
+    const chain = fakeChain();
+    const enclave = fakeEnclave();
+    const isApprovedLeader = vi.fn((_leader: string) => false);
+    const relay = makeRelay(chain, enclave, { isApprovedLeader });
+
+    relay.accept(COMMITMENT, CIPHERTEXT);
+    expect(await settle(relay)).toMatchObject({ status: "failed", error: LEADER_NOT_APPROVED, leader: LEADER, results: [] });
+    expect(isApprovedLeader).toHaveBeenCalledWith(LEADER);
+    expect(enclave.submitSignal).not.toHaveBeenCalled();
+    expect(enclave.authorize).not.toHaveBeenCalled();
+    expect(chain.vaultState).not.toHaveBeenCalled();
+    expect(chain.submit).not.toHaveBeenCalled();
+  });
+
+  it("fails a queued signal whose leader is removed before its run starts, and finishes the one under way", async () => {
+    const approved = new Set([LEADER]);
+    const chain = fakeChain();
+    const enclave = fakeEnclave();
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const signed = enclave.authorize.getMockImplementation()!;
+    enclave.authorize.mockImplementationOnce(async (input) => {
+      await gate;
+      return signed(input);
+    });
+    const relay = makeRelay(chain, enclave, { isApprovedLeader: (leader) => approved.has(leader) });
+    const second = commitmentOf(0xce);
+
+    relay.accept(COMMITMENT, CIPHERTEXT);
+    relay.accept(second, CIPHERTEXT);
+    await vi.waitFor(
+      () => {
+        expect(enclave.authorize).toHaveBeenCalledTimes(1);
+        expect(relay.get(second)!.status).toBe("executing");
+      },
+      { timeout: 5_000, interval: 5 },
+    );
+    approved.delete(LEADER);
+    release();
+
+    expect(await settle(relay)).toMatchObject({ status: "done", results: [expect.objectContaining({ status: "submitted" })] });
+    expect(await settle(relay, second)).toMatchObject({ status: "failed", error: LEADER_NOT_APPROVED, results: [] });
+    expect(enclave.submitSignal.mock.calls).toEqual([[COMMITMENT, CIPHERTEXT]]);
+    expect(chain.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs a refused signal once its leader is approved and the leader posts it again", async () => {
+    const approved = new Set<string>();
+    const enclave = fakeEnclave();
+    const relay = makeRelay(fakeChain(), enclave, { isApprovedLeader: (leader) => approved.has(leader) });
+    relay.accept(COMMITMENT, CIPHERTEXT);
+    expect(await settle(relay)).toMatchObject({ status: "failed", error: LEADER_NOT_APPROVED });
+
+    approved.add(LEADER);
+    relay.accept(COMMITMENT, CIPHERTEXT);
+    expect(await settle(relay)).toMatchObject({ status: "done", results: [expect.objectContaining({ status: "submitted" })] });
+    expect(enclave.submitSignal.mock.calls).toEqual([[COMMITMENT, CIPHERTEXT]]);
+  });
+
+  it("runs an approved leader's signal as before", async () => {
+    const enclave = fakeEnclave();
+    const relay = makeRelay(fakeChain(), enclave, { isApprovedLeader: (leader) => leader === LEADER });
+    relay.accept(COMMITMENT, CIPHERTEXT);
+    expect(await settle(relay)).toMatchObject({ status: "done", leader: LEADER });
+    expect(enclave.submitSignal.mock.calls).toEqual([[COMMITMENT, CIPHERTEXT]]);
+    expect(enclave.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes a run already handed to the enclave when its leader is removed, and refuses the leader's next signal", async () => {
+    const approved = new Set([LEADER]);
+    const chain = fakeChain();
+    const enclave = fakeEnclave();
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    const signed = enclave.authorize.getMockImplementation()!;
+    enclave.authorize.mockImplementationOnce(async (input) => {
+      await gate;
+      return signed(input);
+    });
+    const relay = makeRelay(chain, enclave, { isApprovedLeader: (leader) => approved.has(leader) });
+
+    relay.accept(COMMITMENT, CIPHERTEXT);
+    await vi.waitFor(() => expect(enclave.authorize).toHaveBeenCalledTimes(1), { timeout: 5_000, interval: 5 });
+    approved.delete(LEADER);
+    release();
+    expect(await settle(relay)).toMatchObject({ status: "done", results: [expect.objectContaining({ status: "submitted" })] });
+
+    const next = commitmentOf(0xcd);
+    relay.accept(next, CIPHERTEXT);
+    expect(await settle(relay, next)).toMatchObject({ status: "failed", error: LEADER_NOT_APPROVED, results: [] });
+    expect(enclave.submitSignal).toHaveBeenCalledTimes(1);
+    expect(chain.submit).toHaveBeenCalledTimes(1);
   });
 
   it("drops a ciphertext the leader did not commit, frees its slot, and runs the right one when it is posted", async () => {

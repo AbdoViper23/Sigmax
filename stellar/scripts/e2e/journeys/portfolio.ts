@@ -10,7 +10,7 @@
  * withdraw 5 USDC -> propose a new owner (confirmation dialog: full address and scam warning;
  * cancelled once with nothing sent, then confirmed) -> cancel the proposal -> Exit now: 5 XLM are
  * deposited in Node (no enclave runs, so no trade can buy any), shown first beside a mocked open
- * position (`page.route`; the portfolio row's "1 open trade" and the card's figures), then withdrawn
+ * position (`page.route`; the portfolio's "Your open trades" row, its link to the vault, and the card's figures), then withdrawn
  * and sold through the UI with "Also pause copying" (pause first, then two signatures); the vault's
  * XLM must be 0 and the wallet's USDC must grow by at least the minimum shown. The exit is then
  * posted to the relay (`POST /vaults/:vault/exits`); the deposited XLM is no copied trade, so the
@@ -129,10 +129,14 @@ export const portfolioJourney: Journey = {
         const t = (await rowNet.innerText()).replace(/\s+/g, " ").trim();
         expect(/^-?[\d,]+\.\d+ USDC/.test(t), `the row's net deposited reads "${t}", not an amount in USDC first`);
       }
-      // Open trades are private until the owner unlocks them (round 3, decision 1).
+      // Open trades come first, in one section, private until the owner unlocks them.
+      const openSection = page.locator('[data-testid="portfolio-open-trades"]');
+      expect((await openSection.count()) === 1, "the portfolio has no \"Your open trades\" section");
+      const box = { open: await openSection.boundingBox(), vaults: await page.locator('[data-testid="vault-list"]').boundingBox() };
+      expect(!!box.open && !!box.vaults && box.open.y < box.vaults.y, "\"Your open trades\" is not above the vaults");
       expect((await page.locator('[data-testid="portfolio-private-off"]').count()) === 1, "the portfolio does not offer to show the owner's open trades");
-      const openFig = ((await row.locator('[data-testid="row-open-figure"] dd').innerText().catch(() => "")) ?? "").trim();
-      expect(openFig === "Private", `the row's open trades read "${openFig}" before unlocking`);
+      // One home for open trades: the vault rows no longer count them.
+      expect((await page.locator('[data-testid="row-open-figure"], [data-testid="row-open-trades"]').count()) === 0, "a vault row still counts its open trades");
       await step("list");
 
       // 2. The vault page: verified, balances read.
@@ -556,14 +560,20 @@ async function exitNow(
   where = "portfolio 1280px open trade (mocked)";
   setWhere(where);
   await page.goto(`${h.baseUrl}/portfolio`, { waitUntil: "domcontentloaded" });
-  // The session from the vault page is still open in this tab: the row counts the open trade.
-  const badge = page.locator(`[data-testid="vault-row"][data-vault="${vault}"] [data-testid="row-open-trades"]`);
-  await badge.waitFor({ timeout: 30_000 }).catch(() => fail('the portfolio row does not say "1 open trade"'));
-  if ((await badge.count()) && (await badge.innerText()).trim() !== "1 open trade") fail(`the row's badge reads "${await badge.innerText()}"`);
-  const openFig = ((await page.locator(`[data-testid="vault-row"][data-vault="${vault}"] [data-testid="row-open-figure"] dd`).innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
-  if (openFig !== "1 (XLM)") fail(`the row's open trades read "${openFig}", not "1 (XLM)"`);
+  // The session from the vault page is still open in this tab: "Your open trades" lists the trade,
+  // and its row links to its vault (where Exit now lives).
+  const openRow = page.locator(`[data-testid="portfolio-open-trades"] [data-testid="portfolio-open-trade"][data-vault="${vault}"][data-asset="XLM"]`);
+  await openRow.waitFor({ timeout: 30_000 }).catch(() => fail("\"Your open trades\" does not list the XLM trade"));
+  if ((await page.locator('[data-testid="portfolio-open-trade"]').count()) !== 1) fail(`"Your open trades" lists ${await page.locator('[data-testid="portfolio-open-trade"]').count()} trades, expected 1`);
+  if (await page.locator('[data-testid="portfolio-open-trades"] [data-testid="exit-now"]').count()) fail("\"Your open trades\" offers Exit now (the vault page is its one home)");
+  const rowText = ((await openRow.innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+  for (const want of ["XLM", "Avg entry", "Now", "Change"]) if (!rowText.includes(want)) fail(`the open trade row lacks "${want}": ${rowText.slice(0, 200)}`);
   if (!/^Bearer \S+/.test(openAuth)) fail("open positions were asked for without the owner's session");
-  await page.goto(`${h.baseUrl}/portfolio/${vault}`, { waitUntil: "domcontentloaded" });
+  await step("portfolio-open-trades");
+  const vaultLink = openRow.locator('[data-testid="portfolio-open-trade-vault"]');
+  if (!(await vaultLink.getAttribute("href"))?.endsWith(`/portfolio/${vault}`)) fail("the open trade row does not link to its vault");
+  await vaultLink.click();
+  await page.waitForURL(`**/portfolio/${vault}`, { timeout: 15_000 }).catch(() => fail(`the open trade's vault link went to ${page.url()}`));
   const card = page.locator('[data-testid="vault-position"][data-asset="XLM"]');
   await card.waitFor({ timeout: 60_000 }).catch(() => fail("the mocked open trade has no card"));
   await page.waitForFunction(() => !document.querySelector('main [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);

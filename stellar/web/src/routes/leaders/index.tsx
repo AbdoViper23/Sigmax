@@ -74,7 +74,7 @@ function LeadersPage() {
         />
       ) : (
         <div className="flex flex-col gap-6">
-          <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+          <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:justify-between">
             <Field className="w-full md:max-w-sm">
               <FieldLabel htmlFor="leader-search" className="sr-only">
                 Search leaders by address

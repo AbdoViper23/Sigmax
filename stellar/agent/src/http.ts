@@ -28,6 +28,17 @@
  *                              the leader's encrypted notebook (see `notebook.ts`), with its session token
  *   GET  /leaders/:address/identity
  *                              the leader's domain verified by stellar.toml (see `identity.ts`)
+ *   GET  /roles/:address       { address, leader, admin }: whether Sigmax approved the address as a
+ *                              leader, and whether it is the admin (see `leaders.ts`); public
+ *   POST /applications         { name, contact, style } with the applicant's session token: apply
+ *                              to lead -> 201 application (400 on a field, 409 when one is pending
+ *                              or the address is approved)
+ *   GET  /applications/:address
+ *                              that address's application or null, with its session token
+ *   GET  /admin/applications   { pending, decided, approved }, with the admin's session token
+ *   POST /admin/leaders/:address
+ *                              { action: approve | reject | remove } with the admin's session
+ *                              token -> { approved }
  *   GET  /l/:address, /l/:address/og.png  (and HEAD)
  *                              link-preview page and image for a leader (see `share.ts`): HTML and
  *                              PNG, not JSON, with no CORS headers
@@ -42,20 +53,26 @@
  * (`shareRateLimit`): link-preview crawlers fetch in bursts and must not use up readers' reads.
  * The session routes have a fourth (`sessionRateLimit`), notebook writes a bucket per leader
  * address (`notebookRateLimit`) besides the read bucket of the remote address, and exit records a
- * bucket per remote address (`exitRateLimit`): each one costs the relay RPC reads.
+ * bucket per remote address (`exitRateLimit`): each one costs the relay RPC reads. Applications and
+ * the admin's decisions use the session bucket, the role and application reads the read bucket,
+ * and each new application also a slow bucket per remote address (`applyRateLimit`, per hour).
  *
  * Sessions. `Authorization: Bearer <token>` (from `POST /sessions/:address`) names the caller's
  * address; a missing, expired or forged token is the same as none. A token gives no role by
- * itself: each route checks the address against the one it serves (the leader, or the vault's
- * owner). Every answer that depends on it, and every session, notebook and exit answer, is sent
- * `cache-control: no-store`. The session, notebook and exit routes require
- * `content-type: application/json` on POST and PUT, as `POST /signals` does.
+ * itself: each route checks the address against the one it serves (the leader, the vault's owner,
+ * the applicant or the admin). Every answer that depends on it, and every session, notebook, exit,
+ * application and admin answer, is sent `cache-control: no-store`. The session, notebook, exit,
+ * application and admin routes require `content-type: application/json` on POST and PUT, as
+ * `POST /signals` does.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { StrKey } from "@stellar/stellar-sdk";
+
 import type { ExitRecorder } from "./exits.js";
 import type { IdentityVerifier } from "./identity.js";
+import type { Decision, LeaderBook } from "./leaders.js";
 import { MAX_NOTEBOOK_BYTES, type Notebooks } from "./notebook.js";
 import { publicJob } from "./outcomes.js";
 import type { ReadApi } from "./read-api.js";
@@ -131,39 +148,53 @@ export interface ApiOptions {
    * Keeps throwaway keys from filling the relay's disk.
    */
   isLeader?: (address: string) => boolean;
+  /**
+   * Approved leaders and applications (`leaders.ts`): `GET /roles/:address`, and with `sessions`
+   * the application and admin routes. Absent, those paths answer 404.
+   */
+  leaderBook?: Pick<LeaderBook, "isApproved" | "isAdmin" | "apply" | "applicationOf" | "list" | "decide">;
+  /**
+   * Limits new applications per remote address (default: unlimited). Only a valid application
+   * that would be stored spends from it, so a typo or a duplicate costs nothing.
+   */
+  applyRateLimit?: RateLimiter;
 }
 
 /**
- * A token bucket per key: `perMinute` requests at once, refilled evenly over a minute.
+ * A token bucket per key: `perWindow` requests at once, refilled evenly over `windowMs` (default a
+ * minute, so `perWindow` is per minute).
  *
- * A bucket counts credit in units of 1/60000 of a request, the amount one millisecond refills at
- * one request per minute, so the arithmetic stays in whole numbers.
+ * A bucket counts credit in units of 1/`windowMs` of a request, the amount one millisecond refills
+ * at one request per window, so the arithmetic stays in whole numbers.
  */
 export class RateLimiter {
   private readonly buckets = new Map<string, { credit: number; at: number }>();
   private readonly capacity: number;
   private sweptAt = 0;
 
-  constructor(private readonly perMinute: number) {
-    this.capacity = perMinute * MINUTE_MS;
+  constructor(
+    private readonly perWindow: number,
+    private readonly windowMs: number = MINUTE_MS,
+  ) {
+    this.capacity = perWindow * windowMs;
   }
 
   /** Spend one request of `key`. False when it has less than one left. */
   take(key: string, now = Date.now()): boolean {
     this.sweep(now);
     const bucket = this.buckets.get(key) ?? { credit: this.capacity, at: now };
-    const credit = Math.min(this.capacity, bucket.credit + (now - bucket.at) * this.perMinute);
-    const allowed = credit >= MINUTE_MS;
-    this.buckets.set(key, { credit: allowed ? credit - MINUTE_MS : credit, at: now });
+    const credit = Math.min(this.capacity, bucket.credit + (now - bucket.at) * this.perWindow);
+    const allowed = credit >= this.windowMs;
+    this.buckets.set(key, { credit: allowed ? credit - this.windowMs : credit, at: now });
     return allowed;
   }
 
-  /** Once a minute, drop the buckets idle for a minute: they are full again, the same as absent. */
+  /** Once a window, drop the buckets idle for a window: they are full again, the same as absent. */
   private sweep(now: number): void {
-    if (now - this.sweptAt < MINUTE_MS) return;
+    if (now - this.sweptAt < this.windowMs) return;
     this.sweptAt = now;
     for (const [key, bucket] of this.buckets) {
-      if (now - bucket.at >= MINUTE_MS) this.buckets.delete(key);
+      if (now - bucket.at >= this.windowMs) this.buckets.delete(key);
     }
   }
 }
@@ -279,6 +310,56 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
         const body = JSON.parse(await req.body()) as unknown;
         const out = await opts.exits.record(vault, viewer, body);
         return reply(out.status, out.body);
+      }
+
+      const book = opts.leaderBook;
+      const roles = book ? /^\/roles\/([^/]+)$/.exec(path) : null;
+      if (roles && book) {
+        if (req.method !== "GET") return reply(405, { error: "use GET" });
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        const address = decodeURIComponent(roles[1]!);
+        if (!StrKey.isValidEd25519PublicKey(address)) return reply(400, { error: "not a G... account address" });
+        return reply(200, { address, leader: book.isApproved(address), admin: book.isAdmin(address) });
+      }
+      if (book && opts.sessions && path === "/applications") {
+        personal = true;
+        if (req.method !== "POST") return reply(405, { error: "use POST" });
+        if (opts.sessionRateLimit && !opts.sessionRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        if (!isJson(req.contentType)) return reply(415, { error: "content-type must be application/json" });
+        if (viewer === null) return reply(401, { error: "applying needs your session: sign in with your wallet" });
+        const admit = opts.applyRateLimit ? () => opts.applyRateLimit!.take(req.ip) : undefined;
+        const out = await book.apply(viewer, JSON.parse(await req.body()) as unknown, admit);
+        return out.ok ? reply(201, out.value) : reply(out.status, { error: out.error });
+      }
+      const application = book && opts.sessions ? /^\/applications\/([^/]+)$/.exec(path) : null;
+      if (application && book) {
+        personal = true;
+        if (req.method !== "GET") return reply(405, { error: "use GET" });
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        const address = decodeURIComponent(application[1]!);
+        if (viewer === null || viewer !== address) return reply(401, { error: "an application is served only to its address: sign in with that wallet" });
+        return reply(200, book.applicationOf(address));
+      }
+      if (book && opts.sessions && path === "/admin/applications") {
+        personal = true;
+        if (req.method !== "GET") return reply(405, { error: "use GET" });
+        if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        if (viewer === null) return reply(401, { error: "sign in with the admin's wallet" });
+        if (!book.isAdmin(viewer)) return reply(403, { error: "only the Sigmax admin reads applications" });
+        return reply(200, book.list());
+      }
+      const decision = book && opts.sessions ? /^\/admin\/leaders\/([^/]+)$/.exec(path) : null;
+      if (decision && book) {
+        personal = true;
+        if (req.method !== "POST") return reply(405, { error: "use POST" });
+        if (opts.sessionRateLimit && !opts.sessionRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        if (!isJson(req.contentType)) return reply(415, { error: "content-type must be application/json" });
+        if (viewer === null) return reply(401, { error: "sign in with the admin's wallet" });
+        if (!book.isAdmin(viewer)) return reply(403, { error: "only the Sigmax admin decides on leaders" });
+        const body = JSON.parse(await req.body()) as { action?: unknown } | null;
+        // `decide` checks the action itself.
+        const out = await book.decide(decodeURIComponent(decision[1]!), body?.action as Decision);
+        return out.ok ? reply(200, { approved: out.value }) : reply(out.status, { error: out.error });
       }
 
       const identity = req.method === "GET" ? opts.identity?.route(path) : undefined;

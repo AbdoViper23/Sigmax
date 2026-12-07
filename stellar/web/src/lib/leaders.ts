@@ -27,11 +27,6 @@ export const LEADER_SORTS: { value: LeaderSort; label: string }[] = [
 
 export const isLeaderSort = (v: unknown): v is LeaderSort => v === "followers" || v === "funds" || v === "recent";
 
-/** The leader profile's tabs, in order; the first is the default (left out of the URL). */
-export const LEADER_TABS = ["trades", "signals", "trust", "costs"] as const;
-export type LeaderTab = (typeof LEADER_TABS)[number];
-export const isLeaderTab = (v: unknown): v is LeaderTab => (LEADER_TABS as readonly unknown[]).includes(v);
-
 const time = (iso: string | null) => (iso ? Date.parse(iso) || 0 : 0);
 const cmpBig = (a: string, b: string) => {
   const x = BigInt(a);
@@ -67,16 +62,6 @@ export function fundsShare(list: readonly LeaderSummary[]): Map<string, number> 
 }
 
 // -- signals -------------------------------------------------------------------------------------
-
-/**
- * The heading of a leader's signal list: "Latest 20 of 26 signals" when the relay lists only the
- * latest of them, else "26 signals" ("all" is said only when every signal is listed). Without a
- * total, the count of those shown.
- */
-export function signalsHeading(shown: number, total?: number): string {
-  if (total !== undefined && total > shown) return `Latest ${shown.toLocaleString("en-US")} of ${plural(total, "signal")}`;
-  return plural(shown, "signal");
-}
 
 const isReason = (code: string): code is ReasonCode => Object.prototype.hasOwnProperty.call(REASON_TEXT, code);
 
@@ -114,22 +99,6 @@ export function reasonsLine(s: Pick<LeaderSignal, "reasons"> & Partial<Pick<Lead
     return missed > 0 && s.reasons === undefined ? "Reason not recorded: Sigmax kept no outcome for this older signal." : null;
   }
   return `Why vaults did not copy it: ${parts.map((p) => `${reasonText(p.reason, "public")} (${plural(p.count, "vault")})`).join("; ")}.`;
-}
-
-/**
- * Vaults that skipped or failed, over the signals the relay ran itself, and the newest such
- * signal, for the list's lead line ("2 copies were not made: see Signal 7"). Null when there are none.
- */
-export function notCopied(signals: readonly LeaderSignal[]): { count: number; first: LeaderSignal } | null {
-  let count = 0;
-  let first: LeaderSignal | null = null;
-  for (const s of signals) {
-    const n = (s.vaults.skipped ?? 0) - heldNoneOf(s) + (s.vaults.failed ?? 0);
-    if (s.vaults.source !== "relay" || n === 0) continue;
-    count += n;
-    first ??= s;
-  }
-  return first ? { count, first } : null;
 }
 
 /**
@@ -215,21 +184,7 @@ export function signalScale(signals: readonly LeaderSignal[]): number {
   return Math.max(1, ...signals.map((s) => s.vaults.submitted + (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0)));
 }
 
-/** One square per signal, oldest first whatever the input order (sorted by seq): copied by at least one vault or not. */
-export function signalStrip(signals: readonly LeaderSignal[]): { seq: number; copied: boolean }[] {
-  return [...signals].sort((a, b) => a.seq - b.seq).map((s) => ({ seq: s.seq, copied: !signalOutcome(s).zero }));
-}
-
 // -- trades --------------------------------------------------------------------------------------
-
-/**
- * The signal a copied trade came from, as "Signal 6": the relay's own number (`signalSeq`) first,
- * then `fallback` (for example the profile's map of listed signals); undefined when neither knows.
- */
-export function tradeSignalLabel(t: Pick<CopiedTrade, "signal" | "signalSeq">, fallback?: (commitment: string) => string | undefined): string | undefined {
-  if (typeof t.signalSeq === "number" && Number.isSafeInteger(t.signalSeq) && t.signalSeq >= 0) return `Signal ${t.signalSeq}`;
-  return fallback?.(t.signal);
-}
 
 export interface TradeView {
   /** "Buy" when the vault spent USDC (or another quote), "Sell" when it received it. */

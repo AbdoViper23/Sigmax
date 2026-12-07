@@ -640,9 +640,3 @@ export function openItems(positions: readonly VaultPosition[] | null | undefined
   }
   return items;
 }
-
-/** The assets of a vault's open trades, by ticker ("XLM"). */
-export const symbolsOfOpen = (positions: readonly VaultPosition[] | null | undefined): string[] => [...new Set((positions ?? []).filter((p) => p.state === "open").map(assetSymbol))];
-
-/** How many open trades a vault is in (relay positions only: a plain holding is not a trade). */
-export const openTradeCount = (positions: readonly VaultPosition[] | null | undefined): number => (positions ?? []).filter((p) => p.state === "open").length;

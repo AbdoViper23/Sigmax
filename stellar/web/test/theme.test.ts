@@ -21,6 +21,8 @@ for (const sel of [":root", ".dark"] as const) {
       ["muted-foreground", "background"], ["muted-foreground", "card"], ["muted-foreground", "muted"],
       ["primary-foreground", "primary"], ["primary-foreground", "primary-hover"],
       ["accent-foreground", "accent"], ["destructive-foreground", "destructive"],
+      // Error text (invalid field labels, destructive alerts) sits on the page as well as on cards.
+      ["danger", "background"],
     ];
     it.each(text)("%s on %s is at least 4.5:1", (fg, bg) => {
       expect(contrast(need(fg), need(bg))).toBeGreaterThanOrEqual(4.5);

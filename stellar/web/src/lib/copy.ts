@@ -82,7 +82,7 @@ export const FEE_NOTES = {
     fee ? `Before the ${fee} pool fee an exit pays: it is not taken yet.` : `Before the pool's fee an exit pays (${POOL_FEE}): it is not taken yet.`,
 } as const;
 
-/** What copying costs, true today. Show once per page: landing "For followers", follow Review, leader trust panel. */
+/** What copying costs, true today. Show once per page: landing "For followers", follow Review. */
 export const FEES = {
   /** One line for tight spaces. */
   line: `No Sigmax fee and no leader profit share today. Each copied swap pays the pool's fee (${POOL_FEE}).`,
@@ -93,16 +93,6 @@ export const FEES = {
   ],
 } as const;
 
-// -- what the vault guarantees -------------------------------------------------------------------
-
-/** Enforced by the follower's vault contract, not by anyone's word. */
-export const VAULT_GUARANTEES = [
-  "Your funds stay in a vault you own. Neither the leader nor Sigmax can withdraw them.",
-  "Your limits live in that vault on-chain, and it refuses any trade outside them.",
-  COPY_TERMS.sellBackSentence,
-  "No lockup: pause copying or withdraw at any time.",
-] as const;
-
 // -- what can go wrong ---------------------------------------------------------------------------
 
 export type RiskId = "losses" | "no-stop" | "software" | "admin" | "stops" | "audit" | "network";
@@ -112,7 +102,7 @@ export interface Risk {
   title: string;
   /** The full explanation (network page). */
   body: string;
-  /** One sentence (review step, trust panel). */
+  /** One sentence (review step). */
   short: string;
 }
 
@@ -164,9 +154,6 @@ export const RISKS: readonly Risk[] = [
     short: IS_TESTNET ? "This is Stellar Testnet: assets here have no value." : "This is Stellar Mainnet: real funds are at risk.",
   },
 ];
-
-/** The risks that are about trusting Sigmax itself (not the leader): the leader profile's "Not proven yet". */
-export const TRUST_RISKS: RiskId[] = ["software", "admin", "stops", "audit", "network"];
 
 // -- status line ---------------------------------------------------------------------------------
 

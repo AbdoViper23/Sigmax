@@ -10,6 +10,9 @@ import { ExternalLink } from "@/components/sigmax/ExternalLink";
 import { Hint } from "@/components/sigmax/Hint";
 import { PageAction } from "@/components/sigmax/PageAction";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
+import { RoleCheckFailed } from "@/components/sigmax/RoleCheckFailed";
+import { LoadingState } from "@/components/sigmax/states";
+import { ApplyToLead } from "@/components/studio/ApplyToLead";
 import { CloseDialog, type CloseRequest } from "@/components/studio/CloseDialog";
 import { RecentSignals, RecordStats } from "@/components/studio/LeaderRecord";
 import { initialPublishInput, PublishForm } from "@/components/studio/PublishForm";
@@ -28,7 +31,7 @@ import { useMediaQuery, WIDE } from "@/lib/media";
 import { useNotebook, type SignalNote } from "@/lib/notebook";
 import { assetSymbol, POSITIONS_LIMIT, useLeaderPositions } from "@/lib/positions";
 import { cn } from "@/lib/utils";
-import { useRegistryKeys } from "@/lib/queries";
+import { useRegistryKeys, useRoles } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import {
   finishedCount,
@@ -55,29 +58,52 @@ export const Route = createFileRoute("/studio")({
   component: StudioPage,
 });
 
+/**
+ * By the connected wallet's role (`useRoles`): an approved leader gets the studio; any other
+ * wallet applies to lead; a guest sees the preview. While the role is unknown (loading, or the
+ * relay did not answer) neither the studio nor the Apply form shows.
+ */
 function StudioPage() {
   const wallet = useWallet();
+  const roles = useRoles(wallet.address);
+  const address = wallet.address;
   return (
     <Page>
-      {/* Keyed by the account: another account starts from its own history, with no run of the last one. */}
-      {wallet.address ? (
-        <Studio key={wallet.address} address={wallet.address} />
-      ) : (
+      {!address ? (
         <>
           <StudioHeader />
           <GuestStudio />
+        </>
+      ) : roles.leader ? (
+        // Keyed by the account: another account starts from its own history, with no run of the last one.
+        <Studio key={address} address={address} />
+      ) : (
+        <>
+          <StudioHeader plain />
+          {roles.loading ? (
+            <LoadingState label="Checking your role…" rows={2} className="max-w-xl" />
+          ) : roles.error ? (
+            <RoleCheckFailed address={address} />
+          ) : (
+            <ApplyToLead key={address} address={address} rolesFailed={roles.refreshFailed} />
+          )}
         </>
       )}
     </Page>
   );
 }
 
-/** The page's header; a connected leader also gets Share (their link, in a dialog) and their public page. */
-function StudioHeader({ address, share }: { address?: string; share?: ReactNode }) {
+/**
+ * The page's header; a connected leader also gets Share (their link, in a dialog) and their public
+ * page. `plain`: the title alone (a wallet that is not a leader).
+ */
+function StudioHeader({ address, share, plain = false }: { address?: string; share?: ReactNode; plain?: boolean }) {
   return (
     <PageHeader
       title="Studio"
-      description="Publish a sealed signal, watch each follower's vault copy it, close your open trades, and share your link so people can follow you."
+      description={
+        plain ? undefined : "Publish a sealed signal, watch each follower's vault copy it, close your open trades, and share your link so people can follow you."
+      }
       media={address ? <AddressAvatar address={address} size={44} className="mt-1 hidden rounded-xl sm:block" /> : undefined}
       actions={
         address ? (
@@ -98,7 +124,7 @@ function StudioHeader({ address, share }: { address?: string; share?: ReactNode 
 function GuestStudio() {
   return (
     <div className="flex flex-col gap-8">
-      <ConnectWalletState title="Connect your wallet to publish" description="No sign-up: your Stellar address is your leader identity." />
+      <ConnectWalletState title="Connect a wallet to apply" description="Leaders Sigmax approved publish here. Your Stellar address is your identity." />
       <div className={cardClass} data-testid="studio-needs">
         <h2 className="text-base font-semibold">What you need</h2>
         <ul className="mt-2 flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">

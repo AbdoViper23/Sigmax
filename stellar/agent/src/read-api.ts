@@ -3,11 +3,14 @@
  * computed from the indexer's event history and vault snapshot. Nothing here touches the RPC: a
  * request is answered from memory.
  *
- *   GET /leaders                  every leader with its stats
+ *   GET /leaders                  every leader Sigmax lists (`isListed`: the approved leaders of
+ *                                 `leaders.ts`), with its stats
  *   GET /leaders/:address         one leader's stats, recent signals and recent copied trades of
- *                                 finished positions, and its domain identity as last checked (see
- *                                 `identity.ts`); with that leader's session, also `holdings` and
- *                                 the trades of its open positions
+ *                                 finished positions, its domain identity as last checked (see
+ *                                 `identity.ts`) and whether Sigmax lists it (`listed`); with that
+ *                                 leader's session, also `holdings` and the trades of its open
+ *                                 positions. A leader not listed is still served here, as are its
+ *                                 positions and its followers' vaults: they keep working
  *   GET /leaders/:address/positions?state=closed
  *                                 the leader's finished positions (`positions.ts`), at most 200;
  *                                 public. Each says how it ended (`endedBy`): those a signal ended
@@ -157,6 +160,8 @@ export interface LeaderDetail extends LeaderSummary {
   homeDomain: string | null;
   /** True when that domain's stellar.toml lists the address in `ACCOUNTS`. False until checked. */
   verified: boolean;
+  /** Whether `GET /leaders` lists the leader; absent when the relay keeps no list (every leader is). */
+  listed?: boolean;
   /** Every signal of the leader: the same as `signals`. `recentSignals` lists the newest of them. */
   signalsTotal: number;
   /** Closed leader positions a signal ended (see the file comment). */
@@ -282,6 +287,8 @@ export interface ReadApiOptions {
   owners?: Pick<OwnerLookup, "ownerOf">;
   /** A pool's fee in basis points from the deployment (`poolFeeBps`); absent, every fee is null. */
   feeBpsOf?: (pool: string) => number | null;
+  /** True for a leader `GET /leaders` lists (the approved ones); absent, every leader is listed. */
+  isListed?: (address: string) => boolean;
 }
 
 /** A read route's handler: an answer, or a promise of one for routes that check a vault's owner. */
@@ -309,7 +316,7 @@ export class ReadApi {
    */
   route(path: string, query: URLSearchParams, viewer: string | null = null): ReadHandler | undefined {
     if (path === "/index/status") return () => ({ status: 200, body: this.status() });
-    if (path === "/leaders") return this.gate(() => ({ status: 200, body: this.leaders() }));
+    if (path === "/leaders") return this.gate(() => ({ status: 200, body: this.listedLeaders() }));
     let m = /^\/leaders\/([^/]+)$/.exec(path);
     if (m) {
       const address = decodeURIComponent(m[1]!);
@@ -455,6 +462,12 @@ export class ReadApi {
     );
   }
 
+  /** The leaders `GET /leaders` serves: every one, or only those `isListed` approves. */
+  listedLeaders(): LeaderSummary[] {
+    const { isListed } = this.o;
+    return isListed ? this.leaders().filter((l) => isListed(l.address)) : this.leaders();
+  }
+
   /** One leader's detail; `own` (the leader's own session) adds `holdings` and its open positions' trades. */
   leader(address: string, own = false): LeaderDetail {
     const { store } = this.o;
@@ -482,6 +495,7 @@ export class ReadApi {
       ...summary,
       homeDomain: identity?.homeDomain ?? null,
       verified: identity?.verified ?? false,
+      ...(this.o.isListed ? { listed: this.o.isListed(address) } : {}),
       signalsTotal: summary.signals,
       ...this.finishedOf(address),
       recentSignals,

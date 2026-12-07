@@ -12,7 +12,7 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 
 ## What is built
 
-782 automated tests: 106 contract, 117 enclave, 22 client, 271 agent, 266 web, plus a live Testnet read test (`cargo test -- --ignored live_`) and headless browser journeys (`pnpm e2e:web`).
+871 automated tests: 106 contract, 117 enclave, 22 client, 344 agent, 282 web, plus a live Testnet read test (`cargo test -- --ignored live_`) and headless browser journeys (`pnpm e2e:web`).
 
 | Part | Path | What it does | Tests |
 | --- | --- | --- | --- |
@@ -22,8 +22,8 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 | Vault factory | `contracts/vault-factory` | Deploys vaults from a fixed Wasm hash and keeps an on-chain index of them. Admin, upgrades and the code new vaults use change only after a timelock | 18 |
 | Enclave | `enclave` (Rust) | Decrypts sealed signals, checks them against their commitments, sizes each vault's trade, builds and signs the Soroban authorization. Reads all chain state from Stellar RPC itself, needs an API token, signs only for official vaults and pinned pools, refuses pools far from the oracle, plans one fair budget per signal. Never returns or logs the signal | 117 |
 | Client | `client` (TS) | Signal sealing, contract encoding, RPC reads, swap authorization, vault verification | 22 |
-| Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees, retries failed vaults, serves vaults in random order, optionally from parallel channel accounts). Also a read-only index of leaders, signals, vaults, copied trades and positions (open and finished trades), per-leader share pages, the SEP-1 domain check, wallet-signed sessions (SEP-53), each leader's encrypted notebook, and verified owner exits | 271 |
-| Web app | `web` (React) | Leaders directory and profiles with finished trades, follow flow, portfolio and vault controls with private open trades and Exit now, leader studio (seal and publish, private open trades with Close now, encrypted signal notes), network transparency page. See [Web app](#web-app) | 266, plus e2e journeys |
+| Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees, retries failed vaults, serves vaults in random order, optionally from parallel channel accounts). Also a read-only index of leaders, signals, vaults, copied trades and positions (open and finished trades), per-leader share pages, the SEP-1 domain check, wallet-signed sessions (SEP-53), each leader's encrypted notebook, and verified owner exits | 344 |
+| Web app | `web` (React) | Leaders directory and profiles with finished trades, follow flow, portfolio and vault controls with private open trades and Exit now, leader studio (seal and publish, private open trades with Close now, encrypted signal notes), network transparency page. See [Web app](#web-app) | 282, plus e2e journeys |
 | Scripts | `scripts` | Deploy, register the enclave, verify the deployment, align the Testnet pool, end-to-end demo, 50-vault load test, channel accounts, web smoke and e2e journeys | |
 
 Cross-checks that matter:
@@ -98,6 +98,8 @@ cd stellar && pnpm install
 stellar keys generate sigmax-relayer --network testnet --fund
 RELAYER_SECRET=$(stellar keys show sigmax-relayer) pnpm agent
 
+# The relay copies approved leaders only: approve the leader the demo or the load test signs
+# with first (SIGMAX_SEED_LEADERS before the leaders file exists, or Approve on /admin)
 # Testnet pools drift from the oracle: align the demo pool, then run the whole flow
 pnpm align-pool --execute
 pnpm demo
@@ -137,6 +139,9 @@ Service settings that matter:
 | `AGENT_SESSION_RATE_LIMIT_PER_MIN` | agent | Session challenge and sign-in requests per address per minute (default 20). |
 | `AGENT_EXIT_RATE_LIMIT_PER_MIN` | agent | `POST /vaults/:vault/exits` requests per address per minute (default 20). |
 | `AGENT_NOTEBOOK_WRITES_PER_MIN`, `AGENT_MAX_NOTEBOOKS` | agent | Notebook writes per leader per minute (default 20) and most notebooks kept (default 2000). |
+| `SIGMAX_ADMIN` | agent | The address that reads applications and approves, rejects or removes leaders (default: the deployment's `admin`) |
+| `SIGMAX_SEED_LEADERS` | agent | Comma-separated leader addresses approved when the leaders file does not exist yet |
+| `AGENT_APPLY_RATE_LIMIT_PER_HOUR` | agent | New applications to lead accepted per IP per hour (default 3) |
 | `POSITION_DUST_USD` | agent | A position ends when what is left is worth less than this, 7-decimal USD (default 10000000, the enclave's $1 minimum trade; keep them equal). |
 | `VITE_RELAY_URL` | web | Relay base URL, inlined at build time and allowed in the build's CSP (default `http://127.0.0.1:8788`). |
 | `VITE_SHARE_ORIGIN` | web | Origin of leaders' share links, `<origin>/l/<address>` (default `VITE_RELAY_URL`). Set it when a proxy serves `/l/*` under another origin. See `web/.env.example`. |
@@ -153,13 +158,23 @@ Content-Security-Policy in production builds. Your wallet signs every transactio
 | Page | Path | What it does |
 | --- | --- | --- |
 | Landing | `/` | What Sigmax does, how a signal is sealed, committed and copied, what you trust, live network checks |
-| Leaders | `/leaders` | One card per leader: signals, vaults following, funds following, copied trades and last signal; search and sort |
-| Leader profile | `/leaders/<G-address>` | One leader's record: stats, then four tabs (`?tab=trades` (default), `signals`, `trust`, `costs`): finished trades with a running-total chart, entry and exit prices and results from the chain (never open trades); each signal and whether a vault copied it; what you trust; fees. Verified domain if any, share link |
+| Leaders | `/leaders` | One card per approved leader: signals, vaults following, funds following, copied trades and last signal; search and sort |
+| Leader profile | `/leaders/<G-address>` | One leader's record: stats, then History (Finished trades): each finished trade's entry, exit and result from the chain, with a running-total chart (never open trades). Verified domain if any, share link. A leader Sigmax does not list is marked Not listed and cannot be followed |
 | Follow | `/leaders/<G-address>/follow` | Pick a risk preset or set limits, review a worked example, create and fund your vault |
-| Portfolio | `/portfolio` | Your vaults, their balances and status, net deposited, open trades after you unlock |
+| Portfolio | `/portfolio` | Your open trades across all your vaults (after one signature), then your vaults, their balances and status, net deposited |
 | Vault | `/portfolio/<C-address>` | Balances, finished trades, and for the owner after one signature: open trades with Exit now (withdraw, then sell from the wallet), signals not copied and why. Deposit and withdraw, pause, edit limits, renew the copying period, hand over ownership |
-| Studio | `/studio` | For leaders: seal and publish an entry or a close, see every vault's result; after one unlock, your open trades with Close now and your signal details from an encrypted notebook; finished trades, your record, your share link |
+| Studio | `/studio` | For approved leaders: seal and publish an entry or a close, see every vault's result; after one unlock, your open trades with Close now and your signal details from an encrypted notebook; finished trades, your record, your share link. Anyone else with a wallet applies to lead here |
+| Admin | `/admin` | For the Sigmax admin only: applications to lead, approve or reject; approved leaders, remove |
 | Network | `/network` | Live checks on top, then tabs that follow the URL hash: `#enclave`, `#contracts` (and `#governance`), `#market` (and `#indexer`), `#verify`, `#risks` |
+
+**Approved leaders.** Sigmax lists and relays only leaders its admin approved. Anyone with a wallet
+applies from the Studio (name, an X or Telegram link, one line about their trading, signed with the
+wallet); the admin decides on `/admin`. The list and the applications live in one file on the relay's
+server, `SIGMAX_DATA_DIR/leaders-<network>.json` (mode 0600; never on-chain, never in a public route; a
+file that cannot be read is moved aside and the seed applies again). Today the relay enforces it: a
+signal from an address that is not approved is never sent to the enclave, so no vault copies it, and
+the address is not listed. Removing a leader also stops their closing signals, so their followers exit
+those trades themselves (Exit now). The Signal Registry will enforce approval on-chain before mainnet.
 
 **Layout.** Light and dark themes: the app follows the system until you pick one with the header
 button, and remembers the choice (`sigmax.theme`); a small external script (`public/theme-init.js`)
@@ -225,8 +240,12 @@ answer 503 (`/index/status` and the identity check do not wait for it).
 
 | Route | Answers |
 | --- | --- |
-| `GET /leaders` | Every leader with its stats |
-| `GET /leaders/:address` | One leader's stats, recent signals and copied trades, and `homeDomain`/`verified` as last checked |
+| `GET /leaders` | Every approved leader with its stats |
+| `GET /leaders/:address` | One leader's stats, recent signals and copied trades, `homeDomain`/`verified` as last checked, and `listed` (approved) |
+| `GET /roles/:address` | `{ address, leader, admin }`: whether the address is an approved leader or the admin (public) |
+| `POST /applications` | Apply to lead: `{ name, contact, style }` (X or Telegram link), signed in with the applicant's wallet |
+| `GET /applications/:address` | That address's application and its status (its own session only) |
+| `GET /admin/applications`, `POST /admin/leaders/:address` | Applications and approved leaders; approve, reject or remove (the admin's session only) |
 | `GET /leaders/:address/identity` | `{ address, homeDomain, verified, checkedAt, reason? }`: verified only when the account's home domain lists the address under `ACCOUNTS` in its `stellar.toml` (SEP-1, both ways) |
 | `GET /vaults?owner=G...` | Factory vaults the account owns, with net deposited |
 | `GET /leaders/:address/positions?state=closed` | The leader's finished trades (public) |
@@ -251,7 +270,7 @@ public on Stellar itself, so the web app says so rather than promising more.
 End-to-end journeys (`scripts/e2e-web.ts`, Playwright with axe) drive a development build through a
 test wallet bridge that exists only in development builds; the secret stays in Node. Each step is
 screenshotted at 1280 and 390 px. The routes journey also visits every page in the dark theme. Helpers in
-`scripts/e2e/harness.ts` open a profile tab (`openTab`) or a folded section (`expandSection`) before
+`scripts/e2e/harness.ts` open a network tab (`openTab`) or a folded section (`expandSection`) before
 reading what is inside.
 
 ```bash

@@ -7,17 +7,13 @@ import {
   fundsShare,
   indexProgress,
   isIndexing,
-  notCopied,
   reasonsLine,
   heldNoneOf,
   rowScale,
   signalOutcome,
   signalReasons,
   signalScale,
-  signalStrip,
-  signalsHeading,
   sortLeaders,
-  tradeSignalLabel,
   tradeView,
   verifiedDomain,
   type LeaderIdentity,
@@ -72,15 +68,6 @@ describe("signals", () => {
     expect("plainPercent" in leaders).toBe(false);
   });
 
-  it("says 'Latest N of M' only when the list is partial, and works without a total", () => {
-    expect(signalsHeading(20, 26)).toBe("Latest 20 of 26 signals");
-    expect(signalsHeading(20, 20)).toBe("20 signals");
-    expect(signalsHeading(1)).toBe("1 signal");
-    // An older relay sends no signalsTotal: the count shown, never "all".
-    expect(signalsHeading(20, undefined)).toBe("20 signals");
-    expect(signalsHeading(200, 1_218)).toBe("Latest 200 of 1,218 signals");
-  });
-
   it("puts the relay's reason counts into words, and says nothing without them", () => {
     const s = signal({ submitted: 0, skipped: 3, failed: 1, source: "relay" }, { reasons: { price_band: 1, no_balance: 2, other: 1 } });
     expect(signalReasons(s).map((r) => [r.reason, r.count])).toEqual([
@@ -116,25 +103,6 @@ describe("signals", () => {
       ["held none", 2, "neutral"],
     ]);
     expect(signalOutcome(signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { reasons: { no_balance: 1 } })).headline).toBe("The vault held none to sell");
-    // Not a copy that was not made.
-    expect(notCopied([close])).toBeNull();
-  });
-
-  it("lists signals oldest first, copied when any vault copied", () => {
-    const list = [
-      signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }, { seq: 3 }),
-      signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { seq: 2 }),
-      signal({ submitted: 0, skipped: null, failed: null, source: "chain" }, { seq: 1 }),
-    ];
-    expect(signalStrip(list)).toEqual([
-      { seq: 1, copied: false },
-      { seq: 2, copied: false },
-      { seq: 3, copied: true },
-    ]);
-    // Same signals given oldest first: same result, input untouched.
-    const asc = [...list].reverse();
-    expect(signalStrip(asc).map((c) => c.seq)).toEqual([1, 2, 3]);
-    expect(asc.map((s) => s.seq)).toEqual([1, 2, 3]);
   });
 
   it("fills a relay-run row's bar against its own vaults, a chain-only row against the list (round 4)", () => {
@@ -145,19 +113,6 @@ describe("signals", () => {
     expect(rowScale(list[1]!, scale)).toBe(1);
     expect(rowScale(list[0]!, scale)).toBe(2);
     expect(rowScale(list[2]!, scale)).toBe(5);
-  });
-
-  it("counts copies not made over relay-run signals, newest first", () => {
-    const list = [
-      signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" }, { seq: 9 }),
-      signal({ submitted: 0, skipped: null, failed: null, source: "chain" }, { seq: 8 }),
-      signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { seq: 7 }),
-      signal({ submitted: 1, skipped: 1, failed: 1, source: "relay" }, { seq: 5 }),
-    ];
-    const m = notCopied(list)!;
-    expect(m.count).toBe(3);
-    expect(m.first.seq).toBe(7);
-    expect(notCopied([signal({ submitted: 2, skipped: 0, failed: 0, source: "relay" })])).toBeNull();
   });
 
   it("describes one signal's outcome", () => {
@@ -283,24 +238,3 @@ describe("verified domain", () => {
   });
 });
 
-describe("trade signal labels", () => {
-  const map = (c: string) => (c === "known" ? "Signal 3" : undefined);
-  it("uses the relay's signalSeq first, then the caller's map, else nothing", () => {
-    expect(tradeSignalLabel({ signal: "known", signalSeq: 6 }, map)).toBe("Signal 6");
-    expect(tradeSignalLabel({ signal: "f548", signalSeq: 0 })).toBe("Signal 0");
-    // An older relay (no field) or an unindexed signal (null): fall back.
-    expect(tradeSignalLabel({ signal: "known" }, map)).toBe("Signal 3");
-    expect(tradeSignalLabel({ signal: "known", signalSeq: null }, map)).toBe("Signal 3");
-    expect(tradeSignalLabel({ signal: "f548" }, map)).toBeUndefined();
-    expect(tradeSignalLabel({ signal: "f548", signalSeq: null })).toBeUndefined();
-  });
-});
-
-describe("profile tabs", () => {
-  it("accepts only the four tab ids", () => {
-    expect(leaders.LEADER_TABS).toEqual(["trades", "signals", "trust", "costs"]);
-    expect(leaders.isLeaderTab("signals")).toBe(true);
-    expect(leaders.isLeaderTab("x")).toBe(false);
-    expect(leaders.isLeaderTab(undefined)).toBe(false);
-  });
-});

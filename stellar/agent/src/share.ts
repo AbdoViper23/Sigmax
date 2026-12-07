@@ -21,6 +21,8 @@
  *   URL only busts crawler caches; it is never read here, so a client cannot force a render. It is
  *   `<signals>-<followers>-<copied trades>-<finished trades>` (`new` for a new leader), so it moves
  *   with every count the image shows.
+ * - A leader Sigmax does not list (`isListed`, the approved leaders of `leaders.ts`) gets a neutral
+ *   page, "Not listed on Sigmax." with its counts and no invitation to copy, and the generic card.
  * - A leader whose `home_domain`'s stellar.toml lists the address (`identity.ts`) gets
  *   "<domain> (verified)" in the title, description, image alt text and image, the domain in full.
  *   For a leader the read API knows, both routes wait for that check (cached, never rejects), so the
@@ -62,6 +64,8 @@ export interface ShareOptions {
   network: string;
   /** Domain identity checks; absent, no domain is shown. */
   identity?: Pick<IdentityVerifier, "check">;
+  /** True for a leader Sigmax lists (the approved ones); absent, every leader is listed. */
+  isListed?: (address: string) => boolean;
   /** Longest wait for a domain check before answering without it, in ms (default 2 s). */
   identityWaitMs?: number;
   /** SVG to PNG (default: resvg, `renderPng`). Injectable so tests can count renders. */
@@ -128,7 +132,8 @@ export class SharePages {
       const found = this.o.read.summaryOf(address);
       const summary: ShareStats | undefined = found && { ...found, finishedTrades: this.o.read.finishedOf(address).finishedTrades };
       const { domain, known } = summary ? await this.verifiedDomain(address) : { domain: null, known: true };
-      const out = image ? this.image(address, summary, domain, ifNoneMatch) : html(200, PAGE_CACHE, this.page(address, summary, domain));
+      const listed = this.o.isListed?.(address) ?? true;
+      const out = image ? this.image(address, summary, domain, ifNoneMatch, listed) : html(200, PAGE_CACHE, this.page(address, summary, domain, listed));
       if (!known) out.headers["cache-control"] = "no-store";
       return out;
     };
@@ -153,7 +158,7 @@ export class SharePages {
 
   // -- page --------------------------------------------------------------------------------
 
-  private page(address: string, s: ShareStats | undefined, domain: string | null): string {
+  private page(address: string, s: ShareStats | undefined, domain: string | null, listed = true): string {
     const short = shortAddress(address);
     const net = networkName(this.o.network);
     const asOf = dateFormat.format(this.now());
@@ -164,7 +169,17 @@ export class SharePages {
     let description: string;
     let alt: string;
     let version: string;
-    if (s) {
+    if (s && !listed) {
+      const l = countLabels(s);
+      const counts =
+        `${formatCount(s.signals)} ${l.signals}, ${formatCount(s.followers)} ${l.followers}, ` +
+        `${formatCount(s.finishedTrades)} ${l.finishedTrades}, ${formatCount(s.copiedTrades)} ${l.copiedTrades}`;
+      title = `Leader ${short}, not listed on Sigmax`;
+      heading = `Leader ${short}`;
+      description = `As of ${asOf} on ${net}: ${counts}. Not listed on Sigmax.`;
+      alt = "Sigmax: Copy traders on the record. Without trusting them. A sealed signal card.";
+      version = "unlisted";
+    } else if (s) {
       const l = countLabels(s);
       const counts =
         `${formatCount(s.signals)} ${l.signals}, ${formatCount(s.followers)} ${l.followers}, ` +
@@ -221,8 +236,9 @@ export class SharePages {
 
   // -- image -------------------------------------------------------------------------------
 
-  private image(address: string, s: ShareStats | undefined, domain: string | null, ifNoneMatch: string | undefined): ShareResult {
-    const img = s ? this.leaderImage(address, s, domain) : (this.generic ??= this.make("generic", genericCardSvg()));
+  private image(address: string, s: ShareStats | undefined, domain: string | null, ifNoneMatch: string | undefined, listed = true): ShareResult {
+    // A leader Sigmax does not list gets the generic card: its own card invites people to copy it.
+    const img = s && listed ? this.leaderImage(address, s, domain) : (this.generic ??= this.make("generic", genericCardSvg()));
     const headers = { "cache-control": IMAGE_CACHE, etag: img.etag, "x-content-type-options": "nosniff" };
     if (ifNoneMatch !== undefined && matches(ifNoneMatch, img.etag)) return { status: 304, headers, body: "" };
     return { status: 200, headers: { "content-type": "image/png", "content-length": String(img.png.length), ...headers }, body: img.png };

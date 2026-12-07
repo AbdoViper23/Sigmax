@@ -134,8 +134,28 @@ export class Harness {
 }
 
 /**
- * Open a leader profile's tab (`trades`, `signals`, `trust`, `costs`): click its trigger and wait
- * until it is selected and its panel is shown.
+ * Answer the relay's role check (`GET /roles/:address`) with "approved leader" for `address`, so a
+ * random, unfunded test wallet gets the studio for layout checks. Nothing is relayed for it: the
+ * relay itself still refuses an unapproved leader's signals.
+ */
+export async function stubLeaderRole(ctx: BrowserContext, address: string): Promise<void> {
+  await ctx.route(
+    (url) => url.pathname === `/roles/${address}`,
+    (route) => {
+      if (route.request().method() === "OPTIONS") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: { "access-control-allow-origin": "*" },
+        body: JSON.stringify({ address, leader: true, admin: false }),
+      });
+    },
+  );
+}
+
+/**
+ * Open a tab with `data-testid="tab-<id>"` (the network page's): click its trigger and wait until
+ * it is selected and its panel is shown.
  */
 export async function openTab(page: Page, id: string, timeout = 30_000): Promise<void> {
   const tab = page.locator(`[data-testid="tab-${id}"]`);

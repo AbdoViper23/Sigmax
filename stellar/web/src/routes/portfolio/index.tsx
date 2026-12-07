@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ChevronDownIcon, LockIcon, RefreshCwIcon } from "lucide-react";
+import { ChevronDownIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
+import { OpenTradesAll } from "@/components/portfolio/OpenTradesAll";
 import { OpenVaultForm } from "@/components/portfolio/OpenVaultForm";
 import { PortfolioSummary } from "@/components/portfolio/PortfolioSummary";
 import { VaultRow } from "@/components/portfolio/VaultRow";
@@ -14,11 +15,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
-import { NoMessageSigning, useCanSignMessages } from "@/components/wallet/MessageSigning";
 import { titled } from "@/lib/meta";
 import { useVaultsOpenPositions } from "@/lib/positions";
 import { combinedNetDeposited, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultSummaries, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
-import { useSession, type Session } from "@/lib/session";
+import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -136,7 +136,7 @@ function MyVaults({ owner }: { owner: string }) {
         tradesNote={tradesNote}
         net={net}
       />
-      <PrivateView session={session} />
+      <OpenTradesAll session={session} queries={openPositions} />
       <section aria-labelledby="my-vaults-title">
         <h2 id="my-vaults-title" className="mb-3 text-xl font-semibold tracking-tight">
           Your vaults
@@ -153,7 +153,6 @@ function MyVaults({ owner }: { owner: string }) {
               check={checks[i]!}
               activity={activities[i]!}
               privateView={unlocked}
-              openPositions={unlocked ? openPositions[i]?.data : undefined}
               prices={prices.data}
             />
           ))}
@@ -161,43 +160,6 @@ function MyVaults({ owner }: { owner: string }) {
       </section>
       <MissingVault mine={mine} />
     </>
-  );
-}
-
-/**
- * Open trades are the owner's alone: one signature (no funds move) shows them for every vault of
- * this account, in this tab. Without it, the rows count finished trades only, and say so.
- */
-function PrivateView({ session }: { session: Session }) {
-  const canSign = useCanSignMessages();
-  if (session.status === "unlocked") {
-    return (
-      <div className="-mt-4 mb-6 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground" data-testid="portfolio-private-on">
-        <span>Your open trades are shown. Only you see them.</span>
-        <Button variant="ghost" size="sm" className="-ml-2 h-7 text-xs" onClick={session.end}>
-          <LockIcon data-icon="inline-start" aria-hidden="true" />
-          Hide again
-        </Button>
-      </div>
-    );
-  }
-  const busy = session.status === "unlocking";
-  if (!canSign) return <NoMessageSigning what="your open trades" className="-mt-4 mb-6" />;
-  return (
-    <div className="-mt-4 mb-6 flex flex-col items-start gap-2 rounded-xl border bg-muted/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between" data-testid="portfolio-private-off">
-      <p className="max-w-[65ch] text-muted-foreground">
-        Open trades are shown only to you. Your wallet signs one message to prove it owns these vaults; it moves no funds.
-      </p>
-      <Button variant="outline" size="sm" onClick={() => void session.start()} disabled={busy} data-testid="unlock-open-trades">
-        {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <LockIcon data-icon="inline-start" aria-hidden="true" />}
-        {busy ? "Waiting for your wallet…" : "Show my open trades"}
-      </Button>
-      {session.error && (
-        <p role="alert" className="text-sm text-danger">
-          {session.error}
-        </p>
-      )}
-    </div>
   );
 }
 

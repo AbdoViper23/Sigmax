@@ -49,7 +49,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page, Request } from "playwright-core";
 
 import { fundWithFriendbot, loadDeployment } from "../../lib.js";
-import { expandSection, installWalletBridge, openTab, shareCardCounts, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
+import { expandSection, installWalletBridge, openTab, shareCardCounts, stubLeaderRole, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
 
 /** The relay the app reads (its index is asked directly for the leaders' signal counts). */
 const RELAY = (process.env.RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
@@ -684,6 +684,8 @@ async function mockJob(ctx: BrowserContext, state: MockState) {
  * change only then. The session and notebook routes are not mocked: they reach the relay.
  */
 async function mockRelay(ctx: BrowserContext, address: string, state: MockState) {
+  // The throwaway leader is not approved on the relay: its role is stubbed so the studio opens.
+  await stubLeaderRole(ctx, address);
   const now = Date.now();
   const fake = Array.from({ length: 25 }, (_, i) => ({
     commitment: (i + 1).toString(16).padStart(64, "a"),

@@ -12,9 +12,8 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COPY_TERMS } from "@/lib/copy";
 import { symbolFor } from "@/lib/deployment";
-import { formatDateTime, formatRelative, plural, shortAddress, toDate } from "@/lib/format";
+import { formatDateTime, formatRelative, shortAddress, toDate } from "@/lib/format";
 import { formatDateOnly, formatDateTimeZone, netDeposited, plusTradesList, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices, type VaultSummary } from "@/lib/portfolio";
-import { openTradeCount, symbolsOfOpen, type VaultPosition } from "@/lib/positions";
 import type { CopiedTrade } from "@/lib/relay";
 import { cn } from "@/lib/utils";
 import type { VaultView } from "@/lib/vault";
@@ -32,7 +31,6 @@ export function VaultRow({
   check,
   activity,
   privateView = false,
-  openPositions,
   prices,
 }: {
   vault: string;
@@ -46,13 +44,11 @@ export function VaultRow({
   check: UseQueryResult<VaultCheck>;
   activity: UseQueryResult<CopiedTrade[]>;
   /**
-   * The owner's private view is on (`useSession(owner)`): the activity includes open trades' copies,
-   * and `openPositions` lists the open trades. Off: the activity is finished trades only, so the
-   * recent-copy figures say "Shown to you once unlocked" instead of a count that leaves trades out.
+   * The owner's private view is on (`useSession(owner)`): the activity includes open trades' copies.
+   * Off: the activity is finished trades only, so the recent-copy figures say "Private" instead of
+   * a count that leaves trades out. Open trades themselves are listed once, above the vaults.
    */
   privateView?: boolean;
-  /** The vault's open positions (owner's view only); undefined while unknown or locked. */
-  openPositions?: VaultPosition[] | null;
   prices: Prices | undefined;
 }) {
   const v = view.data;
@@ -60,7 +56,6 @@ export function VaultRow({
   const status = v ? vaultStatus(v, check.data) : null;
   const value = v && prices ? valueUsd(v.balances, viewAssets(v), prices) : null;
   const last = activity.data?.[0];
-  const openTrades = openPositions ? openTradeCount(openPositions) : undefined;
   // Once the vault is read: its funding asset decides whether the USD figure adds anything.
   const net = summary.data && v ? netDeposited(summary.data, viewAssets(v), v.state?.policy.fundingAsset) : null;
   const hasNet = !!net || (netReported && (summary.isPending || (!!summary.data && !v)));
@@ -88,11 +83,6 @@ export function VaultRow({
                   <Skeleton className="h-5 w-40" />
                 )}
                 {status && <StatusBadge tone={statusTone[status]}>{statusLabel[status]}</StatusBadge>}
-                {openTrades !== undefined && openTrades > 0 && (
-                  <span data-testid="row-open-trades" className="inline-flex">
-                    <StatusBadge tone="info">{plural(openTrades, "open trade")}</StatusBadge>
-                  </span>
-                )}
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
                 Vault{" "}
@@ -136,7 +126,7 @@ export function VaultRow({
             <ErrorState title="This vault could not be read" error={view.error} onRetry={() => void view.refetch()} />
           </div>
         ) : (
-          <dl className={cn("grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/30 px-4 py-3 text-sm sm:px-5", hasNet ? "md:grid-cols-5" : "md:grid-cols-4")}>
+          <dl className={cn("grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/30 px-4 py-3 text-sm sm:px-5", hasNet ? "md:grid-cols-4" : "md:grid-cols-3")}>
             {hasNet && (
               <div className="flex flex-col gap-0.5" data-testid="row-net-deposited">
                 <dt className="text-xs text-muted-foreground">Net deposited</dt>
@@ -164,23 +154,6 @@ export function VaultRow({
                 </dd>
               </div>
             )}
-            <div className="flex flex-col gap-0.5" data-testid="row-open-figure">
-              <dt className="text-xs text-muted-foreground">Open trades</dt>
-              <dd className="font-medium">
-                {!privateView ? (
-                  <span className="font-normal text-muted-foreground">Private</span>
-                ) : openPositions === undefined ? (
-                  <Skeleton className="h-4 w-12" />
-                ) : openPositions === null ? (
-                  <span className="font-normal text-muted-foreground">Not available</span>
-                ) : (
-                  <span className="tabular-nums">
-                    {openTrades}
-                    {openTrades ? <span className="font-normal text-muted-foreground"> ({symbolsOfOpen(openPositions).join(", ")})</span> : null}
-                  </span>
-                )}
-              </dd>
-            </div>
             <div className="flex flex-col gap-0.5">
               <dt className="text-xs text-muted-foreground">Trades, last 24 h</dt>
               <dd className="font-medium tabular-nums">
@@ -221,7 +194,7 @@ export function VaultRow({
                 )}
               </dd>
             </div>
-            <div className={cn("flex flex-col gap-0.5", hasNet && "col-span-2 md:col-span-1")}>
+            <div className={cn("flex flex-col gap-0.5", !hasNet && "col-span-2 md:col-span-1")}>
               <dt className="text-xs text-muted-foreground">{COPY_TERMS.period}</dt>
               <dd className="font-medium">
                 {v?.state ? (

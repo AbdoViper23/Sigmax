@@ -5,8 +5,9 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { corsHeaders, createApi, nodeListener, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
+import { LeaderBook } from "../src/leaders.js";
 import { MAX_NOTEBOOK_BYTES, Notebooks } from "../src/notebook.js";
-import { RelayBusyError, type SignalJob } from "../src/relay.js";
+import { LEADER_NOT_APPROVED, RelayBusyError, type SignalJob } from "../src/relay.js";
 import { Sessions } from "../src/session.js";
 import { signIn } from "./session-fakes.js";
 import { CIPHERTEXT, COMMITMENT } from "./fakes.js";
@@ -182,6 +183,17 @@ describe("rate limiter", () => {
     for (let i = 0; i < 30; i++) expect(limiter.take("a", t0 + 10 * 60_000)).toBe(true);
     expect(limiter.take("a", t0 + 10 * 60_000)).toBe(false);
   });
+
+  it("refills evenly over a window of its own", () => {
+    const hourly = new RateLimiter(3, 3_600_000);
+    const t0 = 1_000_000;
+    for (let i = 0; i < 3; i++) expect(hourly.take("a", t0)).toBe(true);
+    expect(hourly.take("a", t0)).toBe(false);
+    // One token every twenty minutes at 3 per hour.
+    expect(hourly.take("a", t0 + 20 * 60_000 - 1)).toBe(false);
+    expect(hourly.take("a", t0 + 20 * 60_000)).toBe(true);
+    expect(hourly.take("b", t0)).toBe(true);
+  });
 });
 
 describe("node:http adapter", () => {
@@ -349,5 +361,170 @@ describe("jobs as served: reason codes only, masked until a vault copied", () =>
     expect((await planFailed(`/signals/${COMMITMENT}`)).body).toMatchObject({ fanOut: { planError: "the plan could not be made" } });
     const safe = serve({ commitment: COMMITMENT, receivedAt: 1, status: "failed", results: [], error: "commitment never appeared in the Signal Registry" });
     expect((await safe(`/signals/${COMMITMENT}`)).body).toMatchObject({ error: "commitment never appeared in the Signal Registry" });
+    const unapproved = serve({ commitment: COMMITMENT, receivedAt: 1, status: "failed", results: [], error: LEADER_NOT_APPROVED });
+    expect((await unapproved(`/signals/${COMMITMENT}`)).body).toMatchObject({ error: LEADER_NOT_APPROVED });
+  });
+});
+
+describe("roles, applications and the admin's decisions", () => {
+  const ADMIN_KP = Keypair.random();
+  const ADMIN = ADMIN_KP.publicKey();
+  const SEEDED = Keypair.random().publicKey();
+  const FORM = { name: "Alice", contact: "https://x.com/alice", style: "Swing trades on XLM." };
+
+  function world(opts: { limits?: boolean; applyPerHour?: number } = {}) {
+    const sessions = new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" });
+    const leaderBook = new LeaderBook(undefined, { admin: ADMIN, seed: [SEEDED], log: () => {} });
+    const readRateLimit = new RateLimiter(opts.limits ? 1 : 1_000);
+    const sessionRateLimit = new RateLimiter(opts.limits ? 1 : 1_000);
+    const api = createApi({
+      relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
+      health: async () => ({ ok: true }),
+      corsOrigins: [WEB],
+      rateLimit: new RateLimiter(30),
+      sessions,
+      sessionRateLimit,
+      readRateLimit,
+      leaderBook,
+      applyRateLimit: opts.applyPerHour === undefined ? undefined : new RateLimiter(opts.applyPerHour, 3_600_000),
+    });
+    const call = (method: string, url: string, token?: string, json?: unknown, contentType: string | undefined = "application/json", ip = "203.0.113.7") =>
+      api({
+        method,
+        url,
+        ip,
+        contentType: method === "GET" ? undefined : contentType,
+        authorization: token ? `Bearer ${token}` : undefined,
+        body: async () => JSON.stringify(json),
+      });
+    return { sessions, leaderBook, call };
+  }
+
+  it("answers each address's roles publicly", async () => {
+    const { call } = world();
+    expect(await call("GET", `/roles/${ADMIN}`)).toMatchObject({ status: 200, body: { address: ADMIN, leader: false, admin: true } });
+    const seeded = await call("GET", `/roles/${SEEDED}`);
+    expect(seeded).toMatchObject({ status: 200, body: { address: SEEDED, leader: true, admin: false } });
+    expect(seeded.headers["cache-control"]).toBeUndefined();
+    expect((await call("GET", "/roles/not-an-address")).status).toBe(400);
+    expect((await call("POST", `/roles/${ADMIN}`, undefined, {})).status).toBe(405);
+  });
+
+  it("takes an application only with the applicant's session, and serves it back to that session only", async () => {
+    const { sessions, call } = world();
+    const alice = Keypair.random();
+    expect((await call("POST", "/applications", undefined, FORM)).status).toBe(401);
+    const token = await signIn(sessions, alice);
+    expect((await call("POST", "/applications", token, FORM, "text/plain")).status).toBe(415);
+
+    const created = await call("POST", "/applications", token, FORM);
+    expect(created).toMatchObject({ status: 201, body: { address: alice.publicKey(), ...FORM, status: "pending", decidedAt: null } });
+    expect(created.headers["cache-control"]).toBe("no-store");
+    expect(await call("POST", "/applications", token, FORM)).toMatchObject({ status: 409 });
+    expect(await call("POST", "/applications", await signIn(sessions, Keypair.random()), { ...FORM, contact: "javascript:alert(1)" })).toMatchObject({ status: 400 });
+    expect((await call("GET", "/applications")).status).toBe(405);
+
+    const mine = await call("GET", `/applications/${alice.publicKey()}`, token);
+    expect(mine).toMatchObject({ status: 200, body: { address: alice.publicKey(), status: "pending" } });
+    expect(mine.headers["cache-control"]).toBe("no-store");
+    expect((await call("GET", `/applications/${alice.publicKey()}`)).status).toBe(401);
+    expect((await call("GET", `/applications/${alice.publicKey()}`, await signIn(sessions, Keypair.random()))).status).toBe(401);
+    // The admin reads applications from its own route, not another address's.
+    expect((await call("GET", `/applications/${alice.publicKey()}`, await signIn(sessions, ADMIN_KP))).status).toBe(401);
+
+    const bob = Keypair.random();
+    expect(await call("GET", `/applications/${bob.publicKey()}`, await signIn(sessions, bob))).toMatchObject({ status: 200, body: null });
+  });
+
+  it("serves the admin routes to the admin's session only", async () => {
+    const { sessions, call } = world();
+    const someone = await signIn(sessions, Keypair.random());
+    expect((await call("GET", "/admin/applications")).status).toBe(401);
+    expect((await call("GET", "/admin/applications", someone)).status).toBe(403);
+    expect((await call("POST", `/admin/leaders/${SEEDED}`, undefined, { action: "remove" })).status).toBe(401);
+    expect((await call("POST", `/admin/leaders/${SEEDED}`, someone, { action: "remove" })).status).toBe(403);
+
+    const admin = await signIn(sessions, ADMIN_KP);
+    const list = await call("GET", "/admin/applications", admin);
+    expect(list).toMatchObject({ status: 200, body: { pending: [], decided: [], approved: [SEEDED] } });
+    expect(list.headers["cache-control"]).toBe("no-store");
+    expect((await call("POST", `/admin/leaders/${SEEDED}`, admin, { action: "remove" }, "text/plain")).status).toBe(415);
+    expect((await call("POST", `/admin/leaders/${SEEDED}`, admin, { action: "promote" })).status).toBe(400);
+    expect((await call("POST", "/admin/leaders/not-an-address", admin, { action: "approve" })).status).toBe(400);
+    expect((await call("GET", `/admin/leaders/${SEEDED}`, admin)).status).toBe(405);
+  });
+
+  it("approves an applicant: roles, the applicant's status and the admin's list all follow", async () => {
+    const { sessions, call } = world();
+    const alice = Keypair.random();
+    const token = await signIn(sessions, alice);
+    await call("POST", "/applications", token, FORM);
+    const admin = await signIn(sessions, ADMIN_KP);
+    expect((await call("GET", "/admin/applications", admin)).body).toMatchObject({ pending: [{ address: alice.publicKey(), ...FORM }] });
+
+    expect(await call("POST", `/admin/leaders/${alice.publicKey()}`, admin, { action: "approve" })).toMatchObject({
+      status: 200,
+      body: { approved: [SEEDED, alice.publicKey()] },
+    });
+    expect((await call("GET", `/roles/${alice.publicKey()}`)).body).toMatchObject({ leader: true });
+    expect((await call("GET", `/applications/${alice.publicKey()}`, token)).body).toMatchObject({ status: "approved" });
+    expect((await call("POST", "/applications", token, FORM)).status).toBe(409);
+
+    expect(await call("POST", `/admin/leaders/${alice.publicKey()}`, admin, { action: "remove" })).toMatchObject({ status: 200, body: { approved: [SEEDED] } });
+    expect((await call("GET", `/roles/${alice.publicKey()}`)).body).toMatchObject({ leader: false });
+    expect((await call("POST", `/admin/leaders/${alice.publicKey()}`, admin, { action: "reject" })).status).toBe(404);
+  });
+
+  it("rate-limits the routes: posts by the session bucket, reads by the read bucket", async () => {
+    const { sessions, call } = world({ limits: true });
+    const alice = Keypair.random();
+    // One request a minute in each bucket.
+    const token = await signIn(sessions, alice);
+    expect((await call("GET", `/roles/${ADMIN}`)).status).toBe(200);
+    expect((await call("GET", `/applications/${alice.publicKey()}`, token)).status).toBe(429);
+    expect((await call("POST", "/applications", token, FORM)).status).toBe(201);
+    expect((await call("POST", "/applications", token, FORM)).status).toBe(429);
+  });
+
+  it("limits new applications per remote address; invalid and duplicate ones spend nothing", async () => {
+    const { sessions, call } = world({ applyPerHour: 2 });
+    const tokens = await Promise.all([0, 1, 2].map(() => signIn(sessions, Keypair.random())));
+    expect((await call("POST", "/applications", tokens[0], { ...FORM, contact: "http://x.com/a" })).status).toBe(400);
+    expect((await call("POST", "/applications", tokens[0], FORM)).status).toBe(201);
+    expect((await call("POST", "/applications", tokens[0], FORM)).status).toBe(409);
+    expect((await call("POST", "/applications", tokens[1], FORM)).status).toBe(201);
+    const refused = await call("POST", "/applications", tokens[2], FORM);
+    expect(refused).toMatchObject({ status: 429, body: { error: expect.stringContaining("too many applications") } });
+    // Another remote address has a bucket of its own.
+    expect((await call("POST", "/applications", tokens[2], FORM, "application/json", "198.51.100.9")).status).toBe(201);
+  });
+
+  it("answers 500 with a fixed text when the book cannot save", async () => {
+    const sessions = new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" });
+    const leaderBook = {
+      isApproved: () => false,
+      isAdmin: () => false,
+      applicationOf: () => null,
+      list: () => ({ pending: [], decided: [], approved: [] }),
+      decide: vi.fn(),
+      apply: vi.fn(async () => ({ ok: false as const, status: 500, error: "could not save; try again" })),
+    };
+    const api = createApi({ relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) }, health: async () => ({ ok: true }), corsOrigins: [WEB], rateLimit: new RateLimiter(30), sessions, leaderBook });
+    const token = await signIn(sessions, Keypair.random());
+    const res = await api({ method: "POST", url: "/applications", ip: "203.0.113.7", contentType: "application/json", authorization: `Bearer ${token}`, body: async () => JSON.stringify(FORM) });
+    expect(res).toMatchObject({ status: 500, body: { error: "could not save; try again" } });
+  });
+
+  it("answers 404 on those routes when no leader book is configured", async () => {
+    const api = createApi({
+      relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
+      health: async () => ({ ok: true }),
+      corsOrigins: [WEB],
+      rateLimit: new RateLimiter(30),
+      sessions: new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" }),
+    });
+    for (const url of [`/roles/${ADMIN}`, "/admin/applications", `/applications/${ADMIN}`]) {
+      expect((await api({ method: "GET", url, ip: "203.0.113.7", body: async () => "" })).status).toBe(404);
+    }
   });
 });

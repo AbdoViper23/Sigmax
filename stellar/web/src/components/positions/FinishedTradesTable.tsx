@@ -63,6 +63,11 @@ export interface FinishedTradesTableProps {
    * to the signal's row on the profile. Default: the number as text.
    */
   renderSignal?: (seq: number) => ReactNode;
+  /**
+   * Leader perspective: each trade and its result only, for the public profile. No Vaults column,
+   * no vault count, and no fold of the trades followers ended on their own.
+   */
+  resultsOnly?: boolean;
   className?: string;
   "data-testid"?: string;
 }
@@ -97,6 +102,7 @@ export function FinishedTradesTable({
   initial,
   limit = POSITIONS_LIMIT,
   renderSignal,
+  resultsOnly = false,
   className,
   "data-testid": testId = "finished-trades",
 }: FinishedTradesTableProps) {
@@ -105,7 +111,7 @@ export function FinishedTradesTable({
   const tableLayout = useContainerWide(rootRef);
   const split = perspective === "leader" ? splitFinished(positions.filter((p): p is LeaderPosition => !isVaultPosition(p))) : null;
   const rows: AnyPosition[] = split ? split.bySignal : positions.filter((p) => p.state === "closed");
-  const byFollowers = split?.byFollowers ?? [];
+  const byFollowers = resultsOnly ? [] : (split?.byFollowers ?? []);
   const count = rows.length;
   const H = `h${headingLevel}` as const;
   const headingText = heading === undefined ? finishedHeading(count, limit) : heading;
@@ -114,7 +120,9 @@ export function FinishedTradesTable({
   const first = tableLayout ? initial?.wide : initial?.narrow;
   const cut = first !== undefined && first < count;
   const shown = expanded || !cut ? count : first;
-  const showVaults = perspective === "leader";
+  const showVaults = perspective === "leader" && !resultsOnly;
+  /** The last column: a vault's transactions, or a leader's vault counts; none when results only. */
+  const lastColumn = perspective === "vault" || showVaults;
 
   const title = (
     <H id={`${testId}-title`} className={headingLevel === 2 ? "text-xl font-semibold tracking-tight" : "text-base font-semibold"} data-testid={`${testId}-heading`}>
@@ -168,12 +176,14 @@ export function FinishedTradesTable({
                     <TableHead scope="col" className="text-right">
                       Avg exit
                     </TableHead>
-                    <TableHead scope="col" className="text-right">
+                    <TableHead scope="col" className={cn("text-right", !lastColumn && "pr-5")}>
                       Result
                     </TableHead>
-                    <TableHead scope="col" className="pr-5 text-right">
-                      {showVaults ? "Vaults" : "Transactions"}
-                    </TableHead>
+                    {lastColumn && (
+                      <TableHead scope="col" className="pr-5 text-right">
+                        {showVaults ? "Vaults" : "Transactions"}
+                      </TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -195,12 +205,14 @@ export function FinishedTradesTable({
                       <TableCell className="py-2.5 text-right">
                         <PriceCell price={p.avgExitPrice} position={p} />
                       </TableCell>
-                      <TableCell className="py-2.5 text-right font-medium whitespace-normal">
+                      <TableCell className={cn("py-2.5 text-right font-medium whitespace-normal", !lastColumn && "pr-5")}>
                         <ResultText position={p} />
                       </TableCell>
-                      <TableCell className="py-2.5 pr-5 text-right whitespace-normal">
-                        {isVaultPosition(p) ? <TxLinks position={p} /> : <span className="tabular-nums">{p.vaults}</span>}
-                      </TableCell>
+                      {lastColumn && (
+                        <TableCell className="py-2.5 pr-5 text-right whitespace-normal">
+                          {isVaultPosition(p) ? <TxLinks position={p} /> : <span className="tabular-nums">{p.vaults}</span>}
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -233,7 +245,7 @@ export function FinishedTradesTable({
                       <TxLinks position={p} align="start" />
                     ) : (
                       <>
-                        <span>{plural(p.vaults, "vault")}</span>
+                        {showVaults && <span>{plural(p.vaults, "vault")}</span>}
                         <SignalsLine position={p} renderSignal={renderSignal} />
                       </>
                     )}

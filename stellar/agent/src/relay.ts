@@ -170,6 +170,13 @@ export interface RelayOptions {
   channels?: SubmitAccount[];
   /** Most swaps in flight at once with channels, at most one per channel (default: one per channel). */
   maxInFlight?: number;
+  /**
+   * True for a leader Sigmax approved (`leaders.ts`). A committed signal of any other leader fails
+   * with `LEADER_NOT_APPROVED` before the enclave sees it. The check is made when the commit is
+   * found and again when the run reaches the front of the queue: a run already under way finishes,
+   * a queued one of a leader removed meanwhile fails. Absent, every leader is served.
+   */
+  isApprovedLeader?: (leader: string) => boolean;
   /** Whole number from 0 to n - 1 that orders each signal's vaults (default `crypto.randomInt`). */
   randomInt?: (n: number) => number;
   log?: (line: string) => void;
@@ -205,6 +212,8 @@ const HEX = /^[0-9a-f]+$/;
 
 /** Why a job failed when its ciphertext is not the one the leader committed. */
 export const CIPHERTEXT_MISMATCH = "ciphertext does not match the hash the leader committed";
+/** Why a job failed when its leader is not on the approved list. */
+export const LEADER_NOT_APPROVED = "leader is not approved on Sigmax";
 
 const normalizeHex = (s: string) => s.toLowerCase().replace(/^0x/, "");
 /** Lowercase hex sha256 of the bytes `hex` encodes. */
@@ -241,6 +250,7 @@ export class Relay {
   private readonly channelled: boolean;
   private readonly maxInFlight: number;
   private readonly randomInt: (n: number) => number;
+  private readonly isApprovedLeader: (leader: string) => boolean;
 
   constructor(
     private readonly chain: Chain,
@@ -263,6 +273,7 @@ export class Relay {
     this.accounts = new AccountPool(this.channelled ? channels : [relayer]);
     this.maxInFlight = this.channelled ? Math.max(1, Math.min(opts.maxInFlight ?? channels.length, channels.length)) : 1;
     this.randomInt = opts.randomInt ?? randomInt;
+    this.isApprovedLeader = opts.isApprovedLeader ?? (() => true);
     this.index = new VaultIndex(chain, {
       refreshIntervalMs: opts.indexRefreshMs,
       concurrency: this.readConcurrency,
@@ -348,10 +359,11 @@ export class Relay {
   }
 
   /**
-   * Look for one pending commitment on-chain. If it is there and the ciphertext is the one the
-   * leader committed, the signal moves to the execution queue with its record; another ciphertext
-   * fails the job and is dropped. If its deadline passed, the job fails. A dropped connection is
-   * not an answer, so the signal keeps waiting. Never rejects: one commitment cannot stop the others.
+   * Look for one pending commitment on-chain. If it is there, the ciphertext is the one the
+   * leader committed and the leader is approved, the signal moves to the execution queue with its
+   * record; another ciphertext, or a leader not approved, fails the job and the ciphertext is
+   * dropped. If its deadline passed, the job fails. A dropped connection is not an answer, so the
+   * signal keeps waiting. Never rejects: one commitment cannot stop the others.
    */
   private async checkCommit(c: string, { job, ciphertext, deadline }: Waiting): Promise<void> {
     const commitment = Buffer.from(c, "hex");
@@ -373,6 +385,10 @@ export class Relay {
         return;
       }
       job.leader = record.leader;
+      if (!this.isApprovedLeader(record.leader)) {
+        this.fail(job, LEADER_NOT_APPROVED);
+        return;
+      }
       job.status = "executing";
       this.queue.push({ job, record, commitment, ciphertext });
       void this.drain();
@@ -440,6 +456,8 @@ export class Relay {
    */
   private async process(run: Run): Promise<void> {
     const { job, record } = run;
+    // The leader may have been removed while the run waited in the queue.
+    if (!this.isApprovedLeader(record.leader)) throw new Error(LEADER_NOT_APPROVED);
     job.fanOut = undefined;
     await this.submitSignal(run);
     this.log(`signal ${shortId(job.commitment)} from ${record.leader.slice(0, 8)}… accepted by the enclave`);

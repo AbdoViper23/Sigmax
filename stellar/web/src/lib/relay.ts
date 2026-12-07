@@ -10,6 +10,9 @@
  * `GET|PUT /leaders/:address/notebook` (`lib/notebook.ts`), and a vault owner's:
  * `GET /vaults/:vault/positions?state=open`, `GET /vaults/:vault/outcomes`, the open trades'
  * swaps in `GET /vaults/:vault/activity`, and `POST /vaults/:vault/exits`.
+ * Leader approval: `GET /roles/:address` (public); `POST /applications` and
+ * `GET /applications/:address` with the applicant's session; `GET /admin/applications` and
+ * `POST /admin/leaders/:address` with the admin's session.
  *
  * Amounts on the wire are decimal strings of base units (7 decimals), never floats. Job times are
  * milliseconds; read-API times are ISO-8601 strings. `toDate` in `format.ts` reads all of them.
@@ -158,6 +161,8 @@ export interface LeaderDetail extends LeaderSummary {
   verified: boolean;
   /** Every signal of this leader (same as `signals`); `recentSignals` may list only the latest of them. Absent on older relays. */
   signalsTotal?: number;
+  /** False when Sigmax has not approved this leader (not in `GET /leaders`). Absent on older relays: listed. */
+  listed?: boolean;
   recentSignals: LeaderSignal[];
   recentTrades: CopiedTrade[];
 }
@@ -187,6 +192,48 @@ export interface IndexStatus {
   lastError: string | null;
 }
 
+// -- wire types: leader approval -----------------------------------------------------------------
+
+/** `GET /roles/:address`: what the relay lets this address do. Public. */
+export interface Roles {
+  address: string;
+  /** Sigmax approved this leader: listed in `GET /leaders`, and the relay runs their signals. */
+  leader: boolean;
+  /** The Sigmax admin, who decides applications on `/admin`. */
+  admin: boolean;
+}
+
+/**
+ * `POST /applications`. Trimmed by the relay. `name` 1-60 characters; `contact` an `https://` link
+ * on `x.com`, `twitter.com` or `t.me`, at most 200; `style` 1-280. No control characters.
+ */
+export interface ApplicationRequest {
+  name: string;
+  contact: string;
+  style: string;
+}
+
+/** An application to lead. Never on-chain; only its address's session and the admin read it. */
+export interface Application extends ApplicationRequest {
+  address: string;
+  status: "pending" | "approved" | "rejected";
+  /** ISO-8601. */
+  createdAt: string;
+  /** ISO-8601; null while pending. A rejected address may apply again 7 days after it. */
+  decidedAt: string | null;
+}
+
+/** `GET /admin/applications` (admin session). */
+export interface AdminApplications {
+  pending: Application[];
+  decided: Application[];
+  /** Approved leader addresses. */
+  approved: string[];
+}
+
+/** `POST /admin/leaders/:address`: approve or reject an application, or remove an approved leader. */
+export type LeaderDecision = "approve" | "reject" | "remove";
+
 // -- transport ---------------------------------------------------------------------------------
 
 /** A relay answer other than 2xx, or no answer at all (`status` 0). 503 on read routes: still indexing. */
@@ -215,6 +262,8 @@ export interface RelayRequestInit {
   token?: string | null;
   /** A 2xx answer without a JSON body resolves to `{}` instead of an error (write routes). */
   allowEmpty?: boolean;
+  /** A 2xx answer of JSON `null` (or no body) resolves to null instead of an error. */
+  allowNull?: boolean;
 }
 
 export async function request<T>(path: string, init?: RelayRequestInit): Promise<T> {
@@ -236,6 +285,7 @@ export async function request<T>(path: string, init?: RelayRequestInit): Promise
   const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!res.ok) throw new RelayError(json?.error ?? `The relay answered HTTP ${res.status}.`, res.status, json ?? undefined);
   if (json === null) {
+    if (init?.allowNull) return null as T;
     if (init?.allowEmpty) return {} as T;
     throw new RelayError("The relay sent an empty or unreadable answer.", res.status);
   }
@@ -324,6 +374,9 @@ export type VaultExitRefusal = { error: string; code: string };
 const leaderPath = (address: string) => `/leaders/${encodeURIComponent(address)}`;
 const vaultPath = (vault: string) => `/vaults/${encodeURIComponent(vault)}`;
 const sessionPath = (address: string) => `/sessions/${encodeURIComponent(address)}`;
+const rolesPath = (address: string) => `/roles/${encodeURIComponent(address)}`;
+const applicationPath = (address: string) => `/applications/${encodeURIComponent(address)}`;
+const adminLeaderPath = (address: string) => `/admin/leaders/${encodeURIComponent(address)}`;
 
 /** `o` as options: a bare string (or null) is a token. */
 const optsOf = (o?: Opts | string | null): Opts | undefined => (typeof o === "string" || o === null ? { token: o } : o);
@@ -411,6 +464,29 @@ export const relay = {
    */
   postVaultExit: (vault: string, exit: VaultExitRequest, token: string, o?: Omit<Opts, "token">) =>
     request<VaultExitRecorded>(`${vaultPath(vault)}/exits`, { body: { withdrawTx: exit.withdrawTx, saleTx: exit.saleTx }, ...o, token, allowEmpty: true }),
+
+  /**
+   * `GET /roles/:address`: whether `address` is an approved leader and whether it is the admin.
+   * Public. Any failure throws, a 404 included: an unknown role is never read as "no role".
+   */
+  roles: (address: string, o?: Opts) => request<Roles>(rolesPath(address), o),
+  /**
+   * `POST /applications` with the applicant's session `token`: apply to lead. 201 with the
+   * application; 409 when already approved or pending (or rejected less than 7 days ago); 400 on
+   * an invalid field (`RelayError.message` says which).
+   */
+  apply: (body: ApplicationRequest, o: Opts & { token: string }) =>
+    request<Application>("/applications", { body: { name: body.name, contact: body.contact, style: body.style }, ...o }),
+  /** `GET /applications/:address` with that address's session `token`: its latest application, or null. */
+  application: (address: string, o: Opts & { token: string }) => request<Application | null>(applicationPath(address), { ...o, allowNull: true }),
+  /** `GET /admin/applications` with the admin's session `token` (403 for anyone else). */
+  adminApplications: (o: Opts & { token: string }) => request<AdminApplications>("/admin/applications", o),
+  /**
+   * `POST /admin/leaders/:address { action }` with the admin's session `token`: approve or reject
+   * the address's application, or remove an approved leader. Answers the approved list after it.
+   */
+  decideLeader: (address: string, action: LeaderDecision, o: Opts & { token: string }) =>
+    request<{ approved: string[] }>(adminLeaderPath(address), { body: { action }, ...o }),
 };
 
 /**

@@ -8,8 +8,8 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "bg-card text-card-foreground",
-        destructive:
-          "bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
+        // Text in --danger (AA in both themes); --destructive stays for fills.
+        destructive: "bg-card text-danger *:data-[slot=alert-description]:text-danger *:[svg]:text-current",
         // Status tones (Sigmax). The title and icon carry the hue; the description stays readable ink.
         warning: "border-warning/40 bg-warning/10 text-foreground *:[svg]:text-warning *:data-[slot=alert-description]:text-foreground/80",
         success: "border-success/30 bg-success/10 text-foreground *:[svg]:text-success *:data-[slot=alert-description]:text-foreground/80",

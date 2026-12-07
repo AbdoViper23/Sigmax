@@ -11,6 +11,7 @@
  */
 
 import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { chain, deployment, primaryVenue } from "./deployment";
 import { errorMessage } from "./format";
@@ -42,6 +43,11 @@ export const qk = {
   vaultActivity: (vault: string) => ["relay", "vaults", vault, "activity"] as const,
   job: (commitment: string) => ["relay", "signals", commitment] as const,
   indexStatus: () => ["relay", "index", "status"] as const,
+  roles: (address: string) => ["relay", "roles", address] as const,
+  /** The address's own application (needs its session). */
+  application: (address: string) => ["relay", "applications", address] as const,
+  /** Every application and the approved list, read with `admin`'s session; dropped when that session ends. */
+  adminApplications: (admin: string) => ["relay", "admin", "applications", admin] as const,
 
   registryKeys: () => ["chain", "enclave-registry", "keys"] as const,
   vaultCount: () => ["chain", "factory", "count"] as const,
@@ -120,6 +126,91 @@ export const useLeaders = () => useQuery({ queryKey: qk.leaders(), queryFn: ({ s
 
 export const useLeader = (address: string) =>
   useQuery({ queryKey: qk.leader(address), queryFn: ({ signal }) => relay.leader(address, { signal }), staleTime: 30 * SECOND });
+
+/** What an address may do, without the address. */
+export interface RoleFlags {
+  leader: boolean;
+  admin: boolean;
+}
+
+export interface ViewerRoles extends RoleFlags {
+  /** True while no fresh answer for this address has arrived (the stored hint does not count). */
+  loading: boolean;
+  /**
+   * True when the relay could not say (unreachable, 5xx, 404) and there is no earlier answer: the
+   * roles are unknown, not "none". Pages that would offer a non-leader something else (Studio's
+   * Apply form) wait instead; retry with `refetchQueries({ queryKey: qk.roles(address) })`.
+   */
+  error: boolean;
+  /** A re-read failed and the last answer is kept: trust it only where a stale "yes" is harmless. */
+  refreshFailed: boolean;
+  /**
+   * For the navigation only: the fresh answer, else (while it loads) the last answer this tab
+   * stored, so a leader or the admin does not see the follower's tabs first. Never a permission.
+   */
+  nav: RoleFlags;
+}
+
+const NO_ROLE: RoleFlags = { leader: false, admin: false };
+const rolesKey = (address: string) => `sigmax.roles.${address}`;
+
+/** The last roles this tab read for `address` (sessionStorage); null when none or unreadable. */
+export function storedRoles(address: string): RoleFlags | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(rolesKey(address)) ?? "null") as Partial<RoleFlags> | null;
+    return v && typeof v === "object" ? { leader: v.leader === true, admin: v.admin === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function storeRoles(address: string, roles: RoleFlags): void {
+  try {
+    sessionStorage.setItem(rolesKey(address), JSON.stringify({ leader: roles.leader === true, admin: roles.admin === true }));
+  } catch {
+    // Storage unavailable: the navigation then waits for the relay.
+  }
+}
+
+/**
+ * `useRoles` from the query's state: permissions from the relay's answer only; `nav` may use the
+ * stored hint while the first answer is on its way.
+ */
+export function viewerRoles(
+  address: string | null,
+  q: { data?: RoleFlags; isPending: boolean; isError: boolean },
+  stored: RoleFlags | null,
+): ViewerRoles {
+  if (!address) return { ...NO_ROLE, loading: false, error: false, refreshFailed: false, nav: NO_ROLE };
+  const fresh = q.data ? { leader: q.data.leader === true, admin: q.data.admin === true } : null;
+  return {
+    ...(fresh ?? NO_ROLE),
+    loading: q.isPending,
+    error: q.isError && !fresh,
+    refreshFailed: q.isError && !!fresh,
+    nav: fresh ?? (q.isPending ? (stored ?? NO_ROLE) : NO_ROLE),
+  };
+}
+
+/**
+ * The connected wallet's roles (`GET /roles/:address`): an approved leader, the admin. Both false
+ * without an address (no request), while loading, and on an error. A failed re-read keeps the last
+ * answer (`refreshFailed`). Each answer is stored in this tab for `nav` only.
+ */
+export function useRoles(address: string | null): ViewerRoles {
+  const q = useQuery({
+    queryKey: qk.roles(address ?? ""),
+    queryFn: async ({ signal }) => {
+      const roles = await relay.roles(address!, { signal });
+      storeRoles(address!, roles);
+      return roles;
+    },
+    enabled: !!address,
+    staleTime: MINUTE,
+  });
+  const stored = useMemo(() => (address ? storedRoles(address) : null), [address]);
+  return viewerRoles(address, q, stored);
+}
 
 // -- vaults ------------------------------------------------------------------------------------
 

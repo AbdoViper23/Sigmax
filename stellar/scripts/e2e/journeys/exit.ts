@@ -23,7 +23,8 @@
  *    leader position counts the vault as `exitedByOwner` and leaves the wallet sale out of the
  *    leader's result; the public profile shows no open trade. A trade every follower left on their
  *    own (`endedBy: "followers"`) is not among the leader's finished trades: the studio's History
- *    and the profile name it in their collapsed "ended when followers exited on their own" line.
+ *    names it in its collapsed "ended when followers exited on their own" line; the public profile
+ *    shows each finished trade's result only, so it leaves that line out.
  * 7. The vault is left unpaused with no pending owner.
  *
  * Wallets: `~/.sigmax-loadtest/e2e-wallets.json` (or `E2E_WALLETS`), keys `leader` and
@@ -456,7 +457,7 @@ export const exitJourney: Journey = {
         if (stillOpen) {
           if (await row.count()) fail(`the public profile lists the trade of Signal ${seq} as finished while it is open`);
         } else if (byFollowers) {
-          await expectEndedByFollowers(guest, "main", seq, "the public profile", fail, note);
+          if (await guest.locator('[data-testid="ended-by-followers"]').count()) fail("the public profile folds the trades followers ended (it shows finished trades' results only)");
           if (await row.count()) fail(`the public profile lists the trade of Signal ${seq}, which every follower left on their own, among the finished trades`);
           const counted = (detail as { finishedTrades?: unknown; endedByFollowers?: unknown });
           note(`relay leader counts: finishedTrades ${String(counted.finishedTrades)}, endedByFollowers ${String(counted.endedByFollowers)}`);

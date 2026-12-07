@@ -1,12 +1,10 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRightIcon } from "lucide-react";
 import { Fragment, useCallback } from "react";
 
 import { IndexingState } from "@/components/leaders/IndexingState";
 import { ShareActions } from "@/components/leaders/ShareActions";
-import { SignalJumpLink, SignalList } from "@/components/leaders/SignalList";
-import { SignalStrip } from "@/components/leaders/SignalStrip";
-import { CostPoints, TrustPoints } from "@/components/leaders/TrustPanel";
+import { TrustLine } from "@/components/leaders/TrustPanel";
 import { VerifiedDomain } from "@/components/leaders/VerifiedDomain";
 import { FinishedTradesTable } from "@/components/positions/FinishedTradesTable";
 import { NoFinishedTrades, PositionsBoundary } from "@/components/positions/PositionStates";
@@ -21,11 +19,10 @@ import { PageAction } from "@/components/sigmax/PageAction";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
 import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isAccountAddress } from "@/lib/address";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { FEE_NOTES } from "@/lib/copy";
-import { isIndexing, isLeaderTab, type LeaderTab } from "@/lib/leaders";
+import { isIndexing } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
 import { POSITIONS_LIMIT, resultSeries, sharedFeeText, splitFinished, useLeaderPositions } from "@/lib/positions";
 import { useLeader, useOwnedVaults } from "@/lib/queries";
@@ -34,16 +31,9 @@ import { useWallet } from "@/lib/wallet/context";
 
 import { InvalidAddress } from "./-invalid";
 
-/** `tab`: the open tab; the default (finished trades) is left out of the URL. */
-export interface ProfileSearch {
-  tab?: LeaderTab;
-}
-
+// No search params: an old `?tab=` link still opens the page, and the param is ignored.
 export const Route = createFileRoute("/leaders/$address/")({
   head: ({ params }) => titled(`Leader ${shortAddress(params.address)}`)(),
-  validateSearch: (s: Record<string, unknown>): ProfileSearch => ({
-    tab: isLeaderTab(s.tab) && s.tab !== "trades" ? s.tab : undefined,
-  }),
   component: LeaderProfilePage,
 });
 
@@ -57,6 +47,9 @@ function Profile({ address }: { address: string }) {
   const leader = useLeader(address);
   const refetch = leader.refetch;
   const onReady = useCallback(() => void refetch(), [refetch]);
+  // Absent (an older relay) means listed. Copy shows only once the relay says the leader is listed.
+  const unlisted = leader.data?.listed === false;
+  const copyable = !!leader.data && !unlisted;
 
   const copy = (
     <ButtonLink to="/leaders/$address/follow" params={{ address }} size="lg" className="group" data-testid="copy-leader">
@@ -73,18 +66,29 @@ function Profile({ address }: { address: string }) {
         actions={
           <>
             <ShareActions address={address} />
-            <PageAction>{copy}</PageAction>
+            {copyable && <PageAction>{copy}</PageAction>}
           </>
         }
       >
         <div className="mt-2 flex flex-wrap items-center gap-1" data-testid="leader-address">
+          {unlisted && (
+            <Badge variant="outline" className="mr-1" data-testid="not-listed">
+              Not listed
+            </Badge>
+          )}
           <Address value={address} chars={8} className="text-sm text-muted-foreground" />
           <AddressCheck address={address} />
         </div>
         <VerifiedDomain address={address} className="mt-1.5" />
       </PageHeader>
 
-      <Intro address={address} />
+      {unlisted ? (
+        <aside aria-label="Not listed" className="mb-8 rounded-xl border bg-muted/40 p-4 text-sm md:px-5" data-testid="not-listed-note">
+          <p className="max-w-[75ch]">Sigmax does not list this leader or copy its new signals. Vaults that follow it keep their funds and history, and their owners can withdraw any time.</p>
+        </aside>
+      ) : (
+        <Intro address={address} />
+      )}
 
       {leader.isPending ? (
         <LoadingState label="Loading this leader's record…" rows={6} />
@@ -152,9 +156,8 @@ const countOf = (v: unknown): number | null => (typeof v === "number" && Number.
 
 function Record({ leader }: { leader: LeaderDetail }) {
   const isNew = leader.signals === 0 && leader.recentSignals.length === 0;
+  const unlisted = leader.listed === false;
   const closed = useLeaderPositions(leader.address, "closed", { enabled: !isNew });
-  const { tab = "trades" } = Route.useSearch();
-  const navigate = useNavigate({ from: Route.fullPath });
   // Finished trades are the ones a close signal ended (decision 5): the relay's own count over all
   // of them (not only the 200 listed); an older relay without it: the signal-ended trades listed.
   const relayFinished = countOf((leader as LeaderDetail & LeaderCounts).finishedTrades);
@@ -166,9 +169,9 @@ function Record({ leader }: { leader: LeaderDetail }) {
         : closed.data === undefined
           ? undefined
           : splitFinished(closed.data.positions).bySignal.length;
-  const listed = new Set(leader.recentSignals.map((s) => s.seq));
+  const count = typeof finished === "number" ? (relayFinished === null && finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : String(finished)) : null;
 
-  // A new leader has no record to tab through: the empty state, then what copying asks you to trust and costs.
+  // A new leader has no history yet: the empty state, then the trust line.
   if (isNew)
     return (
       <div className="flex flex-col gap-6">
@@ -180,101 +183,26 @@ function Record({ leader }: { leader: LeaderDetail }) {
               <>
                 {leader.followers > 0
                   ? `This account has not committed a signal on Stellar yet, though ${leader.followers === 1 ? "1 vault already follows" : `${leader.followers} vaults already follow`} it.`
-                  : "This account has not committed a signal on Stellar yet."}{" "}
-                No track record yet: if you copy it anyway, the Careful preset is a good start. Your vault waits, untouched, until the first signal.
+                  : "This account has not committed a signal on Stellar yet."}
+                {!unlisted && " No track record yet: if you copy it anyway, the Careful preset is a good start. Your vault waits, untouched, until the first signal."}
               </>
             }
           />
         </div>
-        <TrustPoints className="max-w-3xl" />
-        <CostPoints className="max-w-3xl" />
+        {!unlisted && <TrustLine />}
       </div>
     );
-
-  const onTab = (next: unknown) => {
-    if (!isLeaderTab(next)) return;
-    void navigate({ search: { tab: next === "trades" ? undefined : next }, replace: true, resetScroll: false });
-  };
 
   return (
     <div className="flex flex-col gap-8">
       <StatRow leader={leader} />
-      <Tabs value={tab} onValueChange={onTab} className="gap-6">
-        {/* On phones the four tabs scroll sideways inside this strip, never the page. */}
-        <div data-scroll-strip className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:-mx-1 md:px-1">
-          <TabsList variant="line" aria-label="This leader's record" className="h-11 w-max min-w-full justify-start gap-2 p-0 pb-1 sm:h-11">
-            <TabsTrigger value="trades" className="flex-none px-1" data-testid="tab-trades">
-              Finished trades
-              {typeof finished === "number" && (
-                <Badge variant="secondary" className="tabular-nums" data-testid="finished-count">
-                  {relayFinished === null && finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : finished}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="signals" className="flex-none px-1" data-testid="tab-signals">
-              Signals
-              <Badge variant="secondary" className="tabular-nums" data-testid="signals-count">
-                {leader.signalsTotal ?? leader.signals}
-              </Badge>
-            </TabsTrigger>
-            <TabsTrigger value="trust" className="flex-none px-1" data-testid="tab-trust">
-              What you trust
-            </TabsTrigger>
-            <TabsTrigger value="costs" className="flex-none px-1" data-testid="tab-costs">
-              Costs
-            </TabsTrigger>
-          </TabsList>
-        </div>
-        <TabsContent value="trades">
-          <FinishedTrades
-            closed={closed}
-            renderSignal={(seq) =>
-              listed.has(seq) ? (
-                // At least 24 px wide and tall, so neighbouring signal numbers are easy to hit.
-                <SignalJumpLink address={leader.address} seq={seq} className="inline-block min-w-6 py-1 text-center">
-                  {seq}
-                </SignalJumpLink>
-              ) : (
-                seq
-              )
-            }
-          />
-        </TabsContent>
-        <TabsContent value="signals" className="flex flex-col gap-6">
-          {leader.recentSignals.length > 0 ? (
-            <>
-              <SignalStrip signals={leader.recentSignals} />
-              {/* The tab's badge owns the count. */}
-              <SignalList
-                signals={leader.recentSignals}
-                total={leader.signalsTotal ?? leader.signals}
-                heading={leader.recentSignals.length < (leader.signalsTotal ?? leader.signals) ? "Latest signals" : "All signals"}
-              />
-            </>
-          ) : (
-            <EmptyState
-              title="No signals listed yet"
-              description={
-                (leader.signalsTotal ?? leader.signals) > 0
-                  ? "The index has counted this leader's signals but not listed them yet. Check again in a minute."
-                  : "This leader has not published a signal yet."
-              }
-              className="border-dashed p-8"
-            />
-          )}
-        </TabsContent>
-        <TabsContent value="trust">
-          <TrustPoints titled={false} className="max-w-3xl" />
-        </TabsContent>
-        <TabsContent value="costs">
-          <CostPoints titled={false} className="max-w-3xl" />
-        </TabsContent>
-      </Tabs>
+      {!unlisted && <TrustLine className="-mt-2" />}
+      <History closed={closed} count={count} />
     </div>
   );
 }
 
-/** The leader's four headline figures; signal and finished-trade counts sit on their tabs. */
+/** The leader's four headline figures; the finished-trade count sits on the History heading. */
 function StatRow({ leader }: { leader: LeaderDetail }) {
   const stats: { term: string; value: React.ReactNode }[] = [
     { term: "Vaults following", value: <span className="tabular-nums">{leader.followers}</span> },
@@ -304,26 +232,37 @@ function StatRow({ leader }: { leader: LeaderDetail }) {
 }
 
 /**
- * The leader's finished trades only (opened on their signals, then fully sold in follower vaults):
- * the running total, then each trade with chain-proven entry and exit prices and its result. Open
- * trades are never listed on the public profile; the note says plainly that the swaps themselves
- * are public on-chain.
+ * The leader's history: finished trades only (opened on their signals, then fully sold in follower
+ * vaults), with the running total, then each trade with chain-proven entry and exit prices and its
+ * result. Signal numbers are plain text. Open trades are never listed on the public profile; the
+ * note says plainly that the swaps themselves are public on-chain.
  */
-function FinishedTrades({ closed, renderSignal }: { closed: ReturnType<typeof useLeaderPositions>; renderSignal: (seq: number) => React.ReactNode }) {
+function History({ closed, count }: { closed: ReturnType<typeof useLeaderPositions>; count: string | null }) {
+  const positions = closed.data?.positions ?? [];
   return (
-    <div className="flex min-w-0 flex-col gap-6" data-testid="trade-list">
+    <section aria-labelledby="history-title" className="flex min-w-0 flex-col gap-6" data-testid="trade-list">
+      <div className="flex items-center gap-1">
+        <h2 id="history-title" className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight" data-testid="history-heading">
+          History (Finished trades)
+          {count !== null && (
+            <Badge variant="secondary" className="tabular-nums" data-testid="finished-count">
+              {count}
+            </Badge>
+          )}
+        </h2>
+        <Hint label="finished trades">
+          <p>
+            Trades this leader&apos;s signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool&apos;s fills;
+            each trade names its signals.
+          </p>
+          {positions.some((p) => p.state === "closed") && <p>{FEE_NOTES.resultsLine(sharedFeeText(positions))}</p>}
+        </Hint>
+      </div>
       <PositionsBoundary
         query={closed}
         loadingLabel="Loading finished trades…"
         errorTitle="Finished trades could not be loaded"
-        unavailable={
-          <section aria-labelledby="finished-unavailable" className="flex flex-col gap-2">
-            <h2 id="finished-unavailable" className="text-xl font-semibold tracking-tight">
-              Finished trades
-            </h2>
-            <p className="text-sm text-muted-foreground">This relay does not list finished trades yet.</p>
-          </section>
-        }
+        unavailable={<p className="text-sm text-muted-foreground">This relay does not list finished trades yet.</p>}
       >
         {(data) => (
           <>
@@ -331,18 +270,10 @@ function FinishedTrades({ closed, renderSignal }: { closed: ReturnType<typeof us
             <FinishedTradesTable
               positions={data.positions}
               perspective="leader"
-              heading="Finished trades"
+              resultsOnly
+              heading={null}
+              label="Finished trades"
               initial={{ wide: 10, narrow: 3 }}
-              renderSignal={renderSignal}
-              hint={
-                <Hint label="finished trades">
-                  <p>
-                    Trades this leader&apos;s signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool&apos;s
-                    fills; each trade names its signals.
-                  </p>
-                  {data.positions.some((p) => p.state === "closed") && <p>{FEE_NOTES.resultsLine(sharedFeeText(data.positions))}</p>}
-                </Hint>
-              }
               empty={<NoFinishedTrades compact description="A trade is listed here once the vaults have fully sold it, with its entry and exit prices and its result." />}
             />
           </>
@@ -359,6 +290,6 @@ function FinishedTrades({ closed, renderSignal }: { closed: ReturnType<typeof us
           Open trades are not listed here. Every copied swap is public on Stellar, so a determined viewer can still find them on an explorer.
         </p>
       </div>
-    </div>
+    </section>
   );
 }

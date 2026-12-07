@@ -58,6 +58,17 @@
  *   The session key is drawn at start and kept in memory only: a restart signs everyone out.
  *   Owners' exits are kept in the indexer's data file.
  *
+ * Approved leaders and applications (`leaders.ts`):
+ *   SIGMAX_ADMIN                   G... address that reads applications and approves, rejects and
+ *                                  removes leaders (default: the deployment file's `admin`)
+ *   SIGMAX_SEED_LEADERS            comma-separated G... addresses approved when the leaders file
+ *                                  does not exist yet (default none); ignored once it exists
+ *   AGENT_APPLY_RATE_LIMIT_PER_HOUR new applications to lead (`POST /applications`) accepted per
+ *                                  remote address per hour (default 3); invalid or duplicate ones
+ *                                  do not count
+ *   The list and the applications are kept in SIGMAX_DATA_DIR/leaders-<network>.json (mode 0600).
+ *   Only approved leaders are listed by `GET /leaders`, and the relay runs no signal of any other.
+ *
  * The API itself is described in `http.ts`.
  */
 
@@ -75,6 +86,7 @@ import { createApi, nodeListener, parseCorsOrigins, RateLimiter } from "./http.j
 import { IdentityVerifier, rpcAccountReader } from "./identity.js";
 import { IndexStore } from "./index-store.js";
 import { Indexer, rpcIndexerSource } from "./indexer.js";
+import { LeaderBook } from "./leaders.js";
 import { Notebooks } from "./notebook.js";
 import { OwnerLookup } from "./owners.js";
 import { ReadApi } from "./read-api.js";
@@ -162,16 +174,32 @@ function main(): void {
   // The enclave accepts printable ASCII without spaces; anything else could not travel in a header.
   if (apiToken && !/^[\x21-\x7e]+$/.test(apiToken)) fail("ENCLAVE_API_TOKEN must be printable ASCII without spaces");
   const enclave = new EnclaveClient(process.env.ENCLAVE_URL ?? "http://127.0.0.1:8787", apiToken);
+  const dataDir = resolve(process.env.SIGMAX_DATA_DIR || fileURLToPath(new URL("../.data/", import.meta.url)));
+  const leadersFile = join(dataDir, `leaders-${deployment.network}.json`);
+  const seed = (process.env.SIGMAX_SEED_LEADERS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+  const admin = process.env.SIGMAX_ADMIN || deployment.admin;
+  let leaders: LeaderBook;
+  try {
+    leaders = new LeaderBook(leadersFile, { seed, admin });
+  } catch (e) {
+    return fail(`SIGMAX_ADMIN or SIGMAX_SEED_LEADERS: ${e instanceof Error ? e.message : String(e)}`);
+  }
   const relay = new Relay(
     chain,
     enclave,
     { publicKey: relayerKey.publicKey(), signer: keypairSigner(relayerKey) },
-    { channels: channelKeys.map((kp) => ({ publicKey: kp.publicKey(), signer: keypairSigner(kp) })), maxInFlight },
+    {
+      channels: channelKeys.map((kp) => ({ publicKey: kp.publicKey(), signer: keypairSigner(kp) })),
+      maxInFlight,
+      isApprovedLeader: (leader) => leaders.isApproved(leader),
+    },
   );
   const channels = channelKeys.map((kp) => kp.publicKey());
   const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGIN);
 
-  const dataDir = resolve(process.env.SIGMAX_DATA_DIR || fileURLToPath(new URL("../.data/", import.meta.url)));
   const store = new IndexStore(
     { network: deployment.network, signalRegistry: deployment.contracts.signalRegistry, vaultFactory: deployment.contracts.vaultFactory },
     join(dataDir, `index-${deployment.network}.json`),
@@ -198,6 +226,7 @@ function main(): void {
     dustUsd: BigInt(positiveInt("POSITION_DUST_USD", 10_000_000)),
     owners,
     feeBpsOf: (pool) => deployment.venues.find((v) => v.pool === pool)?.feeBps ?? null,
+    isListed: (address) => leaders.isApproved(address),
   });
   const exits = new ExitRecorder({
     store,
@@ -225,7 +254,7 @@ function main(): void {
     read,
     readRateLimit: new RateLimiter(readRatePerMinute),
     identity,
-    share: new SharePages({ read, webOrigin, publicOrigin, network: deployment.network, identity }),
+    share: new SharePages({ read, webOrigin, publicOrigin, network: deployment.network, identity, isListed: (address) => leaders.isApproved(address) }),
     shareRateLimit: new RateLimiter(shareRatePerMinute),
     sessions,
     sessionRateLimit: new RateLimiter(sessionRatePerMinute),
@@ -234,6 +263,8 @@ function main(): void {
     exits,
     exitRateLimit: new RateLimiter(positiveInt("AGENT_EXIT_RATE_LIMIT_PER_MIN", 20)),
     isLeader: (address) => read.summaryOf(address) !== undefined,
+    leaderBook: leaders,
+    applyRateLimit: new RateLimiter(positiveInt("AGENT_APPLY_RATE_LIMIT_PER_HOUR", 3), 3_600_000),
   });
 
   const server = createServer(nodeListener(api));
@@ -259,20 +290,27 @@ function main(): void {
     })
     .catch((e: unknown) => fail(`indexer data file cannot be read: ${String(e)}`));
 
-  server.listen(port, host, () => {
-    console.log(`sigmax agent on http://${host}:${port}; relayer ${relayerKey.publicKey()}; factory ${deployment.contracts.vaultFactory}`);
-    console.log(
-      `browser origins: ${corsOrigins.join(", ") || "none"}; enclave token: ${apiToken ? "set" : "not set"}; ` +
-        `signal posts per address per minute: ${ratePerMinute}; reads: ${readRatePerMinute}; share pages: ${shareRatePerMinute}; ` +
-        `sign-ins: ${sessionRatePerMinute}`,
-    );
-    console.log(`share pages: ${publicOrigin}/l/<address> send people to ${webOrigin}/leaders/<address>`);
-    console.log(
-      channels.length > 0
-        ? `swaps from ${channels.length} channel accounts, at most ${maxInFlight} in flight: ${channels.join(", ")}`
-        : "swaps from the relayer account, one at a time",
-    );
-  });
+  // Listen only once the approved list is read, so no request is answered from the seed alone.
+  leaders
+    .load()
+    .catch((e: unknown) => fail(`leaders file ${leadersFile} cannot be read: ${String(e)}`))
+    .then(() => {
+      server.listen(port, host, () => {
+        console.log(`sigmax agent on http://${host}:${port}; relayer ${relayerKey.publicKey()}; factory ${deployment.contracts.vaultFactory}`);
+        console.log(
+          `browser origins: ${corsOrigins.join(", ") || "none"}; enclave token: ${apiToken ? "set" : "not set"}; ` +
+            `signal posts per address per minute: ${ratePerMinute}; reads: ${readRatePerMinute}; share pages: ${shareRatePerMinute}; ` +
+            `sign-ins: ${sessionRatePerMinute}`,
+        );
+        console.log(`share pages: ${publicOrigin}/l/<address> send people to ${webOrigin}/leaders/<address>`);
+        console.log(
+          channels.length > 0
+            ? `swaps from ${channels.length} channel accounts, at most ${maxInFlight} in flight: ${channels.join(", ")}`
+            : "swaps from the relayer account, one at a time",
+        );
+        console.log(`approved leaders: ${leaders.approved().length}; admin ${admin}`);
+      });
+    });
 }
 
 main();

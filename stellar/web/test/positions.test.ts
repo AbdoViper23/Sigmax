@@ -12,7 +12,6 @@ import {
   formatPositionPrice,
   heldFor,
   openItems,
-  openTradeCount,
   parsePositions,
   pctTone,
   poolFeeText,
@@ -234,10 +233,6 @@ describe("openItems", () => {
     expect(items).toHaveLength(1);
     expect(items[0]!.held).toBe(0n);
     expect(openItems([openVault()], null, assets, USDC)[0]!.held).toBeNull();
-  });
-  it("counts open trades from positions only", () => {
-    expect(openTradeCount([openVault(), closedVault()])).toBe(1);
-    expect(openTradeCount(null)).toBe(0);
   });
 });
 

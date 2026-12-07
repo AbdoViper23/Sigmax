@@ -13,18 +13,25 @@
  * landing, a profile and a vault), `/network` and the vault page reflow at 320 px, and a vault's
  * skipped and failed signals are listed with their reasons (the relay's outcomes stubbed). The
  * network page's tabs follow the URL hash: deep links, live-check links and the vault's Verified
- * badge open the right tab with their section in view.
+ * badge open the right tab with their section in view. By role: a guest or a wallet without a role
+ * has three tabs and no Studio link, gets the Apply form on /studio and is refused on /admin; a
+ * leader Sigmax does not list shows "Not listed" and cannot be copied (profile and follow page).
  */
 
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page } from "playwright-core";
 
-import { openTab, shareCardCounts, ticketSubmitProblem, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
+import { openTab, shareCardCounts, stubLeaderRole, ticketSubmitProblem, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
 
 /** A vault from the README's verified Testnet run; any C... address renders the page. */
 const SAMPLE_VAULT = "CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72";
-/** The deployment's admin account: a real, funded G... address to stand in for a leader. */
+/**
+ * The deployment's admin account: a real, funded G... address with no signals that Sigmax does not
+ * list as a leader (the not-listed profile and follow page; the journey checks the relay agrees).
+ */
 const SAMPLE_LEADER = "GBHR6NSBSR36O5ZT3QEE42YY5I26KIV24KEQJAIU75OYAO6BAKRSN5QO";
+/** A leader Sigmax lists (seeded on the Testnet relay), for the follow flow itself. */
+const LISTED_LEADER = "GB4WD4GAGH2IX2MZI5MSTTI4AU5UPOMRZDTMWKYJMQ4LLY7LCHP6EEXD";
 
 const short = (s: string) => `${s.slice(0, 4)}…${s.slice(-4)}`;
 
@@ -76,7 +83,16 @@ const ROUTES: RouteCase[] = [
   },
   { slug: "leaders", path: "/leaders", title: "Leaders – Sigmax", heading: /Leaders/ },
   { slug: "leader", path: `/leaders/${SAMPLE_LEADER}`, title: `Leader ${short(SAMPLE_LEADER)} – Sigmax`, heading: /Leader/ },
-  { slug: "follow", path: `/leaders/${SAMPLE_LEADER}/follow`, title: `Copy ${short(SAMPLE_LEADER)} – Sigmax`, heading: /Copy this leader/ },
+  { slug: "follow", path: `/leaders/${SAMPLE_LEADER}/follow`, title: `Copy ${short(SAMPLE_LEADER)} – Sigmax`, heading: /Copy this leader|Not listed/ },
+  {
+    slug: "follow-listed",
+    path: `/leaders/${LISTED_LEADER}/follow`,
+    title: `Copy ${short(LISTED_LEADER)} – Sigmax`,
+    heading: /Copy this leader/,
+    ready: async (page) => {
+      await page.locator('[data-testid^="follow-step-"]').first().waitFor({ timeout: DATA_TIMEOUT });
+    },
+  },
   {
     slug: "portfolio",
     path: "/portfolio",
@@ -104,6 +120,7 @@ const ROUTES: RouteCase[] = [
     },
   },
   { slug: "studio", path: "/studio", title: "Studio – Sigmax", heading: /Studio/ },
+  { slug: "admin", path: "/admin", title: "Admin – Sigmax", heading: /Admin/ },
   {
     slug: "network",
     path: "/network",
@@ -160,7 +177,20 @@ export const routesJourney: Journey = {
             // The sample leader has no verified domain: nothing is shown, never an "unverified" badge.
             await page.waitForTimeout(500);
             if (await page.locator('main [data-testid="verified-domain"]').count()) h.fail(where, "a verified domain is shown for a leader the relay did not verify");
-            await newLeaderChecks(h, page, where, width);
+            await unlistedLeaderChecks(h, page, where);
+          }
+          if (r.slug === "follow") {
+            await page.locator('[data-testid="follow-not-listed"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "the follow page of a leader Sigmax does not list is not refused"));
+            if (await page.locator('[data-testid^="follow-step-"]').count()) h.fail(where, "the follow flow is offered for a leader Sigmax does not list");
+          }
+          if (r.slug === "studio" && state === "wallet") {
+            // A wallet with no role applies to lead; it has no studio.
+            await page.locator('[data-testid="apply-form"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "no Apply form for a wallet that is not a leader"));
+            if (await page.locator('[data-testid="publish-area"]').count()) h.fail(where, "the studio is open to a wallet that is not a leader");
+          }
+          if (r.slug === "admin") {
+            await page.locator('[data-testid="admin-refused"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "/admin does not refuse a non-admin"));
+            if (await page.locator('[data-testid="admin-pending"], [data-testid="admin-locked"]').count()) h.fail(where, "/admin shows the admin's desk to a non-admin");
           }
           if (state === "wallet" && width === 1280 && r.slug === "landing") {
             const account = await page.locator('[data-testid="wallet-account"]').count();
@@ -176,8 +206,13 @@ export const routesJourney: Journey = {
         await page.goto(`${h.baseUrl}/`, { waitUntil: "domcontentloaded" });
         await page.locator("main h1").first().waitFor();
         if (width === 1280) {
-          await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Studio" }).click();
-          await h.checkTitle(page, where, "Studio – Sigmax");
+          const main = page.getByRole("navigation", { name: "Main" });
+          // No role: Leaders, Portfolio and Network only (wait for the role answer to settle).
+          await page.waitForTimeout(1_000);
+          const labels = (await main.getByRole("link").allTextContents()).map((t) => t.trim());
+          if (labels.join(",") !== "Leaders,Portfolio,Network") h.fail(where, `the Main navigation reads ${labels.join(", ")}`);
+          await main.getByRole("link", { name: "Network" }).click();
+          await h.checkTitle(page, where, "Network – Sigmax");
           if ((await page.locator('[data-testid="bottom-tabs"]').count()) !== 0) h.fail(where, "bottom tabs are in the DOM at 1280px");
           if ((await page.getByRole("navigation", { name: "Main" }).count()) !== 1) h.fail(where, "expected exactly one Main navigation at 1280px");
         } else {
@@ -190,7 +225,7 @@ export const routesJourney: Journey = {
       }
     }
     await darkPass(h);
-    await profileTabs(h);
+    await profileHistory(h);
     await focusNotObscured(h);
     await reflow320(h);
     await networkTabs(h);
@@ -226,13 +261,23 @@ async function copyLeaderOnce(h: Harness, page: Page, where: string, width: Widt
   if (n !== 1) h.fail(where, `${n} Copy this leader buttons in the DOM, expected 1`);
 }
 
-/** The sample leader has no signals: the new-leader state, no tabs and no chart, trust and costs stacked. */
-async function newLeaderChecks(h: Harness, page: Page, where: string, width: Width) {
+/**
+ * The sample leader: no signals, and not listed (the relay says `listed: false`). The "Not listed"
+ * badge and its note, the new-leader state, no Copy this leader (no dock either), no trust line, no
+ * chart and no tabs.
+ */
+async function unlistedLeaderChecks(h: Harness, page: Page, where: string) {
+  const relayListed = await fetch(`${RELAY}/leaders/${SAMPLE_LEADER}`)
+    .then((r) => r.json() as Promise<{ listed?: boolean }>)
+    .then((d) => d.listed)
+    .catch(() => undefined);
+  if (relayListed !== false) h.fail(where, `the relay does not report the sample leader as not listed (listed: ${String(relayListed)}); the checks below need it`);
   await page.locator('[data-testid="leader-new"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "the sample leader does not read as a new leader"));
-  await copyLeaderOnce(h, page, where, width);
+  for (const id of ["not-listed", "not-listed-note"]) if ((await page.locator(`[data-testid="${id}"]`).count()) !== 1) h.fail(where, `${id} is not shown once for a leader Sigmax does not list`);
+  if (await page.locator('[data-testid="copy-leader"]').count()) h.fail(where, "Copy this leader is offered for a leader Sigmax does not list");
+  if (await page.locator('[data-testid="trust-line"]').count()) h.fail(where, "the trust line invites copying a leader Sigmax does not list");
   if (await page.locator('[data-testid="result-chart"]').count()) h.fail(where, "a running-total chart on a leader with no finished trade");
-  if (await page.locator('[role="tablist"]').count()) h.fail(where, "a new leader's profile has tabs");
-  for (const id of ["trust-panel", "fees"]) if ((await page.locator(`[data-testid="${id}"]`).count()) !== 1) h.fail(where, `a new leader's profile does not show ${id} once`);
+  if (await page.locator('[role="tablist"]').count()) h.fail(where, "a leader's profile has tabs");
 }
 
 /** The first leader in the relay's directory with at least two finished trades (a close signal ended them). */
@@ -246,23 +291,21 @@ async function leaderWithFinishedTrades(): Promise<{ address: string; finished: 
 }
 
 /**
- * A profile with finished trades, at 1280 and 390 px (light) and in the dark theme: one Copy this
- * leader (in the dock on phones, also on a hard load straight onto the profile), the running-total
- * chart, every tab opened (selected, its own content mounted alone, the URL says which, the
- * default left out), a signal number in a finished trade opening the Signals tab with its row
- * focused and marked, and no sideways scroll at 390 and 320 px (the tab strip scrolls inside itself).
+ * A listed profile with finished trades, at 1280 and 390 px (light) and in the dark theme: one
+ * Copy this leader (in the dock on phones, also on a hard load straight onto the profile), the
+ * one-sentence trust line, "History (Finished trades)" with its count, hint and running-total
+ * chart, each finished trade's result only (no Vaults column, no vault counts, no fold of trades
+ * followers ended, signal numbers as plain text), no tabs, an old `?tab=` link opening the same
+ * page, and no sideways scroll at 390 and 320 px.
  */
-async function profileTabs(h: Harness) {
+async function profileHistory(h: Harness) {
   const pick = await leaderWithFinishedTrades().catch(() => null);
   if (!pick) {
     // Environment data, not a fault in the app: the new-leader checks (no chart) still ran in the route loop.
-    console.log(`  profile tabs: SKIPPED, no leader on the relay at ${RELAY} has two finished trades (the chart-present and tab checks did not run)`);
+    console.log(`  profile history: SKIPPED, no leader on the relay at ${RELAY} has two finished trades (the chart-present and history checks did not run)`);
     return;
   }
   const path = `/leaders/${pick.address}`;
-  /** Each tab's own content. */
-  const PANELS: Record<string, string> = { trades: "trade-list", signals: "signal-list", trust: "trust-panel", costs: "fees" };
-  const panelOf = (id: string) => PANELS[id]!;
   for (const scheme of ["light", "dark"] as const) {
     for (const width of WIDTHS) {
       const ctx = await h.context(width, { wallet: false, colorScheme: scheme });
@@ -270,19 +313,28 @@ async function profileTabs(h: Harness) {
       const page = await h.page(ctx, () => where);
       // A hard load straight onto the profile URL.
       await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
-      await page.locator('[data-testid="tab-trades"]').waitFor({ timeout: DATA_TIMEOUT });
+      await page.locator('[data-testid="history-heading"]').waitFor({ timeout: DATA_TIMEOUT });
       await copyLeaderOnce(h, page, where, width);
       await page.locator('[data-testid="result-chart"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, `no running-total chart for a leader with ${pick.finished} finished trades`));
       await settled(page).catch(() => undefined);
+      const heading = ((await page.locator('[data-testid="history-heading"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+      if (!/^History \(Finished trades\)( \d+\+?)?$/.test(heading)) h.fail(where, `the history heading reads "${heading}"`);
       const label = (await page.locator('[data-testid="result-chart"] svg').getAttribute("aria-label").catch(() => null)) ?? "";
       const charted = /of (\d+) finished trade/.exec(label)?.[1];
       const counted = (await page.locator('[data-testid="finished-count"]').innerText().catch(() => "")).trim();
       if (!charted) h.fail(where, `the chart's label names no trade count ("${label}")`);
-      else if (!/^\d+\+?$/.test(counted)) h.fail(where, `the Finished trades tab has no count ("${counted}")`);
-      else if (!counted.endsWith("+") && charted !== counted) h.fail(where, `the chart sums ${charted} trades while the tab counts ${counted}`);
-      // The tab badges own the counts: the table and list headings repeat none.
-      const tableHeading = (await page.locator('[data-testid="finished-trades-heading"]').innerText().catch(() => "")).trim();
-      if (tableHeading !== "Finished trades") h.fail(where, `the finished trades heading reads "${tableHeading}"`);
+      else if (!/^\d+\+?$/.test(counted)) h.fail(where, `the History heading has no count ("${counted}")`);
+      else if (!counted.endsWith("+") && charted !== counted) h.fail(where, `the chart sums ${charted} trades while the heading counts ${counted}`);
+      if (await page.locator('[role="tablist"]').count()) h.fail(where, "the profile has tabs");
+      // Each trade's result only: no Vaults column, no vault counts, no fold of trades followers ended.
+      const headers = (await page.locator('[data-testid="finished-trades"] thead th').allTextContents()).map((t) => t.trim());
+      if (headers.includes("Vaults")) h.fail(where, "the public history has a Vaults column");
+      if (/\b\d+ vaults?\b/.test(await page.locator('[data-testid="finished-trades"]').innerText().catch(() => ""))) h.fail(where, "the public history counts vaults");
+      if (await page.locator('[data-testid="ended-by-followers"]').count()) h.fail(where, "the public history folds the trades followers ended");
+      if (await page.locator('[data-testid="finished-signals"] a').count()) h.fail(where, "a signal number in the public history is a link");
+      // One sentence and a link before the trades.
+      const trust = ((await page.locator('[data-testid="trust-line"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+      if (!/^[^.]+\. What can go wrong$/.test(trust)) h.fail(where, `the trust line reads "${trust}"`);
       // The intro is one sentence and a link; the address check is a hint beside the header's address.
       const intro = ((await page.locator('[data-testid="leader-intro"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
       if (!/^New to Sigmax\? [^.]+\. How it works$/.test(intro)) h.fail(where, `the intro reads "${intro}"`);
@@ -293,80 +345,33 @@ async function profileTabs(h: Harness) {
       if (width === 390) await h.checkNoSideScroll(page, `${where} address hint open`);
       await h.checkA11y(page, `${where} address hint open`);
       await page.keyboard.press("Escape");
-      for (const id of ["results-note", "open-trades-note"]) if (!(await page.locator(`[data-testid="${id}"]`).isVisible())) h.fail(where, `${id} is not visible on Finished trades`);
-      if ((await page.locator('[data-testid="finished-trades"] [data-testid="hint"]').count()) !== 1) h.fail(where, "the finished trades heading has no hint");
+      for (const id of ["results-note", "open-trades-note"]) if (!(await page.locator(`[data-testid="${id}"]`).isVisible())) h.fail(where, `${id} is not visible under the history`);
+      if ((await page.locator('[data-testid="history-heading"] + [data-testid="hint"]').count()) !== 1) h.fail(where, "the history heading has no hint beside it");
       if (width === 390) await h.checkNoSideScroll(page, where);
       await h.checkA11y(page, where);
-      await h.shot(page, `${scheme}-${width}-profile-trades`);
-      if (scheme === "dark") {
-        await ctx.close();
-        continue;
-      }
+      await h.shot(page, `${scheme}-${width}-profile-history`);
 
-      // Every tab: selected, its content mounted alone, the URL names it (the default is left out).
-      for (const id of ["signals", "trust", "costs", "trades"]) {
-        where = `${scheme} ${width}px profile tab ${id}`;
-        await openTab(page, id).catch(() => h.fail(where, `the ${id} tab did not open`));
-        const tab = new URL(page.url()).searchParams.get("tab");
-        if (tab !== (id === "trades" ? null : id)) h.fail(where, `the URL's tab is ${tab ?? "absent"}`);
-        if (new URL(page.url()).hash) h.fail(where, `a tab change kept the hash ${new URL(page.url()).hash}`);
-        for (const other of ["trades", "signals", "trust", "costs"]) {
-          const n = await page.locator(`[data-testid="${panelOf(other)}"]`).count();
-          if (other === id && n !== 1) h.fail(where, `${panelOf(other)} is mounted ${n} times on its own tab`);
-          if (other !== id && n !== 0) h.fail(where, `${panelOf(other)} is mounted on the ${id} tab`);
-        }
-        if (id === "signals") {
-          const sh = (await page.locator('[data-testid="signals-heading"]').innerText().catch(() => "")).trim();
-          if (!/^(Latest signals|All signals)$/.test(sh)) h.fail(where, `the signals heading reads "${sh}"`);
-        }
-        if (id !== "trades") {
-          if (width === 390) await h.checkNoSideScroll(page, where);
-          await h.checkA11y(page, where);
-          await h.shot(page, `${scheme}-${width}-profile-${id}`);
-        }
+      // An old link to a tab opens the same page.
+      if (scheme === "light") {
+        where = `${scheme} ${width}px profile old tab link`;
+        await page.goto(`${h.baseUrl}${path}?tab=signals#signal-1`, { waitUntil: "domcontentloaded" });
+        await page.locator('[data-testid="history-heading"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "?tab=signals does not open the History page"));
+        await copyLeaderOnce(h, page, where, width);
+        if (await page.locator('[role="tablist"]').count()) h.fail(where, "an old tab link shows tabs");
       }
-
-      // A signal number in a finished trade opens the Signals tab with that row focused and marked.
-      where = `${scheme} ${width}px profile signal link`;
-      const link = page.locator('[data-testid="finished-signals"]:visible [data-testid="signal-jump-link"]').first();
-      if (!(await link.count())) h.fail(where, "no finished trade links its signal");
-      else {
-        const seq = (await link.innerText()).trim();
-        await link.click();
-        await page.waitForFunction((id) => document.activeElement?.id === id, `signal-${seq}`, { timeout: 10_000 }).catch(() => h.fail(where, `Signal ${seq}'s row is not focused`));
-        if ((await page.locator('[data-testid="tab-signals"]').getAttribute("aria-selected")) !== "true") h.fail(where, "the Signals tab is not selected");
-        const url = new URL(page.url());
-        if (url.searchParams.get("tab") !== "signals" || url.hash !== `#signal-${seq}`) h.fail(where, `landed on ${url.search}${url.hash}`);
-        if ((await page.locator(`#signal-${seq}`).getAttribute("data-marked")) !== "true") h.fail(where, `Signal ${seq}'s row is not marked`);
-        if (!(await page.locator(`#signal-${seq}`).isVisible())) h.fail(where, `Signal ${seq}'s row is folded away`);
-        await h.shot(page, `${scheme}-${width}-profile-signal-jump`, { fullPage: false });
-      }
-
-      // A link straight to a tab opens it; an unknown tab falls back to Finished trades.
-      where = `${scheme} ${width}px profile deep link`;
-      await page.goto(`${h.baseUrl}${path}?tab=trust`, { waitUntil: "domcontentloaded" });
-      await page.locator('[data-testid="trust-panel"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "?tab=trust does not open What you trust"));
-      await copyLeaderOnce(h, page, where, width);
-      await page.goto(`${h.baseUrl}${path}?tab=nope`, { waitUntil: "domcontentloaded" });
-      await page.locator('[data-testid="tab-trades"][aria-selected="true"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "an unknown tab does not fall back to Finished trades"));
       await ctx.close();
     }
   }
 
-  // WCAG 1.4.10 at 400% zoom: 320 px, the tab strip scrolls inside itself, never the page.
+  // WCAG 1.4.10 at 400% zoom: 320 px, the page never scrolls sideways.
   const ctx = await h.browser.newContext({ viewport: { width: 320, height: 640 }, reducedMotion: "reduce", deviceScaleFactor: 1 });
-  let where = `guest 320px profile ${short(pick.address)}`;
+  const where = `guest 320px profile ${short(pick.address)}`;
   const page = await h.page(ctx, () => where);
   await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
-  await page.locator('[data-testid="tab-trades"]').waitFor({ timeout: DATA_TIMEOUT });
+  await page.locator('[data-testid="history-heading"]').waitFor({ timeout: DATA_TIMEOUT });
   await settled(page).catch(() => undefined);
   await h.checkNoSideScroll(page, where);
-  for (const id of ["signals", "costs"]) {
-    where = `guest 320px profile tab ${id}`;
-    await openTab(page, id).catch(() => h.fail(where, `the ${id} tab did not open`));
-    await h.checkNoSideScroll(page, where);
-  }
-  await h.shot(page, "guest-320-profile-costs", { fullPage: false });
+  await h.shot(page, "guest-320-profile-history", { fullPage: false });
   await ctx.close();
 }
 
@@ -435,8 +440,9 @@ async function studioLayout(h: Harness) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await ctx.close();
 
-  // Connected, no signals yet.
+  // Connected as a leader (the role stubbed for the random wallet), no signals yet.
   ctx = await h.context(1280, { wallet: true });
+  await stubLeaderRole(ctx, h.wallet.publicKey());
   where = "wallet 1280px /studio layout";
   page = await h.page(ctx, () => where);
   await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
@@ -473,6 +479,7 @@ async function studioLayout(h: Harness) {
   await ctx.close();
 
   ctx = await h.context(390, { wallet: true });
+  await stubLeaderRole(ctx, h.wallet.publicKey());
   where = "wallet 390px /studio layout";
   page = await h.page(ctx, () => where);
   await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
@@ -498,6 +505,7 @@ async function studioLayout(h: Harness) {
 async function shareLinks(h: Harness) {
   const address = h.wallet.publicKey();
   const ctx = await h.context(1280, { wallet: true });
+  await stubLeaderRole(ctx, address);
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.baseUrl });
   let where = "wallet 1280px /studio share";
   const page = await h.page(ctx, () => where);
@@ -613,6 +621,8 @@ async function headerContrast(h: Harness) {
   ];
   for (const c of cases) {
     const ctx = await h.context(1280, { wallet: c.wallet });
+    // The studio's button needs the studio: the random wallet's leader role is stubbed.
+    if (c.wallet) await stubLeaderRole(ctx, h.wallet.publicKey());
     const where = `${c.wallet ? "wallet" : "guest"} 1280px header over ${c.name}`;
     const page = await h.page(ctx, () => where);
     await page.goto(`${h.baseUrl}${c.path}`, { waitUntil: "domcontentloaded" });
@@ -702,23 +712,25 @@ async function walletChecks(h: Harness, page: Page) {
     .catch(() => h.fail(where, "Disconnect did not return to the connect button"));
 }
 
-/** At 390px: one navigation (the bottom tabs, no link row in the header), four links, the current one marked, a tap navigates. */
+/** At 390px: one navigation (the bottom tabs, no link row in the header), three links without a role, the current one marked, a tap navigates. */
 async function bottomTabsChecks(h: Harness, page: Page, where: string, state: string) {
   const tabs = page.locator('[data-testid="bottom-tabs"]');
   if (!(await tabs.isVisible())) return h.fail(where, "bottom tabs are not visible at 390px");
   if ((await page.getByRole("navigation", { name: "Main" }).count()) !== 1) h.fail(where, "expected exactly one Main navigation at 390px");
   if ((await page.locator("header nav a").count()) !== 0) h.fail(where, "the header has a link row at 390px");
-  if ((await tabs.getByRole("link").count()) !== 4) h.fail(where, "bottom tabs do not hold four links");
+  await page.waitForTimeout(1_000);
+  const labels = (await tabs.getByRole("link").allTextContents()).map((t) => t.trim());
+  if (labels.join(",") !== "Leaders,Portfolio,Network") h.fail(where, `the bottom tabs read ${labels.join(", ")}, expected Leaders, Portfolio, Network`);
   await page.goto(`${h.baseUrl}/leaders`, { waitUntil: "domcontentloaded" });
   await page.locator("main h1").first().waitFor();
   const current = await tabs.locator('a[aria-current="page"]').allTextContents();
   if (current.length !== 1 || current[0].trim() !== "Leaders") h.fail(where, `aria-current is on ${JSON.stringify(current)}, expected Leaders only`);
-  const box = await tabs.getByRole("link", { name: "Studio" }).boundingBox();
+  const box = await tabs.getByRole("link", { name: "Leaders" }).boundingBox();
   if (!box || box.height < 44) h.fail(where, `a tab is ${box?.height ?? 0}px tall, under 44`);
   await h.checkA11y(page, `${where} tabs`);
   await h.shot(page, `${state}-390-bottom-tabs`);
-  await tabs.getByRole("link", { name: "Studio" }).click();
-  await h.checkTitle(page, where, "Studio – Sigmax");
+  await tabs.getByRole("link", { name: "Network" }).click();
+  await h.checkTitle(page, where, "Network – Sigmax");
   await h.checkNoSideScroll(page, where);
 }
 

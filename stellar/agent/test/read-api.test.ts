@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApi, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
 import { Indexer } from "../src/indexer.js";
 import { IdentityVerifier } from "../src/identity.js";
+import { LeaderBook } from "../src/leaders.js";
 import { OwnerLookup } from "../src/owners.js";
 import {
   ReadApi,
@@ -74,6 +75,7 @@ function world(
     extra?: RawEvent[];
     createdBefore?: string[];
     identity?: ReadApiOptions["identity"];
+    isListed?: ReadApiOptions["isListed"];
   } = {},
 ) {
   const vaults = opts.vaults ?? {
@@ -106,7 +108,7 @@ function world(
   const jobs = new Map((opts.jobs ?? []).map((j) => [j.commitment, j]));
   const relay = { get: vi.fn((c: string) => jobs.get(c)), list: () => [...jobs.values()] };
   const indexer = new Indexer(DEPLOYMENT, rpc, store, snapshot, relay, { log: () => {} });
-  const read = new ReadApi({ store, snapshot, indexer, relay, identity: opts.identity });
+  const read = new ReadApi({ store, snapshot, indexer, relay, identity: opts.identity, isListed: opts.isListed });
   const sync = async () => {
     while (await indexer.tick());
     await snapshot.refresh(store.signals.map((s) => s.leader));
@@ -238,6 +240,58 @@ describe("read API", () => {
       recentTrades: [],
     });
     expect((await get("/leaders/not-an-address")).status).toBe(400);
+  });
+
+  it("lists only the leaders Sigmax lists, and says on each leader's page whether it is listed", async () => {
+    const w = world({ isListed: (a) => a === LEADER || a === LONER });
+    await w.sync();
+    const get = api(w.read);
+    expect(((await get("/leaders")).body as LeaderSummary[]).map((l) => l.address)).toEqual([LEADER, LONER]);
+
+    const listed = await get(`/leaders/${LEADER}`);
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({ address: LEADER, listed: true, followers: 2 });
+    // An unlisted leader's page, its finished trades and its vaults are still served.
+    const unlisted = await get(`/leaders/${OTHER_LEADER}`);
+    expect(unlisted.status).toBe(200);
+    expect(unlisted.body).toMatchObject({ address: OTHER_LEADER, listed: false, followers: 1 });
+    expect((await get(`/leaders/${OTHER_LEADER}/positions`)).status).toBe(200);
+    expect((await get(`/vaults/${V3}/summary`)).status).toBe(200);
+  });
+
+  it("lists a leader once the admin approves it, and drops it when the admin removes it", async () => {
+    const adminKp = Keypair.random();
+    const book = new LeaderBook(undefined, { admin: adminKp.publicKey(), seed: [LEADER], log: () => {} });
+    const w = world({ isListed: (a) => book.isApproved(a) });
+    await w.sync();
+    const handler = createApi({
+      relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
+      health: async () => ({ ok: true }),
+      corsOrigins: parseCorsOrigins(undefined),
+      rateLimit: new RateLimiter(2),
+      read: w.read,
+      sessions: w.sessions,
+      leaderBook: book,
+    });
+    const listed = async () =>
+      ((await handler({ method: "GET", url: "/leaders", ip: "203.0.113.7", body: async () => "" })).body as LeaderSummary[]).map((l) => l.address);
+    const decide = async (address: string, action: string) =>
+      handler({ method: "POST", url: `/admin/leaders/${address}`, ip: "203.0.113.7", contentType: "application/json", ...(await bearer(w.sessions, adminKp)), body: async () => JSON.stringify({ action }) });
+
+    expect(await listed()).toEqual([LEADER]);
+    expect((await decide(LONER, "approve")).status).toBe(200);
+    expect(await listed()).toEqual([LEADER, LONER]);
+    expect((await w.read.route(`/leaders/${LONER}`, new URLSearchParams())!()).body).toMatchObject({ listed: true });
+    expect((await decide(LEADER, "remove")).status).toBe(200);
+    expect(await listed()).toEqual([LONER]);
+    expect((await w.read.route(`/leaders/${LEADER}`, new URLSearchParams())!()).body).toMatchObject({ listed: false, followers: 2 });
+  });
+
+  it("serves every leader, without a listed field, when no list is configured", async () => {
+    const w = world();
+    await w.sync();
+    expect(((await api(w.read)("/leaders")).body as LeaderSummary[])).toHaveLength(3);
+    expect((await api(w.read)(`/leaders/${LEADER}`)).body).not.toHaveProperty("listed");
   });
 
   it("adds the leader's domain identity from the cache, checking it in the background on first request", async () => {

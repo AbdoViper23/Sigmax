@@ -43,7 +43,9 @@ function fakeIdentity(identities: Record<string, Partial<Identity>>) {
   };
 }
 
-function setup(opts: { webOrigin?: string; sharePerMinute?: number; readPerMinute?: number; identity?: ReturnType<typeof fakeIdentity> } = {}) {
+function setup(
+  opts: { webOrigin?: string; sharePerMinute?: number; readPerMinute?: number; identity?: ReturnType<typeof fakeIdentity>; isListed?: (a: string) => boolean } = {},
+) {
   const leaders = new Map<string, LeaderSummary>([
     [LEADER, stats(LEADER, 14, 3, 21)],
     [OTHER_LEADER, stats(OTHER_LEADER, 1, 1, 1)],
@@ -55,7 +57,7 @@ function setup(opts: { webOrigin?: string; sharePerMinute?: number; readPerMinut
   ]);
   const read = { ready: true, summaryOf: (a: string) => leaders.get(a), finishedOf: finishedOf(finished) };
   const render = vi.fn((svg: string) => renderPng(svg));
-  const share = new SharePages({ read, webOrigin: opts.webOrigin ?? WEB, publicOrigin: PUBLIC, network: "testnet", render, now: () => NOW, identity: opts.identity });
+  const share = new SharePages({ read, webOrigin: opts.webOrigin ?? WEB, publicOrigin: PUBLIC, network: "testnet", render, now: () => NOW, identity: opts.identity, isListed: opts.isListed });
   const reads = { route: vi.fn((path: string) => (path === "/index/status" ? () => ({ status: 200, body: { ready: true } }) : undefined)) };
   const handler = createApi({
     relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
@@ -186,6 +188,22 @@ describe("share page", () => {
     expect(meta(html, "og:title")).toBe(`New leader ${NEWBIE.slice(0, 4)}…${NEWBIE.slice(-4)} on Sigmax`);
     expect(meta(html, "og:description")).toBe("As of 7 Dec 2026 on Stellar Testnet, this address has no sealed signals and no vault following it yet.");
     expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${NEWBIE}/og.png?v=new`);
+  });
+
+  it("does not invite anyone to copy a leader Sigmax does not list, and shows it the generic card", async () => {
+    const { get, render } = setup({ isListed: (a) => a !== LEADER });
+    const html = text((await get(`/l/${LEADER}`)).raw);
+    const short = `${LEADER.slice(0, 4)}…${LEADER.slice(-4)}`;
+    expect(meta(html, "og:title")).toBe(`Leader ${short}, not listed on Sigmax`);
+    expect(meta(html, "og:description")).toMatch(/^As of 7 Dec 2026 on Stellar Testnet: .*\. Not listed on Sigmax\.$/);
+    expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=unlisted`);
+    expect(html).not.toMatch(/Copy from a vault/i);
+
+    await get(`/l/${LEADER}/og.png`);
+    expect(render).toHaveBeenCalledTimes(1);
+    expect(render.mock.calls[0]![0]).not.toContain("Copy this trader");
+    // A listed leader keeps its own page and card.
+    expect(meta(text((await get(`/l/${OTHER_LEADER}`)).raw), "og:description")).toContain("Copy from a vault you own");
   });
 
   it("answers 404 HTML for an invalid address or path", async () => {

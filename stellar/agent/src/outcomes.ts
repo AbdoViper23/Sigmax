@@ -38,7 +38,7 @@
  * later copy lifts it.
  */
 
-import { CIPHERTEXT_MISMATCH, type FanOut, type SignalJob, type VaultResult } from "./relay.js";
+import { CIPHERTEXT_MISMATCH, LEADER_NOT_APPROVED, type FanOut, type SignalJob, type VaultResult } from "./relay.js";
 
 export const REASON_CODES = [
   "below_min_size",
@@ -134,7 +134,7 @@ export type PublicFanOut = Omit<FanOut, "planSkips"> & { planSkips: Partial<Reco
 export type PublicSignalJob = Omit<SignalJob, "results" | "fanOut"> & { results: PublicVaultResult[] | AnonymousVaultResult[]; fanOut?: PublicFanOut };
 
 /** Job errors that name nothing of the signal (`relay.ts`). */
-const SAFE_ERRORS: ReadonlySet<string> = new Set([CIPHERTEXT_MISMATCH, "commitment never appeared in the Signal Registry"]);
+const SAFE_ERRORS: ReadonlySet<string> = new Set([CIPHERTEXT_MISMATCH, LEADER_NOT_APPROVED, "commitment never appeared in the Signal Registry"]);
 
 const STATUS_ORDER: Record<VaultResult["status"], number> = { submitted: 0, skipped: 1, failed: 2 };
 
