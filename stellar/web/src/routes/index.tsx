@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowRightIcon, CheckCircle2Icon, EyeOffIcon, ScrollTextIcon } from "lucide-react";
+import { ArrowRightIcon, CheckCircle2Icon } from "lucide-react";
 
 import { NetworkProof, VerifyLink } from "@/components/landing/NetworkProof";
 import { SealedSignalCard, useHeroMotion } from "@/components/landing/SealedSignalCard";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
+import { Hint } from "@/components/sigmax/Hint";
 import { cardClass } from "@/components/ui/card";
-import { COPY_TERMS, FEES } from "@/lib/copy";
+import { FEES } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { titled } from "@/lib/meta";
 
@@ -18,7 +19,6 @@ function Landing() {
   return (
     <div className="flex flex-col">
       <Hero />
-      <LeaderPitch />
       <SignalPath />
       <Promises />
       <LiveProof />
@@ -46,10 +46,8 @@ function Hero() {
             Copy traders on the record. <span className="block text-primary-hover">Without trusting them.</span>
           </h1>
           <p className="mt-5 max-w-xl animate-enter text-lg text-foreground/80 enter-delay-1">
-            Leaders publish <span className="font-medium text-foreground">sealed</span> signals, each committed on Stellar before the trade it
-            causes, so their record cannot be edited afterwards. An enclave, in software mode on Testnet today, copies each trade into{" "}
-            <span className="font-medium text-foreground">your own vault</span>, inside limits only you can change. You get the trade, never the
-            strategy.
+            Sigmax copies a leader&apos;s <span className="font-medium text-foreground">sealed</span> signals into{" "}
+            <span className="font-medium text-foreground">a vault you own</span> on Stellar. You get the trade, never the strategy.
           </p>
           <div className="mt-8 flex animate-enter flex-wrap items-center gap-3 enter-delay-2">
             <ButtonLink to="/leaders" size="lg" className="group px-4" data-testid="cta-find-leader">
@@ -69,43 +67,6 @@ function Hero() {
           </ul>
         </div>
         <SealedSignalCard motion={motion} className="min-w-0 animate-enter enter-delay-1" />
-      </div>
-    </section>
-  );
-}
-
-// -- for traders with an audience ---------------------------------------------------------------
-
-/** The leader's two pains, answered next to the hero: calls seen before they trade, and a record nobody believes. */
-function LeaderPitch() {
-  return (
-    <section className="border-t" aria-labelledby="pitch-title" data-testid="leader-pitch">
-      <div className="mx-auto grid max-w-6xl gap-6 px-4 py-10 md:grid-cols-[minmax(0,16rem)_1fr_1fr_auto] md:items-start md:gap-8">
-        <div>
-          <h2 id="pitch-title" className="text-xl font-semibold tracking-tight">
-            For traders with an audience
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">Your calls stay sealed until the vaults trade, and are never posted in advance.</p>
-        </div>
-        <p className="flex gap-3 text-sm text-muted-foreground">
-          <EyeOffIcon className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
-          <span>
-            <span className="font-medium text-foreground">Sealed until it trades.</span> Your signal stays sealed until the vaults trade. It is never
-            posted in advance: it reaches your followers&apos; vaults as trades, not as a post to copy. In software mode on Testnet today, the
-            enclave&apos;s operator could read it.
-          </span>
-        </p>
-        <p className="flex gap-3 text-sm text-muted-foreground">
-          <ScrollTextIcon className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
-          <span>
-            <span className="font-medium text-foreground">A record nobody can fake.</span> Each call is committed on Stellar before its outcome, so
-            screenshots are not needed and losses cannot be deleted.
-          </span>
-        </p>
-        <ButtonLink to="/studio" variant="outline" className="group self-start" data-testid="pitch-studio">
-          Open the Studio
-          <ArrowRightIcon data-icon="inline-end" aria-hidden="true" className="transition-transform duration-150 group-hover:translate-x-0.5" />
-        </ButtonLink>
       </div>
     </section>
   );
@@ -142,13 +103,22 @@ function SignalPath() {
   return (
     <section className="border-t bg-card/40" aria-labelledby="path-title">
       <div className="mx-auto max-w-6xl px-4 py-16 md:py-20">
-        <h2 id="path-title" className="max-w-2xl text-3xl font-semibold tracking-tight md:text-4xl">
-          How a copied trade happens.
-        </h2>
-        <p className="mt-3 max-w-[65ch] text-muted-foreground">
-          The strategy is readable in one place only, the enclave. Follow a signal from the leader&apos;s keyboard to your balance. Everything that protects your funds is a contract on Stellar; the
-          enclave and the relay can only propose a trade, and your vault decides.
-        </p>
+        {/* The hint is a sibling of the heading, so the section's name stays the heading alone; both run inline so the
+            hint follows the heading's last word when it wraps. */}
+        <div className="max-w-2xl">
+          <h2 id="path-title" className="inline text-3xl font-semibold tracking-tight md:text-4xl">
+            How a copied trade happens.
+          </h2>
+          <span className="ml-2 inline-block align-middle">
+            <Hint label="what protects your funds">
+              <p>
+                Everything that protects your funds is a contract on Stellar; the enclave and the relay can only propose a trade, and your vault
+                decides.
+              </p>
+            </Hint>
+          </span>
+        </div>
+        <p className="mt-3 max-w-[65ch] text-muted-foreground">The strategy is readable in one place only, the enclave.</p>
         <ol className="mt-10 grid gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
           {STAGES.map((s) => (
             <li key={s.title}>
@@ -236,9 +206,7 @@ function Audiences() {
         <Audience
           title="For followers"
           points={[
-            "Copy a leader automatically, from a vault you own.",
             "Set the most per buy, per day and the price band, in plain numbers.",
-            "Pause or withdraw at any time, with no lockup.",
             FEES.line,
           ]}
           cta={
@@ -251,8 +219,8 @@ function Audiences() {
         <Audience
           title="For leaders"
           points={[
-            "Publish a signal in a few clicks; it is sealed before it leaves your browser.",
-            "Build a record that is committed on-chain before every outcome.",
+            "Sealed until it trades: your call reaches followers' vaults as trades, never as a post to copy.",
+            "A record nobody can fake: each call is committed on Stellar before its outcome.",
             "Share one link, your address, and see which vaults copied each signal.",
           ]}
           cta={
