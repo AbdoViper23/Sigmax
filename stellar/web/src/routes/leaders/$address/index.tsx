@@ -4,9 +4,9 @@ import { Fragment, useCallback } from "react";
 
 import { IndexingState } from "@/components/leaders/IndexingState";
 import { FinishedTradesTable } from "@/components/positions/FinishedTradesTable";
-import { PositionsBoundary } from "@/components/positions/PositionStates";
+import { NoFinishedTrades, PositionsBoundary } from "@/components/positions/PositionStates";
 import { ShareActions } from "@/components/leaders/ShareActions";
-import { SignalList } from "@/components/leaders/SignalList";
+import { SignalJumpLink, SignalList } from "@/components/leaders/SignalList";
 import { TrustPanel } from "@/components/leaders/TrustPanel";
 import { VerifiedDomain } from "@/components/leaders/VerifiedDomain";
 import { Address } from "@/components/sigmax/Address";
@@ -20,9 +20,10 @@ import { cardClass } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isAccountAddress } from "@/lib/address";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
+import { FEE_NOTES } from "@/lib/copy";
 import { isIndexing } from "@/lib/leaders";
 import { titled } from "@/lib/meta";
-import { POSITIONS_LIMIT, useLeaderPositions } from "@/lib/positions";
+import { POSITIONS_LIMIT, sharedFeeText, useLeaderPositions } from "@/lib/positions";
 import { useLeader, useOwnedVaults } from "@/lib/queries";
 import type { LeaderDetail } from "@/lib/relay";
 import { cn } from "@/lib/utils";
@@ -125,7 +126,12 @@ function Intro({ address }: { address: string }) {
 function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode }) {
   const isNew = leader.signals === 0 && leader.recentSignals.length === 0;
   const closed = useLeaderPositions(leader.address, "closed", { enabled: !isNew });
+  const finished = closed.isError ? null : closed.data === undefined ? undefined : (closed.data?.positions.length ?? null);
+  const listed = new Set(leader.recentSignals.map((s) => s.seq));
 
+  // Phones read: stats, the Copy card, finished trades (the only results), the trust card, then the
+  // signals. From 1024 px the Copy card and the trust card share the right-hand column, so the
+  // trust card is placed once per layout (the other is display: none).
   const main = (
     <div className="flex min-w-0 flex-col gap-10 lg:col-start-1 lg:row-start-1">
       {isNew ? (
@@ -146,8 +152,9 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
         </div>
       ) : (
         <>
+          <FinishedTrades closed={closed} renderSignal={(seq) => (listed.has(seq) ? <SignalJumpLink seq={seq}>{seq}</SignalJumpLink> : seq)} />
+          <TrustPanel id="trust-title-narrow" className="lg:hidden" />
           {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} total={leader.signalsTotal ?? leader.signals} />}
-          <FinishedTrades closed={closed} />
         </>
       )}
     </div>
@@ -166,7 +173,7 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
           <div className="mt-4 [&>a]:w-full">{copy}</div>
         </div>
       )}
-      <TrustPanel />
+      <TrustPanel className={isNew ? undefined : "max-lg:hidden"} />
     </aside>
   );
 
@@ -174,9 +181,11 @@ function Record({ leader, copy }: { leader: LeaderDetail; copy: React.ReactNode 
     <div className="flex flex-col gap-10">
       {!isNew && (
         <div>
-          <StatRow leader={leader} finished={closed.isError ? null : closed.data === undefined ? undefined : (closed.data?.positions.length ?? null)} />
+          <StatRow leader={leader} finished={finished} />
           <p className="mt-3 max-w-[75ch] text-sm text-muted-foreground" data-testid="results-note">
-            Each finished trade below shows its result, from the pool&apos;s own fills on-chain. Sigmax computes no average return and no ranking.{" "}
+            {finished === 0
+              ? "No trade has finished yet. Results appear once a trade is fully sold; trades still open are not listed."
+              : `Each finished trade below shows its result, from the pool's own fills on-chain, after the pool's fees. Sigmax computes no average return and no ranking.`}{" "}
             <Link to="/network" className="font-medium text-foreground underline underline-offset-4">
               What the chain proves
             </Link>
@@ -229,8 +238,8 @@ function StatRow({ leader, finished }: { leader: LeaderDetail; finished: number 
     {
       term: "Last signal",
       value: leader.lastSignalAt ? (
-        <time dateTime={leader.lastSignalAt} title={formatDateTime(leader.lastSignalAt)}>
-          {formatRelative(leader.lastSignalAt)}
+        <time dateTime={leader.lastSignalAt} title={formatDateTime(leader.lastSignalAt)} className="whitespace-nowrap">
+          {formatRelative(leader.lastSignalAt).replace(/ minutes? ago$/, " min ago")}
         </time>
       ) : (
         "None indexed"
@@ -238,7 +247,7 @@ function StatRow({ leader, finished }: { leader: LeaderDetail; finished: number 
     },
   ];
   return (
-    <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-3", stats.length === 6 ? "lg:grid-cols-6" : "lg:grid-cols-5")} data-testid="leader-stats">
+    <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-3", stats.length === 6 ? "" : "lg:grid-cols-5")} data-testid="leader-stats">
       {stats.map((s, i) => (
         <div key={s.term} className={stats.length % 2 === 1 && i === stats.length - 1 ? "col-span-2 bg-card p-4 sm:col-span-1 md:p-5" : "bg-card p-4 md:p-5"}>
           <dt className="text-sm text-muted-foreground">{s.term}</dt>
@@ -254,7 +263,7 @@ function StatRow({ leader, finished }: { leader: LeaderDetail; finished: number 
  * with chain-proven entry and exit prices and each trade's result. Open trades are never listed on
  * the public profile; the note says plainly that the swaps themselves are public on-chain.
  */
-function FinishedTrades({ closed }: { closed: ReturnType<typeof useLeaderPositions> }) {
+function FinishedTrades({ closed, renderSignal }: { closed: ReturnType<typeof useLeaderPositions>; renderSignal: (seq: number) => React.ReactNode }) {
   const note = (
     <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="open-trades-note">
       Open trades are not listed here. Every copied swap is public on Stellar, so a determined viewer can still find them on an explorer.
@@ -280,8 +289,14 @@ function FinishedTrades({ closed }: { closed: ReturnType<typeof useLeaderPositio
             positions={data.positions}
             perspective="leader"
             initial={{ wide: 10, narrow: 3 }}
-            description="Trades this leader's signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool's fills, on-chain."
-            empty={<p className="text-sm text-muted-foreground">No finished trade yet. A trade is listed here once the vaults have fully sold it.</p>}
+            renderSignal={renderSignal}
+            description={
+              <>
+                <p>Trades this leader&apos;s signals opened and later fully sold in follower vaults. Entry and exit prices are averages of the pool&apos;s fills, on-chain; each trade names its signals, listed below.</p>
+                {data.positions.some((p) => p.state === "closed") && <p className="mt-1">{FEE_NOTES.resultsLine(sharedFeeText(data.positions))}</p>}
+              </>
+            }
+            empty={<NoFinishedTrades compact description="A trade is listed here once the vaults have fully sold it, with its entry and exit prices and its result." />}
           />
         )}
       </PositionsBoundary>

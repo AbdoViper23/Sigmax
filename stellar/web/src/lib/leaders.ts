@@ -95,12 +95,17 @@ export function signalReasons(s: Pick<LeaderSignal, "reasons">): { reason: Reaso
 /**
  * The reasons in words, for a signal row, through the shared public wording (`reasonText`): "Why
  * vaults did not copy it: the vault held none of the asset to sell (2 vaults); the pool price was
- * too far from the oracle price (1 vault)." Null when no reason is known (absent, or `{}` when every
+ * too far from the oracle price (1 vault)." When the relay ran the signal and counted misses but kept
+ * no reason (an older run), "Reason not recorded". Null otherwise (chain-only, or `{}` when every
  * vault copied), so the row says nothing it cannot back.
  */
-export function reasonsLine(s: Pick<LeaderSignal, "reasons">): string | null {
+export function reasonsLine(s: Pick<LeaderSignal, "reasons"> & Partial<Pick<LeaderSignal, "vaults">>): string | null {
   const parts = signalReasons(s);
-  if (parts.length === 0) return null;
+  if (parts.length === 0) {
+    // The relay ran it and counted misses, but kept no reason (an older run): say so, never guess.
+    const missed = s.vaults && s.vaults.source === "relay" ? (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0) : 0;
+    return missed > 0 && s.reasons === undefined ? "Reason not recorded: Sigmax kept no outcome for this older signal." : null;
+  }
   return `Why vaults did not copy it: ${parts.map((p) => `${reasonText(p.reason, "public")} (${plural(p.count, "vault")})`).join("; ")}.`;
 }
 

@@ -12,11 +12,14 @@ import {
   openTradeCount,
   parsePositions,
   pctTone,
+  poolFeeText,
   positionAmount,
   positionNotes,
   priceLine,
   resultOf,
+  sharedFeeText,
   signalName,
+  tradeSpan,
   valueAt,
   type LeaderPosition,
   type VaultPosition,
@@ -159,9 +162,27 @@ describe("resultOf", () => {
   it("a trade the owner withdrew has no result, and says so", () => {
     const r = resultOf(closedVault({ closedBy: "withdrawal", resultPct: null, avgExitPrice: null, exits: [] }));
     expect(r.kind).toBe("withdrawn");
-    expect(r.text).toBe("Withdrawn, not sold");
+    expect(r.text).toBe("Withdrawn, kept in the wallet");
+    expect(r.text).not.toMatch(/not sold/);
     expect(r.note).toMatch(/owner withdrew/);
     expect(resultOf(leaderPos({ exitedByWithdrawal: 3, resultPct: null })).kind).toBe("withdrawn");
+  });
+
+  it("a trade the owner exited with Exit now is a sale from the wallet, with its realized result", () => {
+    const p = closedVault({ closedBy: "owner_exit", resultPct: "-1.20" });
+    expect(resultOf(p)).toMatchObject({ kind: "realized", text: "-1.20%", label: "Exited: sold from your wallet", tone: "loss" });
+    // Never "not sold" after a sale, even when the relay could not price it.
+    const unpriced = resultOf(closedVault({ closedBy: "owner_exit", resultPct: null }));
+    expect(unpriced).toMatchObject({ kind: "unknown", label: "Exited: sold from your wallet" });
+    expect(`${unpriced.text} ${unpriced.label}`).not.toMatch(/not sold/);
+    expect(positionNotes(closedVault({ closedBy: "owner_exit", withdrawn: "50000000" }))).toEqual([]);
+  });
+
+  it("states the pool fee from the position when the relay reports it", () => {
+    expect(poolFeeText({ poolFeeBps: 100 })).toBe("1%");
+    expect(poolFeeText({})).toBeNull();
+    expect(sharedFeeText([{ poolFeeBps: 100 }, { poolFeeBps: 100 }, {}])).toBe("1%");
+    expect(sharedFeeText([{ poolFeeBps: 100 }, { poolFeeBps: 30 }])).toBeNull();
   });
 
   it("not known, with the reason", () => {
@@ -170,7 +191,8 @@ describe("resultOf", () => {
   });
 
   it("a leader result counts only the vaults that sold", () => {
-    expect(resultOf(leaderPos({ exitedByWithdrawal: 1 })).note).toBe("Counts the vaults that sold on a signal; 1 follower withdrew instead.");
+    expect(resultOf(leaderPos({ exitedByWithdrawal: 1 })).note).toBe("Counts the vaults that sold on the leader's signal; 1 follower left on their own and is not counted.");
+    expect(resultOf(leaderPos({ exitedByWithdrawal: 0, exitedByOwner: 2 })).note).toMatch(/2 followers left on their own and are not counted/);
   });
 });
 
@@ -238,6 +260,18 @@ describe("parsing and fetching", () => {
     await expect(fetchVaultPositions("C503", "closed")).rejects.toMatchObject({ status: 503 });
   });
 
+  it("sends the vault owner's session token for open vault positions", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+      if (!auth) return new Response(JSON.stringify({ error: "owner only" }), { status: 401 });
+      return new Response(JSON.stringify({ vault: VAULT, state: "open", positions: [openVault()] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(fetchVaultPositions(VAULT, "open")).rejects.toMatchObject({ status: 401 });
+    expect(await fetchVaultPositions(VAULT, "open", { token: "own3r" })).toHaveLength(1);
+    expect((fetchMock.mock.calls[1]![1]!.headers as Record<string, string>).authorization).toBe("Bearer own3r");
+  });
+
   it("sends the leader's session token for open positions, and keeps holdings", async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
@@ -250,5 +284,18 @@ describe("parsing and fetching", () => {
     expect((fetchMock.mock.calls[1]![1]!.headers as Record<string, string>).authorization).toBe("Bearer t0k");
     expect(r?.positions).toHaveLength(1);
     expect(r?.holdings?.[XLM]?.vaults).toBe(2);
+  });
+});
+
+describe("tradeSpan", () => {
+  it("gives times on one day and dates across days", () => {
+    const one = tradeSpan("2026-12-07T04:41:00Z", "2026-12-07T04:42:00Z")!;
+    expect(one.sameDay).toBe(true);
+    expect(one.to).toMatch(/\d:\d\d (AM|PM)$/);
+    expect(one.from).not.toMatch(/(AM|PM)$/);
+    const two = tradeSpan("2026-12-01T12:00:00Z", "2026-12-05T12:00:00Z")!;
+    expect(two.sameDay).toBe(false);
+    expect(two.from).not.toBe(two.to);
+    expect(tradeSpan(null, "2026-12-05T12:00:00Z")).toBeNull();
   });
 });

@@ -4,23 +4,25 @@ import { useState } from "react";
 import { Section } from "@/components/sigmax/Section";
 import { Button } from "@/components/ui/button";
 import { formatDateTime, formatRelative, plural } from "@/lib/format";
-import { missedOutcomes, outcomeSentence, useVaultOutcomes, type VaultOutcome } from "@/lib/portfolio";
+import { missedOutcomes, outcomeSentence, useVaultOutcomes, type OwnerSession, type VaultOutcome } from "@/lib/portfolio";
 
 /**
  * The signals this vault did not copy, each with the reason the relay recorded
  * (`GET /vaults/:vault/outcomes`, kept for the signals Sigmax's relay ran itself). The trades it
  * did copy are listed in their positions (Open trades and History), so they are not repeated here.
- * Renders nothing when every signal was copied, or when the relay keeps no outcomes.
+ * Renders nothing when every signal was copied, or when the relay keeps no outcomes. The owner's
+ * alone (round 3, decision 1): read only while the owner's `session` is unlocked.
  */
-export function ActivityCard({ vault }: { vault: string }) {
-  const outcomes = useVaultOutcomes(vault);
+export function ActivityCard({ vault, session }: { vault: string; session: OwnerSession }) {
+  const outcomes = useVaultOutcomes(vault, session);
+  if (session.status !== "unlocked") return null;
   const missed = missedOutcomes(outcomes.data);
   if (missed.length === 0) return null;
   return (
     <Section
       id="not-copied"
       title="Signals not copied"
-      description="Recorded for the signals Sigmax's relay ran. A skip caused by this vault's own limits is the vault doing its job."
+      description="Recorded for the signals Sigmax's relay ran. A skip caused by this vault's own limits is the vault doing its job. Only you see this."
     >
       <MissedList outcomes={missed} />
     </Section>

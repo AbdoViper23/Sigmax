@@ -17,6 +17,7 @@ import { chain, deployment, deploymentAssets, RELAY_URL, symbolFor } from "./dep
 import { DAY_SECS, delegationState, nowSecs } from "./policy";
 import { qk, useOwnedVaults } from "./queries";
 import { RelayError, relay, type OutcomeReason, type OwnedVault } from "./relay";
+import { SessionLockedError, type Session } from "./session";
 import { checkVault, loadVault, scanOwnedVaults, type VaultView } from "./vault";
 
 const SECOND = 1000;
@@ -236,16 +237,26 @@ export const useVaultChecks = (views: (VaultView | undefined)[]) =>
     })),
   });
 
-/** Each vault's copied trades from the relay (`qk.vaultActivity`). */
-export const useActivities = (vaults: string[]) =>
-  useQueries({
+/** What the owner-only reads need from `useSession(owner)` (`lib/session.ts`). */
+export type OwnerSession = Pick<Session, "status" | "run">;
+
+/**
+ * Each vault's copied trades from the relay. Without the owner's session the relay leaves out the
+ * swaps of trades still open, so with an unlocked `session` the owner's own read (with the token,
+ * under its own key below `qk.vaultActivity`) is used instead; locked, the public read.
+ */
+export const useActivities = (vaults: string[], session?: OwnerSession) => {
+  const owner = session?.status === "unlocked";
+  return useQueries({
     queries: vaults.map((v) => ({
-      queryKey: qk.vaultActivity(v),
-      queryFn: ({ signal }: { signal: AbortSignal }) => relay.vaultActivity(v, { signal }),
+      queryKey: owner ? ([...qk.vaultActivity(v), "owner"] as const) : qk.vaultActivity(v),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        owner ? session!.run((token) => relay.vaultActivity(v, { token, signal })) : relay.vaultActivity(v, { signal }),
       staleTime: 30 * SECOND,
       retry: 0,
     })),
   });
+};
 
 // -- validation (reports, never clamps) ---------------------------------------------------------
 
@@ -505,13 +516,18 @@ export function parseVaultOutcomes(json: unknown): VaultOutcome[] | null {
 }
 
 /**
- * Fetch a vault's outcomes. Resolves null when the relay has no such route or does not index the
- * vault (404), or answers in a shape this app cannot read: the page then shows copied trades only.
+ * Fetch a vault's outcomes, with the vault owner's session `token` (round 3: the relay serves them
+ * to the owner only, 401 otherwise). Resolves null when the relay has no such route or does not
+ * index the vault (404), or answers in a shape this app cannot read: the page then shows copied
+ * trades only.
  */
-export async function fetchVaultOutcomes(vault: string, opts?: { signal?: AbortSignal }): Promise<VaultOutcome[] | null> {
+export async function fetchVaultOutcomes(vault: string, opts?: { token?: string | null; signal?: AbortSignal }): Promise<VaultOutcome[] | null> {
   let res: Response;
   try {
-    res = await fetch(`${RELAY_URL}/vaults/${encodeURIComponent(vault)}/outcomes`, { signal: opts?.signal });
+    res = await fetch(`${RELAY_URL}/vaults/${encodeURIComponent(vault)}/outcomes`, {
+      headers: opts?.token ? { authorization: `Bearer ${opts.token}` } : undefined,
+      signal: opts?.signal,
+    });
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw new RelayError("The Sigmax relay did not answer.", 0);
@@ -522,11 +538,15 @@ export async function fetchVaultOutcomes(vault: string, opts?: { signal?: AbortS
   return parseVaultOutcomes(json);
 }
 
-/** A vault's outcomes from the relay (under its vault prefix, so activity invalidations reach it). */
-export const useVaultOutcomes = (vault: string) =>
+/**
+ * A vault's outcomes from the relay (under its vault prefix, so activity invalidations reach it).
+ * The owner's alone: it runs only while `session` is unlocked, so a guest never asks.
+ */
+export const useVaultOutcomes = (vault: string, session: OwnerSession) =>
   useQuery({
     queryKey: [...qk.vaultActivity(vault), "outcomes"] as const,
-    queryFn: ({ signal }) => fetchVaultOutcomes(vault, { signal }),
+    queryFn: ({ signal }) => session.run((token) => fetchVaultOutcomes(vault, { token, signal })),
+    enabled: session.status === "unlocked",
     staleTime: 30 * SECOND,
     retry: (count, e) => e instanceof RelayError && e.status === 503 && count < 3,
     retryDelay: 5 * SECOND,
@@ -534,11 +554,61 @@ export const useVaultOutcomes = (vault: string) =>
 
 /** "Signal 7 skipped: the trade was below this vault's minimum size." (wording: `reasonText` in lib/copy.ts) */
 export function outcomeSentence(o: VaultOutcome): string {
-  return `Signal ${o.signalSeq} ${o.status === "failed" ? "failed" : "skipped"}: ${reasonText(o.reason, "vault")}.`;
+  return o.status === "failed"
+    ? `Signal ${o.signalSeq} failed: ${reasonText(o.reason, "vault")}. Nothing left your vault.`
+    : `Signal ${o.signalSeq} skipped: ${reasonText(o.reason, "vault")}.`;
 }
 
 /** The outcomes a vault page lists beside its trades: skips and failures (a copy is already a trade row). */
 export const missedOutcomes = (outcomes: VaultOutcome[] | null | undefined): VaultOutcome[] => (outcomes ?? []).filter((o) => o.status !== "copied");
+
+// -- recording an exit ---------------------------------------------------------------------------
+
+/**
+ * Where recording an Exit now as a sale stands (`POST /vaults/:vault/exits`, decision 2). The sale
+ * itself is done either way; this only decides how History lists the trade.
+ * - `recorded`: the relay checked both transactions and closed the trade as "Exited: sold from your wallet".
+ * - `unsupported`: the relay has no such route (404, an older relay): History lists it as withdrawn.
+ * - `rejected`: the relay checked and refused (422, for example `no_open_position`: no copied trade in
+ *   that asset; 409: a transaction already recorded with another exit; 403: not the owner): its reason in `message`.
+ * - `locked`: the owner's session ended; recording needs one more signature.
+ * - `failed`: no answer or a server error: worth trying again.
+ */
+export type ExitRecordState = "idle" | "recording" | "recorded" | "unsupported" | "rejected" | "locked" | "failed";
+
+export interface ExitRecord {
+  state: ExitRecordState;
+  /** The relay's own words for `rejected` and `failed`. */
+  message?: string;
+  /** `recorded`, but History shows it only once the relay's index has read the withdrawal (a minute or so). */
+  pending?: boolean;
+}
+
+/** How a failed `POST /vaults/:vault/exits` reads (see `ExitRecordState`). */
+export function exitRecordFailure(e: unknown): ExitRecord {
+  if (e instanceof SessionLockedError) return { state: "locked", message: e.message };
+  if (e instanceof RelayError) {
+    if (e.status === 404) return { state: "unsupported" };
+    if (e.status === 401) return { state: "locked", message: "Your private session ended." };
+    // The relay's RPC can be a ledger behind the wallet: "not found yet" is worth asking again.
+    const code = (e.body as { code?: unknown } | undefined)?.code;
+    if (code === "withdraw_not_found" || code === "sale_not_found") return { state: "failed", message: e.message };
+    if (e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) return { state: "rejected", message: e.message };
+    return { state: "failed", message: e.message };
+  }
+  return { state: "failed", message: e instanceof Error ? e.message : String(e) };
+}
+
+/** Post the exit with the owner's session; never throws. */
+export async function recordExit(vault: string, exit: { withdrawTx: string; saleTx: string }, session: OwnerSession, opts: { prompt?: boolean } = {}): Promise<ExitRecord> {
+  try {
+    const answer = await session.run((token) => relay.postVaultExit(vault, exit, token), opts);
+    // `pending`: the relay checked both transactions, but its index has not read the withdrawal yet.
+    return answer?.pending === true ? { state: "recorded", pending: true } : { state: "recorded" };
+  } catch (e) {
+    return exitRecordFailure(e);
+  }
+}
 
 // -- copying period -----------------------------------------------------------------------------
 

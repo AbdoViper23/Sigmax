@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import { cardClass } from "@/components/ui/card";
 import { plural } from "@/lib/format";
-import { assetSymbol, entriesLabel, fundingSymbol, positionAmount, positionNotes, resultOf, signalName, type LeaderPosition, type SignalLeg } from "@/lib/positions";
+import { FEE_NOTES } from "@/lib/copy";
+import { assetSymbol, entriesLabel, fundingSymbol, poolFeeText, positionAmount, positionNotes, resultOf, signalName, type LeaderPosition, type SignalLeg } from "@/lib/positions";
 import { cn } from "@/lib/utils";
 
 import { DateText, Fig, FigureGrid, NotesList, PctText, PriceText, ResultText, StateBadge, When } from "./parts";
@@ -12,8 +13,8 @@ export interface LeaderPositionCardProps {
   /** One leader position as `GET /leaders/:address/positions` serves it (open or closed). */
   position: LeaderPosition;
   /**
-   * Follower vaults holding a non-zero balance of the asset now (`holdings[asset].vaults` from the
-   * leader's own `?state=open` answer). Shown as "Vaults holding XLM now" when given.
+   * @deprecated No longer shown (round 3: one figure, "Vaults still in it", from the position). Keep
+   * `holdings` for the publish form's close summary instead.
    */
   holdingVaults?: number;
   /** Controls under the figures: the studio's "Close now" / "Partial close" buttons. */
@@ -38,7 +39,7 @@ export interface LeaderPositionCardProps {
  *
  * Root: `article[data-testid="leader-position"][data-asset][data-state]`.
  */
-export function LeaderPositionCard({ position: p, holdingVaults, actions, footer, headingLevel = 3, className, "data-testid": testId = "leader-position" }: LeaderPositionCardProps) {
+export function LeaderPositionCard({ position: p, actions, footer, headingLevel = 3, className, "data-testid": testId = "leader-position" }: LeaderPositionCardProps) {
   const H = `h${headingLevel}` as const;
   const sym = assetSymbol(p);
   const fund = fundingSymbol(p);
@@ -72,10 +73,14 @@ export function LeaderPositionCard({ position: p, holdingVaults, actions, footer
             · {entriesLabel(p.entries.length)} · {plural(p.vaults, "vault")}
           </p>
         </div>
-        <div className="flex flex-col items-end text-right">
+        <div className="flex flex-col items-end text-right max-sm:items-start max-sm:text-left">
           <span className="text-xs text-muted-foreground">{open ? "Change since entry" : "Result"}</span>
           <span className="text-xl font-semibold tracking-tight" data-testid="position-result">
-            <ResultText position={p} />
+            <ResultText position={p} label={false} />
+          </span>
+          {result.label && <span className="text-xs text-muted-foreground">{result.label}</span>}
+          <span className="max-w-[16rem] text-xs text-muted-foreground" data-testid="position-fee-note">
+            {open ? FEE_NOTES.change(poolFeeText(p)) : result.kind === "realized" ? FEE_NOTES.result(poolFeeText(p)) : null}
           </span>
         </div>
       </header>
@@ -113,13 +118,10 @@ export function LeaderPositionCard({ position: p, holdingVaults, actions, footer
         )}
         <Fig label={open ? "Vaults still in it" : "Vaults in it"} testId="position-vaults">
           <span className="tabular-nums">{open ? `${p.vaultsOpen} of ${p.vaults}` : p.vaults}</span>
-          {p.exitedByWithdrawal > 0 && <span className="block text-xs font-normal text-muted-foreground">{plural(p.exitedByWithdrawal, "follower")} withdrew instead</span>}
+          {p.exitedByWithdrawal + (p.exitedByOwner ?? 0) > 0 && (
+            <span className="block text-xs font-normal text-muted-foreground">{plural(p.exitedByWithdrawal + (p.exitedByOwner ?? 0), "follower")} left on their own</span>
+          )}
         </Fig>
-        {holdingVaults !== undefined && (
-          <Fig label={`Vaults holding ${sym} now`} testId="position-holding-vaults">
-            <span className="tabular-nums">{holdingVaults}</span>
-          </Fig>
-        )}
       </FigureGrid>
 
       {open && p.realizedPct != null && (
@@ -150,7 +152,7 @@ function Legs({ position: p }: { position: LeaderPosition }) {
       <h4 className="text-xs font-medium text-muted-foreground">Signals in it</h4>
       <ol className="flex flex-col divide-y rounded-lg border text-sm" data-testid="position-legs">
         {legs.map(({ side, leg, inSym, outSym, inDec, outDec }) => (
-          <li key={`${side}-${leg.signalSeq}-${leg.at}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2" data-testid="position-leg" data-side={side.toLowerCase()}>
+          <li key={`${side}-${leg.signalSeq}-${leg.at}`} className="flex flex-col gap-1 px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3" data-testid="position-leg" data-side={side.toLowerCase()}>
             <span className="min-w-28 font-medium whitespace-nowrap">
               {side} · {signalName(leg.signalSeq)}
             </span>

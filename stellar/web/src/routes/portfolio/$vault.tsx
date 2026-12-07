@@ -30,6 +30,7 @@ import { titled } from "@/lib/meta";
 import { delegationState } from "@/lib/policy";
 import { formatDateTimeZone, managesVault, pk, statusLabel, statusTone, vaultStatus, vaultViewer, type Viewer } from "@/lib/portfolio";
 import { qk, usePendingOwner, useVault, useVaultCheck } from "@/lib/queries";
+import { useSession } from "@/lib/session";
 import { useTx, type TxController } from "@/lib/tx";
 import type { VaultView } from "@/lib/vault";
 import { useWallet } from "@/lib/wallet/context";
@@ -131,6 +132,8 @@ function VaultBody({ view }: { view: VaultView }) {
   const pendingQ = usePendingOwner(view.vault);
   const pending = pendingQ.isError ? undefined : pendingQ.data;
   const tx = useTx();
+  // The owner's private view of this vault (open trades, signals not copied): locked for everyone else.
+  const session = useSession(view.owner);
 
   const status = vaultStatus(view, check.data);
   const viewer = vaultViewer(view.owner, me, wallet.networkOk, pending);
@@ -142,11 +145,19 @@ function VaultBody({ view }: { view: VaultView }) {
   return (
     <div className="flex flex-col gap-6">
       <Notices view={view} viewer={viewer} me={me} pending={pending} verified={verified} checkReason={check.data && !check.data.ok ? check.data.reason : undefined} tx={tx} />
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_auto_auto_1fr]">
+      {/* DOM order is the phone order: Balances, Open trades, History, then the controls (round 3,
+          decision 6). From 1024 px the aside moves to the right-hand column. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_auto_auto_auto_1fr]">
         <div className="lg:col-start-1 lg:row-start-1">
           <BalancesCard view={view} />
         </div>
-        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-6 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
+        <div className="lg:col-start-1">
+          <OpenTradesCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} session={session} />
+        </div>
+        <div className="lg:col-start-1">
+          <HistoryCard vault={view.vault} />
+        </div>
+        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-7 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
           {manage ? (
             <>
               <FundsCard view={view} me={me} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
@@ -156,14 +167,8 @@ function VaultBody({ view }: { view: VaultView }) {
             <ReadOnlySummary view={view} status={status} pending={pending} />
           )}
         </aside>
-        <div className="lg:col-start-1">
-          <OpenTradesCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} />
-        </div>
-        <div className="lg:col-start-1">
-          <HistoryCard vault={view.vault} />
-        </div>
         <div className="empty:hidden lg:col-start-1">
-          <ActivityCard vault={view.vault} />
+          <ActivityCard vault={view.vault} session={session} />
         </div>
         <div className="lg:col-start-1">
           <LimitsCard view={view} manage={manage} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
@@ -245,7 +250,10 @@ function Notices({
           <EyeIcon aria-hidden="true" />
           <AlertTitle>You are viewing this vault as a guest</AlertTitle>
           <AlertDescription className="flex flex-col items-start gap-2">
-            <p>Everything here is public on-chain. Only its owner can deposit, withdraw, pause or change the limits: connect the owner&apos;s wallet to manage it.</p>
+            <p>
+              Its balances, limits and finished trades are public. Open trades are shown only to the vault&apos;s owner. Only the owner can deposit, withdraw, pause or
+              change the limits: connect the owner&apos;s wallet to manage it.
+            </p>
             <WalletButton />
             <WalletProblem className="bg-card" />
           </AlertDescription>
@@ -255,7 +263,8 @@ function Notices({
           <EyeIcon aria-hidden="true" />
           <AlertTitle>This vault belongs to another account</AlertTitle>
           <AlertDescription>
-            Only its owner, {shortAddress(view.owner)}, can deposit, withdraw, pause or change the limits. You can see everything it holds and every trade it copied.
+            Only its owner, {shortAddress(view.owner)}, can deposit, withdraw, pause or change the limits, and only the owner sees its open trades. You can see what
+            it holds, its limits and its finished trades.
           </AlertDescription>
         </Alert>
       ) : null}

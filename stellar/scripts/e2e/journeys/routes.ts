@@ -89,8 +89,12 @@ const ROUTES: RouteCase[] = [
     heading: /Vault/,
     ready: async (page) => {
       await page.locator('[data-testid="balances-table"]').waitFor({ timeout: DATA_TIMEOUT });
-      // Open trades and History: cards, a table, or their empty states.
-      await page.locator('#open-trades [data-testid="vault-position"], #open-trades [data-testid="held-asset"], #open-trades [data-slot="empty"]').first().waitFor({ timeout: DATA_TIMEOUT });
+      // Open trades: the owner-only note (guests and other accounts), the owner's unlock, or the
+      // owner's cards and empty state. History: a table, or its empty state.
+      await page
+        .locator('#open-trades [data-testid="open-trades-private"], #open-trades [data-testid="open-trades-locked"], #open-trades [data-testid="vault-position"], #open-trades [data-testid="held-asset"], #open-trades [data-slot="empty"]')
+        .first()
+        .waitFor({ timeout: DATA_TIMEOUT });
       await page.locator('#history [data-testid="vault-history"], #history [data-slot="empty"]').first().waitFor({ timeout: DATA_TIMEOUT });
     },
   },
@@ -187,7 +191,7 @@ export const routesJourney: Journey = {
     }
     await focusNotObscured(h);
     await reflow320(h);
-    await vaultOutcomes(h);
+    await guestVaultPrivacy(h);
     await wrongNetwork(h);
     await shareLinks(h);
     await verifiedDomain(h);
@@ -530,43 +534,50 @@ async function reflow320(h: Harness) {
   await ctx.close();
 }
 
-/** The relay's per-vault outcomes, as `GET /vaults/:vault/outcomes` serves them (stubbed: this relay ran none for the sample vault). */
-const hoursAgo = (n: number) => new Date(Date.now() - n * 3_600_000).toISOString();
-const STUB_OUTCOMES = [
-  { signal: "a".repeat(64), signalSeq: 31, status: "copied", reason: null, at: hoursAgo(1) },
-  { signal: "b".repeat(64), signalSeq: 30, status: "skipped", reason: "price_band", at: hoursAgo(2) },
-  { signal: "c".repeat(64), signalSeq: 29, status: "failed", reason: "other", at: hoursAgo(3) },
-  { signal: "d".repeat(64), signalSeq: 28, status: "skipped", reason: "limit_buys_per_day", at: hoursAgo(4) },
-];
-
 /**
- * A vault's "Signals not copied" lists the signals it did not copy, each with its reason in words;
- * copies are in its positions, not listed twice. Without the route (an older relay) the list is
- * absent, which the main routes pass covers.
+ * Round 3, decision 1: a guest's vault page shows balances, limits and finished trades, and says
+ * "Open trades are shown only to the vault's owner." It never asks the relay for the owner-only
+ * reads (open positions, outcomes), and shows no open trade, held-asset card or "Signals not
+ * copied" list.
  */
-async function vaultOutcomes(h: Harness) {
+async function guestVaultPrivacy(h: Harness) {
   for (const width of WIDTHS) {
     const ctx = await h.context(width, { wallet: false });
-    await ctx.route(/\/vaults\/C[A-Z2-7]{55}\/outcomes$/, async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ response, status: 200, json: STUB_OUTCOMES });
-    });
-    const where = `guest ${width}px vault outcomes`;
+    const where = `guest ${width}px vault privacy`;
     const page = await h.page(ctx, () => where);
+    const asked: string[] = [];
+    page.on("request", (r) => {
+      const u = r.url();
+      if (/\/positions\?state=open|\/outcomes(\?|$)|\/exits(\?|$)/.test(u)) asked.push(u);
+    });
     await page.goto(`${h.baseUrl}/portfolio/${SAMPLE_VAULT}`, { waitUntil: "domcontentloaded" });
-    const list = page.locator('[data-testid="activity-missed"]');
-    await list.waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "the skipped and failed signals are not listed"));
+    const note = page.locator('#open-trades [data-testid="open-trades-private"]');
+    await note.waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "the guest does not read the owner-only note"));
+    await page.locator('#history [data-testid="vault-history"], #history [data-slot="empty"]').first().waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "History did not load for a guest"));
     await settled(page).catch(() => undefined);
-    const rows = await list.locator('[data-testid="missed-outcome"]').allInnerTexts();
-    const text = rows.map((r) => r.replace(/\s+/g, " ")).join(" | ");
-    if (rows.length !== 3) h.fail(where, `expected 3 rows (no copies), saw ${rows.length}: ${text}`);
-    if (!text.includes("Signal 30 skipped: the pool price was too far from the oracle price.")) h.fail(where, `no price-band reason: ${text}`);
-    if (!text.includes("Signal 29 failed: the copy did not go through.")) h.fail(where, `no failure line: ${text}`);
-    if (width === 390) await h.checkNoSideScroll(page, where);
-    await list.scrollIntoViewIfNeeded();
+    const text = ((await note.innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+    if (!text.includes("Open trades are shown only to the vault's owner.")) h.fail(where, `the note reads "${text}"`);
+    for (const id of ["vault-position", "held-asset", "exit-now", "activity-missed", "unlock-open-trades"]) {
+      if (await page.locator(`[data-testid="${id}"]`).count()) h.fail(where, `a guest sees ${id}`);
+    }
+    if (await page.locator("#not-copied").count()) h.fail(where, 'a guest sees "Signals not copied"');
+    const callout = ((await page.locator('[data-testid="guest-callout"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+    if (/Everything here is public/.test(callout)) h.fail(where, "the guest callout still says everything is public");
+    if (asked.length) h.fail(where, `a guest page asked for owner-only reads: ${asked.join(", ")}`);
+    if (width === 390) {
+      await h.checkNoSideScroll(page, where);
+      // Phones read Balances, Open trades, History, then the summary.
+      const order = await page.evaluate(() =>
+        ["balances-table", "open-trades", "history", "read-only-summary"].map((id) => {
+          const el = document.querySelector(`[data-testid="${id}"]`);
+          return el ? Math.round(el.getBoundingClientRect().top + window.scrollY) : -1;
+        }),
+      );
+      if (order.some((y) => y < 0) || order.some((y, i) => i > 0 && y <= order[i - 1]!)) h.fail(where, `the phone order is not Balances, Open trades, History, summary: ${order.join(", ")}`);
+    }
     await h.checkA11y(page, where);
-    await h.shot(page, `guest-${width}-vault-outcomes`);
-    await ctx.unrouteAll({ behavior: "ignoreErrors" });
+    await page.locator("#open-trades").scrollIntoViewIfNeeded();
+    await h.shot(page, `guest-${width}-vault-privacy`);
     await ctx.close();
   }
 }

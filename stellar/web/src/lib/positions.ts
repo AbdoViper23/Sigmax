@@ -8,7 +8,8 @@
  * - `GET /leaders/:address/positions?state=closed`: public, newest closed first, at most 200.
  * - `GET /leaders/:address/positions?state=open`: the leader's own session only
  *   (`Authorization: Bearer <token>`; 401 otherwise), with `holdings`.
- * - `GET /vaults/:vault/positions?state=open|closed`: public. 404 for a vault outside the factory.
+ * - `GET /vaults/:vault/positions?state=closed`: public. `?state=open`: the vault owner's session only
+ *   (401 otherwise; round 3 decision 1). 404 for a vault outside the factory.
  *
  * Numbers on the wire: amounts are base-unit integer strings; prices are decimal strings with 7
  * decimals, funding-asset units per whole asset unit; percentages are decimal strings with 2
@@ -19,8 +20,9 @@ import type { AssetConfig } from "@sigmax/stellar-client";
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { RELAY_URL, symbolFor } from "./deployment";
-import { DECIMALS, formatAmount, formatPercent, formatPrice, formatToken, plural } from "./format";
+import { DECIMALS, formatAmount, formatBps, formatPercent, formatPrice, formatToken, plural } from "./format";
 import { RelayError } from "./relay";
+import type { Session } from "./session";
 
 const SECOND = 1000;
 
@@ -43,7 +45,12 @@ export interface PositionEntry {
 
 /** One sell of a vault position. */
 export interface PositionExit {
+  /** Null for a sale the owner made from their wallet (`via: "wallet"`), or before the indexed history. */
   signalSeq: number | null;
+  /** "wallet": the owner withdrew the asset and sold it from their own wallet (Exit now), recorded by the relay. */
+  via?: "wallet" | "signal";
+  /** The withdrawal that took the asset out of the vault, for a wallet exit (when the relay reports it). */
+  withdrawTx?: string;
   tx: string;
   at: string;
   /** Base units of the asset. */
@@ -85,13 +92,19 @@ export interface PositionFigures {
   resultPct: string | null;
   /** Open with priced exits: the realized result of what was sold so far. */
   realizedPct?: string | null;
+  /** The pool's fee on each swap, in basis points (from the deployment's pool config); absent on older relays. */
+  poolFeeBps?: number | null;
 }
 
 /** One vault's position in one asset. */
 export interface VaultPosition extends PositionFigures {
   vault: string;
-  /** When closed: by a sell on a signal, or by the owner's withdrawal (no realized result). */
-  closedBy?: "signal" | "withdrawal";
+  /**
+   * When closed: by a sell on a signal; by the owner's Exit now (withdrawn, then sold from the
+   * owner's wallet, recorded by the relay: a realized result); or by the owner's withdrawal with
+   * the asset kept (no realized result).
+   */
+  closedBy?: "signal" | "owner_exit" | "withdrawal";
   entries: PositionEntry[];
   exits: PositionExit[];
   /** Base units of the asset the owner deposited while open (or held when it opened). */
@@ -116,6 +129,8 @@ export interface LeaderPosition extends PositionFigures {
   vaults: number;
   vaultsOpen: number;
   exitedByWithdrawal: number;
+  /** Vaults whose owner exited on their own (Exit now); left out of the leader's realized result. Absent on older relays. */
+  exitedByOwner?: number;
   entries: SignalLeg[];
   exits: SignalLeg[];
 }
@@ -149,6 +164,8 @@ export const isVaultPosition = (p: AnyPosition): p is VaultPosition => "vault" i
 export const posk = {
   leader: (address: string, state: PositionState) => ["relay", "leaders", address, "positions", state] as const,
   vault: (vault: string, state: PositionState) => ["relay", "vaults", vault, "positions", state] as const,
+  /** The owner's own read of a vault's open positions (with the session token): never shared with a public read. */
+  vaultOwner: (vault: string, state: PositionState) => ["relay", "vaults", vault, "positions", state, "owner"] as const,
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
@@ -196,8 +213,11 @@ async function getPositions(path: string, opts: { token?: string | null; signal?
   return json;
 }
 
-/** A vault's positions in `state`, newest first; null when the relay does not index the vault. */
-export async function fetchVaultPositions(vault: string, state: PositionState, opts: { signal?: AbortSignal } = {}): Promise<VaultPosition[] | null> {
+/**
+ * A vault's positions in `state`, newest first; null when the relay does not index the vault.
+ * `open` needs the vault owner's session `token` (401 otherwise).
+ */
+export async function fetchVaultPositions(vault: string, state: PositionState, opts: { token?: string | null; signal?: AbortSignal } = {}): Promise<VaultPosition[] | null> {
   const json = await getPositions(`/vaults/${encodeURIComponent(vault)}/positions?state=${state}`, opts);
   return json === null ? null : parsePositions<VaultPosition>(json);
 }
@@ -222,23 +242,33 @@ export async function fetchLeaderPositions(
 /** Only "still reading the chain" is worth asking again soon. */
 const retryIndexing = (count: number, e: Error) => e instanceof RelayError && e.status === 503 && count < 3;
 
-/** A vault's positions in `state` (public). `data` null: the relay does not index this vault. */
-export const useVaultPositions = (vault: string, state: PositionState) =>
+/** What an owner-only read needs from `useSession(owner)` (`lib/session.ts`): its status, and `run`, which signs in again once on a 401. */
+export type OwnerSessionLike = Pick<Session, "status" | "run">;
+
+/**
+ * A vault's positions in `state`. `closed` is public. `open` is the owner's alone: it runs only
+ * while the owner's `session` is unlocked (disabled otherwise, so a guest never asks), under its
+ * own key. `data` null: the relay does not index this vault.
+ */
+export const useVaultPositions = (vault: string, state: PositionState, opts: { session?: OwnerSessionLike } = {}) =>
   useQuery({
-    queryKey: posk.vault(vault, state),
-    queryFn: ({ signal }) => fetchVaultPositions(vault, state, { signal }),
-    staleTime: 30 * SECOND,
+    queryKey: state === "open" ? posk.vaultOwner(vault, state) : posk.vault(vault, state),
+    queryFn: ({ signal }) =>
+      state === "open" ? opts.session!.run((token) => fetchVaultPositions(vault, state, { token, signal })) : fetchVaultPositions(vault, state, { signal }),
+    enabled: state === "closed" || opts.session?.status === "unlocked",
+    staleTime: state === "open" ? 15 * SECOND : 30 * SECOND,
     retry: retryIndexing,
     retryDelay: 5 * SECOND,
   });
 
-/** Each vault's positions in `state`, sharing the vault page's cache. */
-export const useVaultsPositions = (vaults: string[], state: PositionState) =>
+/** Each vault's open positions while the owner's `session` is unlocked (disabled otherwise), sharing the vault page's cache. */
+export const useVaultsOpenPositions = (vaults: string[], session: OwnerSessionLike) =>
   useQueries({
     queries: vaults.map((v) => ({
-      queryKey: posk.vault(v, state),
-      queryFn: ({ signal }: { signal: AbortSignal }) => fetchVaultPositions(v, state, { signal }),
-      staleTime: 30 * SECOND,
+      queryKey: posk.vaultOwner(v, "open"),
+      queryFn: ({ signal }: { signal: AbortSignal }) => session.run((token) => fetchVaultPositions(v, "open", { token, signal })),
+      enabled: session.status === "unlocked",
+      staleTime: 15 * SECOND,
       retry: retryIndexing,
       retryDelay: 5 * SECOND,
     })),
@@ -358,11 +388,31 @@ export interface ResultView {
   kind: ResultKind;
   /** The percentage as a wire string, when there is one. */
   pct: string | null;
-  /** The cell's text: "+1.20%", "Withdrawn, not sold", "Not known". */
+  /** The cell's text: "+1.20%", "Withdrawn, kept in the wallet", "Not known". */
   text: string;
+  /** A short visible line under the figure: "Exited: sold from your wallet". */
+  label?: string;
   /** One sentence that explains a missing or partial figure. */
   note?: string;
   tone: PctTone | null;
+}
+
+/** What History says for a trade its owner ended with Exit now (withdrawn, then sold from the wallet). */
+export const EXITED_LABEL = "Exited: sold from your wallet";
+/** What History says for a trade its owner ended by withdrawing the asset and keeping it. */
+export const WITHDRAWN_LABEL = "Withdrawn, kept in the wallet";
+
+/** The position's pool fee in words ("1%"), when the relay reports it; null otherwise. */
+export function poolFeeText(p: Pick<PositionFigures, "poolFeeBps">): string | null {
+  const bps = p.poolFeeBps;
+  if (typeof bps !== "number" || !Number.isFinite(bps) || bps < 0) return null;
+  return formatBps(bps);
+}
+
+/** The pool fee shared by `positions` in words, when every one that reports it agrees; null otherwise. */
+export function sharedFeeText(positions: readonly Pick<PositionFigures, "poolFeeBps">[]): string | null {
+  const fees = new Set(positions.map(poolFeeText).filter((f): f is string => f !== null));
+  return fees.size === 1 ? [...fees][0]! : null;
 }
 
 /**
@@ -371,32 +421,38 @@ export interface ResultView {
  * vault unsold. Otherwise "Not known", with the reason.
  */
 export function resultOf(p: AnyPosition): ResultView {
-  const withdrawn = isVaultPosition(p) ? p.closedBy === "withdrawal" : p.state === "closed" && p.vaults > 0 && p.exitedByWithdrawal === p.vaults;
+  const ownerExit = isVaultPosition(p) && p.state === "closed" && p.closedBy === "owner_exit";
+  const ownerLeft = isVaultPosition(p) ? 0 : p.exitedByWithdrawal + (p.exitedByOwner ?? 0);
+  const withdrawn = isVaultPosition(p) ? p.closedBy === "withdrawal" : p.state === "closed" && p.vaults > 0 && ownerLeft >= p.vaults;
   if (p.state === "closed" && withdrawn) {
     return {
       kind: "withdrawn",
       pct: null,
-      text: "Withdrawn, not sold",
+      text: isVaultPosition(p) ? WITHDRAWN_LABEL : "Exited by followers",
       note: isVaultPosition(p)
-        ? "The owner withdrew the asset before a signal sold it, so this trade has no result in the vault."
-        : "Every follower withdrew the asset before a signal sold it, so this trade has no result.",
+        ? "The owner withdrew the asset before a signal sold it and kept it, so this trade has no result in the vault."
+        : "Every follower left this trade on their own before a signal sold it, so it has no result for the leader.",
       tone: null,
     };
   }
   const text = formatChangePct(p.resultPct);
   if (text === null) {
     const why = p.state === "open" ? (p.currentPrice === null ? "The oracle has no current price for it." : "Its entry price is not known.") : "Its entry or exit price is not known.";
-    return { kind: "unknown", pct: null, text: "Not known", note: why, tone: null };
+    return { kind: "unknown", pct: null, text: "Not known", label: ownerExit ? EXITED_LABEL : undefined, note: why, tone: null };
   }
-  const partly = !isVaultPosition(p) && p.state === "closed" && p.exitedByWithdrawal > 0;
+  const partly = !isVaultPosition(p) && p.state === "closed" && ownerLeft > 0;
   return {
     kind: p.state === "open" ? "unrealized" : "realized",
     pct: p.resultPct,
     text,
-    note: partly ? `Counts the vaults that sold on a signal; ${plural(p.exitedByWithdrawal, "follower")} withdrew instead.` : undefined,
+    label: ownerExit ? EXITED_LABEL : undefined,
+    note: partly ? `Counts the vaults that sold on the leader's signal; ${plural(ownerLeft, "follower")} left on their own and ${ownerLeft === 1 ? "is" : "are"} not counted.` : undefined,
     tone: pctTone(p.resultPct),
   };
 }
+
+/** True for a sale the owner made from their own wallet (Exit now), not on a signal. */
+export const isWalletExit = (x: Pick<PositionExit, "via">): boolean => x.via === "wallet";
 
 /**
  * Honest caveats for a position, each one sentence, most important first: it may have begun
@@ -415,13 +471,36 @@ export function positionNotes(p: AnyPosition): string[] {
   if (isVaultPosition(p)) {
     const sym = assetSymbol(p);
     if (BigInt(p.deposited || "0") > 0n) notes.push(`Includes ${positionAmount(p.deposited, p.assetDecimals)} ${sym} the owner deposited; prices count only what trades bought.`);
-    if (BigInt(p.withdrawn || "0") > 0n) notes.push(`The owner withdrew ${positionAmount(p.withdrawn, p.assetDecimals)} ${sym} of it.`);
+    // An Exit now withdraws the holding before selling it: that withdrawal is the exit, not a note.
+    if (BigInt(p.withdrawn || "0") > 0n && p.closedBy !== "owner_exit") notes.push(`The owner withdrew ${positionAmount(p.withdrawn, p.assetDecimals)} ${sym} of it.`);
   }
   return notes;
 }
 
 /** When the position opened, for a date line; null when it began before the indexed history. */
 export const openedAt = (p: Pick<PositionFigures, "openedAt">): string | null => p.openedAt;
+
+const dayKey = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
+const timeOnly = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+
+/**
+ * When a finished trade ran, in the reader's time zone: "Dec 7, 2026, 4:41 → 4:42 AM" on one day
+ * (times, since the date would repeat), "Dec 6, 2026 → Dec 7, 2026" across days. Null without both times.
+ */
+export function tradeSpan(openedAt: string | null | undefined, closedAt: string | null | undefined): { sameDay: boolean; day: string; from: string; to: string } | null {
+  if (!openedAt || !closedAt) return null;
+  const a = new Date(openedAt);
+  const b = new Date(closedAt);
+  if (!Number.isFinite(a.getTime()) || !Number.isFinite(b.getTime())) return null;
+  const da = dayKey.format(a);
+  const db = dayKey.format(b);
+  if (da !== db) return { sameDay: false, day: da, from: da, to: db };
+  const ta = timeOnly.format(a);
+  const tb = timeOnly.format(b);
+  // "4:41 AM → 4:42 AM" reads as "4:41 → 4:42 AM" when both share the half of the day.
+  const half = (t: string) => t.slice(-2);
+  return { sameDay: true, day: da, from: half(ta) === half(tb) ? ta.slice(0, -3) : ta, to: tb };
+}
 
 /** "held 3 hours", from open to close (or `now`); null without an open time. */
 export function heldFor(p: Pick<PositionFigures, "openedAt" | "closedAt">, now = Date.now()): string | null {
@@ -483,6 +562,9 @@ export function openItems(positions: readonly VaultPosition[] | null | undefined
   }
   return items;
 }
+
+/** The assets of a vault's open trades, by ticker ("XLM"). */
+export const symbolsOfOpen = (positions: readonly VaultPosition[] | null | undefined): string[] => [...new Set((positions ?? []).filter((p) => p.state === "open").map(assetSymbol))];
 
 /** How many open trades a vault is in (relay positions only: a plain holding is not a trade). */
 export const openTradeCount = (positions: readonly VaultPosition[] | null | undefined): number => (positions ?? []).filter((p) => p.state === "open").length;

@@ -1,54 +1,133 @@
-import { LogOutIcon } from "lucide-react";
-import { useState } from "react";
+import { CircleCheckIcon, LockIcon, LogOutIcon, XIcon } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 
 import { NoOpenTrades, StillReading } from "@/components/positions/PositionStates";
 import { VaultPositionCard } from "@/components/positions/VaultPositionCard";
 import { Usd } from "@/components/sigmax/Amount";
 import { Section } from "@/components/sigmax/Section";
 import { ErrorState, LoadingState } from "@/components/sigmax/states";
+import { TxLink } from "@/components/sigmax/TxLink";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
-import { plural } from "@/lib/format";
-import { useOraclePrices, valueUsd, viewAssets } from "@/lib/portfolio";
+import { Spinner } from "@/components/ui/spinner";
+import { formatToken, plural } from "@/lib/format";
+import { recordExit, useOraclePrices, valueUsd, viewAssets, type ExitRecord } from "@/lib/portfolio";
 import { openItems, positionAmount, useVaultPositions, type OpenItem } from "@/lib/positions";
+import { useQueryClient } from "@tanstack/react-query";
 import { RelayError } from "@/lib/relay";
+import type { Session } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import type { VaultView } from "@/lib/vault";
 
 import { ExitDialog } from "./ExitDialog";
 
+/** The note every visitor but the unlocked owner reads in place of the open trades. */
+export const OWNER_ONLY_OPEN = "Open trades are shown only to the vault's owner.";
+
+/** A finished Exit now, kept on the page after the dialog closes. */
+interface ExitDone {
+  symbol: string;
+  /** The asset was a copied trade's (the relay can record its sale); false for a holding outside any trade. */
+  copied: boolean;
+  fundSym: string;
+  received: bigint | null;
+  sold: boolean;
+  saleTx: string | null;
+  withdrawTx: string;
+}
+
 /**
- * A vault's open trades: one card per asset it bought on a signal and still holds (from the
- * relay's positions, with the on-chain holding beside them), then any other asset it holds that
- * no copied trade explains. The owner gets "Exit now" on each: a guided withdraw-then-sell from
- * their wallet (`ExitDialog`). Everyone else sees the same figures without the button.
+ * A vault's open trades, for its owner only (round 3, decision 1): everyone else reads one honest
+ * line, and the owner unlocks them with one wallet signature that moves no funds ("Show my open
+ * trades", `useSession(owner)`). Unlocked: one card per asset the vault bought on a signal and
+ * still holds (from the relay's positions, with the on-chain holding beside them), then any other
+ * asset it holds that no copied trade explains. Each has "Exit now": a guided withdraw-then-sell
+ * from the owner's wallet (`ExitDialog`), recorded as a sale with the relay afterwards.
+ *
+ * Exiting never depends on the relay: locked (or with the relay down), the owner still gets Exit
+ * now on every asset the vault holds on-chain (public anyway, in Balances), without entry prices.
+ * The exit's state and dialog live here, above the session gate, so a session that ends while the
+ * owner signs (a relay restart) never tears down a half-done exit.
  */
-export function OpenTradesCard({ view, me, isOwner, ownerReason }: { view: VaultView; me: string | null; isOwner: boolean; ownerReason: string | null }) {
-  const q = useVaultPositions(view.vault, "open");
-  const assets = viewAssets(view);
-  const funding = view.state?.policy.fundingAsset;
-  const items = openItems(q.data ?? [], view.balances, assets, funding);
-  const trades = items.filter((i) => i.position);
-  const held = items.filter((i) => !i.position);
+export function OpenTradesCard({
+  view,
+  me,
+  isOwner,
+  ownerReason,
+  session,
+}: {
+  view: VaultView;
+  me: string | null;
+  isOwner: boolean;
+  ownerReason: string | null;
+  /** `useSession(view.owner)`: locked for everyone but the connected owner. */
+  session: Session;
+}) {
+  const qc = useQueryClient();
+  const owner = isOwner || ownerReason !== null;
+  const unlocked = owner && session.status === "unlocked";
+  const fundSym = fundingSymbolOf(view);
+
   const [exit, setExit] = useState<OpenItem | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
   /** Each opening starts a fresh flow. */
   const [opened, setOpened] = useState(0);
+  const [done, setDone] = useState<ExitDone | null>(null);
+  const [record, setRecord] = useState<ExitRecord | null>(null);
+  const sale = useRef<{ withdrawTx: string; saleTx: string } | null>(null);
   const canExit = isOwner && !!me;
-  const owner = isOwner || ownerReason !== null;
+
+  const post = useCallback(
+    async (prompt: boolean) => {
+      const s = sale.current;
+      if (!s) return;
+      setRecord({ state: "recording" });
+      const r = await recordExit(view.vault, s, session, { prompt });
+      setRecord(r);
+      if (r.state === "recorded") {
+        const refresh = () => void qc.invalidateQueries({ queryKey: ["relay", "vaults", view.vault] });
+        refresh();
+        // Pending: the relay's index reads the withdrawal within a minute or so; look again then.
+        if (r.pending) for (const ms of [20_000, 60_000]) setTimeout(refresh, ms);
+      }
+    },
+    [view.vault, session, qc],
+  );
+
+  const onSold = useCallback(
+    (s: { withdrawTx: string; saleTx: string; received: bigint | null }) => {
+      sale.current = { withdrawTx: s.withdrawTx, saleTx: s.saleTx };
+      setDone((d) => (d ? { ...d, received: s.received, sold: true, saleTx: s.saleTx, withdrawTx: s.withdrawTx } : d));
+      void post(false);
+    },
+    [post],
+  );
+
+  /** After the dialog: back to the button when it is still there, else to this section's heading. */
+  const finalFocus = useCallback(() => {
+    const button = exit ? document.querySelector<HTMLElement>(`#open-trades [data-testid="exit-now"][data-asset="${exit.symbol}"]`) : null;
+    if (button && !button.hasAttribute("disabled")) return button;
+    const heading = document.getElementById("open-trades-title");
+    heading?.setAttribute("tabindex", "-1");
+    return heading ?? true;
+  }, [exit]);
 
   const exitButton = (item: OpenItem) =>
     item.held === 0n ? (
       <span className="text-xs text-muted-foreground" data-testid="position-emptied">
         The vault holds none of it now. Sigmax&apos;s record lists it under History within a minute or two.
       </span>
-    ) : owner && (item.held ?? 0n) > 0n ? (
+    ) : (item.held ?? 0n) > 0n ? (
       <>
         <Button
           variant="outline"
           onClick={() => {
             setExit(item);
             setOpened((n) => n + 1);
+            setRecord(null);
+            sale.current = null;
+            setDone({ symbol: item.symbol, copied: item.position !== null, fundSym, received: null, sold: false, saleTx: null, withdrawTx: "" });
             setExitOpen(true);
           }}
           disabled={!canExit}
@@ -58,16 +137,117 @@ export function OpenTradesCard({ view, me, isOwner, ownerReason }: { view: Vault
           <LogOutIcon data-icon="inline-start" aria-hidden="true" />
           Exit now
         </Button>
-        <span className="text-xs text-muted-foreground">{ownerReason ?? `Withdraw the ${item.symbol}, then sell it for ${fundingSymbolOf(view)} from your wallet.`}</span>
+        <span className="text-xs text-muted-foreground">{ownerReason ?? `Withdraw the ${item.symbol}, then sell it for ${fundSym} from your wallet.`}</span>
       </>
     ) : undefined;
 
-  const description = trades.length
-    ? `${plural(trades.length, "trade")} this vault is in now: each entry, the average entry price, and how it is doing at the Reflector price.`
-    : "Assets this vault bought on a signal and still holds, with their entry price and how they are doing.";
+  const description = unlocked
+    ? "Each trade this vault is in now: its entries, the average entry price, and how it is doing at the Reflector price."
+    : owner
+      ? "Only you can see this vault's open trades. Copied swaps are public on Stellar; Sigmax simply does not list them for anyone else."
+      : undefined;
 
   return (
     <Section id="open-trades" title="Open trades" description={description} data-testid="open-trades">
+      {owner && done && !exitOpen && done.withdrawTx && <ExitBanner done={done} record={record} onDismiss={() => setDone(null)} onAgain={(p) => void post(p)} />}
+
+      {unlocked ? (
+        <OwnerTrades view={view} session={session} exitButton={exitButton} />
+      ) : owner ? (
+        <>
+          <Unlock session={session} />
+          <LockedHoldings view={view} exitButton={exitButton} />
+        </>
+      ) : (
+        <p className="flex items-start gap-2 text-sm text-muted-foreground" data-testid="open-trades-private">
+          <LockIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          <span>
+            {OWNER_ONLY_OPEN} Its balances above and its finished trades below are public. Copied swaps are on Stellar for anyone to read; Sigmax does not list the
+            open ones.
+          </span>
+        </p>
+      )}
+
+      {owner && exit && me && (
+        <ExitDialog
+          key={`${exit.asset}-${opened}`}
+          view={view}
+          item={exit}
+          me={me}
+          open={exitOpen}
+          onOpenChange={(o) => {
+            setExitOpen(o);
+            // A dialog closed before anything was withdrawn leaves nothing to report.
+            if (!o) setDone((d) => (d && d.withdrawTx ? d : null));
+          }}
+          onSold={onSold}
+          onWithdrawn={(withdrawTx) => setDone((d) => (d ? { ...d, withdrawTx } : d))}
+          record={record}
+          onRecordAgain={(p) => void post(p)}
+          finalFocus={finalFocus}
+        />
+      )}
+    </Section>
+  );
+}
+
+/** The owner, locked: one signature shows the open trades (and the signals not copied). */
+function Unlock({ session }: { session: Session }) {
+  const busy = session.status === "unlocking";
+  return (
+    <div className="flex flex-col items-start gap-3" data-testid="open-trades-locked">
+      <p className="max-w-[65ch] text-sm text-muted-foreground">
+        Your wallet signs one message to prove it owns this vault. It moves no funds and signs no transaction. The view stays open in this tab.
+      </p>
+      <Button onClick={() => void session.start()} disabled={busy} data-testid="unlock-open-trades">
+        {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <LockIcon data-icon="inline-start" aria-hidden="true" />}
+        {busy ? "Waiting for your wallet…" : "Show my open trades"}
+      </Button>
+      {session.error && (
+        <p role="alert" className="text-sm text-danger" data-testid="unlock-error">
+          {session.error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The owner, locked: what the vault holds on-chain besides its funding asset (public, as in
+ * Balances), each with Exit now, so leaving never waits for the relay. No entry price here.
+ */
+function LockedHoldings({ view, exitButton }: { view: VaultView; exitButton: (item: OpenItem) => React.ReactNode }) {
+  const items = openItems([], view.balances, viewAssets(view), view.state?.policy.fundingAsset);
+  if (items.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-3 border-t pt-4" data-testid="locked-holdings">
+      <h3 className="text-sm font-semibold">In the vault now</h3>
+      {items.map((i) => (
+        <HeldAssetCard key={i.asset} item={i} view={view} mode="locked" actions={exitButton(i)} />
+      ))}
+    </div>
+  );
+}
+
+function OwnerTrades({ view, session, exitButton }: { view: VaultView; session: Session; exitButton: (item: OpenItem) => React.ReactNode }) {
+  const q = useVaultPositions(view.vault, "open", { session });
+  const assets = viewAssets(view);
+  const funding = view.state?.policy.fundingAsset;
+  // A failed read still lists the on-chain holdings, with Exit now: leaving never waits for the relay.
+  const items = openItems(q.data ?? [], view.balances, assets, funding);
+  const trades = items.filter((i) => i.position);
+  const held = items.filter((i) => !i.position);
+
+  return (
+    <>
+      <div className="-mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>{q.isSuccess && trades.length ? `${plural(trades.length, "open trade")}. Only you see them.` : "Only you see this."}</span>
+        <Button variant="ghost" size="sm" className="-mr-2.5 h-7 text-xs" onClick={session.end} data-testid="lock-open-trades">
+          <LockIcon data-icon="inline-start" aria-hidden="true" />
+          Hide again
+        </Button>
+      </div>
+
       {q.isPending ? (
         <LoadingState label="Loading open trades…" rows={3} />
       ) : q.isError && q.error instanceof RelayError && q.error.status === 503 ? (
@@ -75,33 +255,96 @@ export function OpenTradesCard({ view, me, isOwner, ownerReason }: { view: Vault
       ) : q.isError ? (
         <ErrorState title="Open trades could not be loaded" error={q.error} onRetry={() => void q.refetch()} />
       ) : trades.length === 0 && held.length === 0 ? (
-        <NoOpenTrades />
+        <NoOpenTrades compact />
       ) : null}
 
-      {!q.isPending && trades.length === 0 && held.length > 0 && !q.isError && <p className="text-sm text-muted-foreground">No open copied trade.</p>}
+      {!q.isPending && !q.isError && trades.length === 0 && held.length > 0 && <p className="text-sm text-muted-foreground">No open copied trade.</p>}
 
-      {trades.map((i) => (
-        <VaultPositionCard key={i.position!.id} position={i.position!} held={i.held} actions={exitButton(i)} />
-      ))}
+      {!q.isError &&
+        trades.map((i) => <VaultPositionCard key={i.position!.id} position={i.position!} held={i.held} actions={exitButton(i)} valueUsd={<HoldingUsd item={i} view={view} />} />)}
 
       {held.length > 0 && !q.isPending && (
         <div className={cn("flex flex-col gap-3", trades.length > 0 && "border-t pt-4")}>
           <h3 className="text-sm font-semibold">Also in the vault</h3>
           {held.map((i) => (
-            <HeldAssetCard key={i.asset} item={i} view={view} known={q.isSuccess && q.data !== null} actions={exitButton(i)} />
+            <HeldAssetCard key={i.asset} item={i} view={view} mode={q.isSuccess && q.data !== null ? "known" : "unreadable"} actions={exitButton(i)} />
           ))}
         </div>
       )}
+    </>
+  );
+}
 
-      {exit && me && <ExitDialog key={`${exit.asset}-${opened}`} view={view} item={exit} me={me} open={exitOpen} onOpenChange={setExitOpen} />}
-    </Section>
+/** "You exited XLM: sold for 0.5857 USDC", with the sale's transaction and how recording went; dismissible. */
+function ExitBanner({ done, record, onDismiss, onAgain }: { done: ExitDone; record: ExitRecord | null; onDismiss: () => void; onAgain: (prompt: boolean) => void }) {
+  const recordText =
+    record?.state === "recorded"
+      ? record.pending
+        ? "Within a minute or two History lists it as exited, with its result."
+        : "History lists it as exited, with its result."
+      : record?.state === "recording"
+        ? "Recording it in your History…"
+        : record?.state === "unsupported"
+          ? "This relay does not record exits yet, so History lists it as withdrawn."
+          : record?.state === "rejected"
+            ? done.copied
+              ? `Sigmax's relay did not record it as a sale (${record.message ?? "no reason given"}), so History lists it as withdrawn.`
+              : `It was not a copied trade, so History does not list it (Sigmax's relay: ${record.message ?? "no reason given"}).`
+            : record?.state === "failed" || record?.state === "locked"
+              ? "It is not recorded in your History yet."
+              : "";
+  return (
+    <Alert variant="success" data-testid="exit-banner" data-record={record?.state ?? ""}>
+      <CircleCheckIcon aria-hidden="true" />
+      <AlertTitle>
+        {done.sold
+          ? `You exited ${done.symbol}${done.received !== null ? `: sold for ${formatToken(done.received, "detail")} ${done.fundSym}` : ""}`
+          : `You withdrew your ${done.symbol} to your wallet`}
+      </AlertTitle>
+      <AlertDescription className="flex flex-col items-start gap-1.5">
+        <p className="flex flex-wrap items-center gap-x-2 [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2">
+          {done.saleTx ? (
+            <>
+              Sale <TxLink hash={done.saleTx} chars={4} />
+            </>
+          ) : (
+            <>
+              Withdrawal <TxLink hash={done.withdrawTx} chars={4} />
+            </>
+          )}
+          {recordText && <span>{recordText}</span>}
+        </p>
+        {(record?.state === "failed" || record?.state === "locked") && (
+          <Button size="sm" variant="outline" onClick={() => onAgain(record.state === "locked")} data-testid="exit-banner-record">
+            {record.state === "locked" ? "Sign and record it" : "Record it again"}
+          </Button>
+        )}
+      </AlertDescription>
+      <AlertAction>
+        <Button size="icon-sm" variant="ghost" onClick={onDismiss} aria-label="Dismiss">
+          <XIcon aria-hidden="true" />
+        </Button>
+      </AlertAction>
+    </Alert>
   );
 }
 
 const fundingSymbolOf = (view: VaultView) => viewAssets(view).find((a) => a.token === view.state?.policy.fundingAsset)?.symbol ?? "the funding asset";
 
+/** "about $0.60" for an open trade's on-chain holding, in the Balances card's unit. */
+function HoldingUsd({ item, view }: { item: OpenItem; view: VaultView }) {
+  const prices = useOraclePrices();
+  if (!prices.data || item.held === null) return null;
+  const v = valueUsd({ [item.asset]: item.held }, viewAssets(view).filter((a) => a.token === item.asset), prices.data).byToken[item.asset];
+  return v == null ? null : (
+    <>
+      about <Usd value={v} />
+    </>
+  );
+}
+
 /** An asset the vault holds that no open copied trade explains: the amount and its value, no entry price. */
-function HeldAssetCard({ item, view, known, actions }: { item: OpenItem; view: VaultView; known: boolean; actions?: React.ReactNode }) {
+function HeldAssetCard({ item, view, mode, actions }: { item: OpenItem; view: VaultView; mode: "known" | "unreadable" | "locked"; actions?: React.ReactNode }) {
   const prices = useOraclePrices();
   const value = prices.data ? valueUsd({ [item.asset]: item.held ?? 0n }, viewAssets(view).filter((a) => a.token === item.asset), prices.data) : null;
   return (
@@ -118,9 +361,11 @@ function HeldAssetCard({ item, view, known, actions }: { item: OpenItem; view: V
         </span>
       </div>
       <p className="text-sm text-muted-foreground">
-        {known
+        {mode === "known"
           ? "Not from a copied trade Sigmax has read: you deposited it, or a trade before Sigmax's history left it. It has no entry price, so no change is shown."
-          : "Sigmax cannot read this vault's trades right now, so no entry price or change is shown for it."}
+          : mode === "locked"
+            ? "Held by the vault now, as Balances shows. Show your open trades for its entry price and how it is doing; you can exit it either way."
+            : "Sigmax cannot read this vault's trades right now, so no entry price or change is shown for it."}
       </p>
       {actions && <div className="flex flex-wrap items-center gap-2 border-t pt-3">{actions}</div>}
     </article>

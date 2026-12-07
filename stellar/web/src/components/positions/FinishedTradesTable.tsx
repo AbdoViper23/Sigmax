@@ -1,14 +1,30 @@
-import { ArrowRightIcon } from "lucide-react";
+import { ArrowRightIcon, ChevronDownIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { MoreButton } from "@/components/sigmax/TradeTable";
 import { TxLink } from "@/components/sigmax/TxLink";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { plural } from "@/lib/format";
-import { assetSymbol, entriesLabel, finishedHeading, fundingSymbol, heldFor, isVaultPosition, POSITIONS_LIMIT, type AnyPosition, type VaultPosition } from "@/lib/positions";
+import {
+  assetSymbol,
+  entriesLabel,
+  finishedHeading,
+  fundingSymbol,
+  heldFor,
+  isVaultPosition,
+  isWalletExit,
+  POSITIONS_LIMIT,
+  signalName,
+  tradeSpan,
+  type AnyPosition,
+  type LeaderPosition,
+  type VaultPosition,
+} from "@/lib/positions";
 import { cn } from "@/lib/utils";
 
 import { DateText, PriceText, ResultText } from "./parts";
+import { NoFinishedTrades } from "./PositionStates";
 
 /** `leader`: one leader's finished trades across follower vaults (a Vaults column). `vault`: one vault's (transaction links). */
 export type FinishedPerspective = "leader" | "vault";
@@ -28,12 +44,17 @@ export interface FinishedTradesTableProps {
   label?: string;
   /** One sentence under the heading. */
   description?: ReactNode;
-  /** Shown instead of the table when there is no finished trade. Default: `NoFinishedTrades`-like sentence. */
+  /** Shown instead of the table when there is no finished trade. Default: a compact `NoFinishedTrades`. */
   empty?: ReactNode;
   /** Rows shown before "Show N more", per layout (`wide`: the table; `narrow`: the stacked list). Default all. */
   initial?: { wide?: number; narrow?: number };
   /** The relay's page size; a full page is said as "Latest N". Default 200. */
   limit?: number;
+  /**
+   * Leader perspective: how a signal number is shown under its trade, for example a link that jumps
+   * to the signal's row on the profile. Default: the number as text.
+   */
+  renderSignal?: (seq: number) => ReactNode;
   className?: string;
   "data-testid"?: string;
 }
@@ -41,10 +62,11 @@ export interface FinishedTradesTableProps {
 /**
  * Finished trades only (opened, then fully exited): asset and entries, when it opened and
  * finished, the average entry and exit prices (chain-proven: from the pool's fills), the realized
- * result, and the vaults (leader) or the transactions (vault). A trade the owner ended by
- * withdrawing has no result and says so. A table once its container is 48rem wide, a stacked list
- * below. Presentational: the caller fetches, and handles loading, errors and indexing
- * (`PositionsBoundary`).
+ * result, and what proves it: the signals (leader) or every transaction (vault). A trade the owner
+ * ended with Exit now reads "Exited: sold from your wallet" with its result; one the owner withdrew
+ * and kept reads "Withdrawn, kept in the wallet". A table once its container is 42rem wide (the
+ * profile's and the vault page's main column on a desktop), a stacked list below. Presentational:
+ * the caller fetches, and handles loading, errors and indexing (`PositionsBoundary`).
  *
  * Root: `section[data-testid]` (default "finished-trades"); rows `[data-testid="finished-row"]`
  * (table) and `[data-testid="finished-item"]` (list), each with `data-result` on the result.
@@ -59,6 +81,7 @@ export function FinishedTradesTable({
   empty,
   initial,
   limit = POSITIONS_LIMIT,
+  renderSignal,
   className,
   "data-testid": testId = "finished-trades",
 }: FinishedTradesTableProps) {
@@ -71,6 +94,11 @@ export function FinishedTradesTable({
   const wide = expanded || initial?.wide === undefined ? count : Math.min(count, initial.wide);
   const narrow = expanded || initial?.narrow === undefined ? count : Math.min(count, initial.narrow);
   const showVaults = perspective === "leader";
+  const hiddenWide = count - wide;
+  const hiddenNarrow = count - narrow;
+  /** Each layout has rows to hide at its initial size (the button toggles them). */
+  const wideCut = initial?.wide !== undefined && initial.wide < count;
+  const narrowCut = initial?.narrow !== undefined && initial.narrow < count;
 
   return (
     <section
@@ -86,15 +114,15 @@ export function FinishedTradesTable({
               {headingText}
             </H>
           )}
-          {description && <p className="max-w-[65ch] text-sm text-muted-foreground">{description}</p>}
+          {description && <div className="max-w-[65ch] text-sm text-muted-foreground">{description}</div>}
         </div>
       )}
 
       {count === 0 ? (
-        (empty ?? <p className="text-sm text-muted-foreground">No finished trade yet. A trade appears here once it is fully sold.</p>)
+        (empty ?? <NoFinishedTrades compact />)
       ) : (
         <>
-          <div className="hidden overflow-hidden rounded-xl border bg-card @3xl:block">
+          <div className="hidden overflow-hidden rounded-xl border bg-card @2xl:block">
             <Table>
               <TableCaption className="sr-only">{name}, newest first</TableCaption>
               <TableHeader>
@@ -119,40 +147,43 @@ export function FinishedTradesTable({
               </TableHeader>
               <TableBody>
                 {rows.slice(0, wide).map((p) => (
-                  <TableRow key={p.id} data-testid="finished-row" data-asset={assetSymbol(p)}>
-                    <TableHead scope="row" className="py-2.5 pl-5 font-normal">
+                  <TableRow key={p.id} data-testid="finished-row" data-asset={assetSymbol(p)} className="align-top">
+                    <TableHead scope="row" className="py-2.5 pl-5 font-normal whitespace-normal">
                       <div className="flex flex-col">
                         <span className="font-medium">{assetSymbol(p)}</span>
-                        <span className="text-xs text-muted-foreground">{entriesLabel(p.entries.length)}</span>
+                        <span className="text-xs whitespace-nowrap text-muted-foreground">{entriesLabel(p.entries.length)}</span>
+                        {!isVaultPosition(p) && <SignalsLine position={p} renderSignal={renderSignal} />}
                       </div>
                     </TableHead>
-                    <TableCell>
+                    <TableCell className="py-2.5">
                       <Dates position={p} />
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="py-2.5 text-right">
                       <PriceCell price={p.avgEntryPrice} position={p} />
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="py-2.5 text-right">
                       <PriceCell price={p.avgExitPrice} position={p} />
                     </TableCell>
-                    <TableCell className="text-right font-medium">
+                    <TableCell className="py-2.5 text-right font-medium whitespace-normal">
                       <ResultText position={p} />
                     </TableCell>
-                    <TableCell className="pr-5 text-right">{isVaultPosition(p) ? <TxLinks position={p} /> : <span className="tabular-nums">{p.vaults}</span>}</TableCell>
+                    <TableCell className="py-2.5 pr-5 text-right whitespace-normal">
+                      {isVaultPosition(p) ? <TxLinks position={p} /> : <span className="tabular-nums">{p.vaults}</span>}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           </div>
 
-          <ul className="flex flex-col gap-2 @3xl:hidden" aria-label={`${name}, newest first`}>
+          <ul className="flex flex-col gap-2 @2xl:hidden" aria-label={`${name}, newest first`}>
             {rows.slice(0, narrow).map((p) => (
               <li key={p.id} className="flex flex-col gap-1.5 rounded-xl border bg-card p-4 text-sm" data-testid="finished-item" data-asset={assetSymbol(p)}>
-                <div className="flex items-baseline justify-between gap-3">
+                <div className="flex items-start justify-between gap-3">
                   <span className="font-medium">
                     {assetSymbol(p)} <span className="font-normal text-muted-foreground">· {entriesLabel(p.entries.length)}</span>
                   </span>
-                  <span className="font-medium">
+                  <span className="text-right font-medium">
                     <ResultText position={p} />
                   </span>
                 </div>
@@ -167,37 +198,72 @@ export function FinishedTradesTable({
                   <PriceText price={p.avgExitPrice} position={p} className="text-foreground" />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
-                  {isVaultPosition(p) ? <TxLinks position={p} align="start" /> : <span>{plural(p.vaults, "vault")}</span>}
+                  {isVaultPosition(p) ? (
+                    <TxLinks position={p} align="start" />
+                  ) : (
+                    <>
+                      <span>{plural(p.vaults, "vault")}</span>
+                      <SignalsLine position={p} renderSignal={renderSignal} />
+                    </>
+                  )}
                 </div>
               </li>
             ))}
           </ul>
 
-          <MoreButton
-            count={count}
-            wideLimit={initial?.wide}
-            narrowLimit={initial?.narrow}
-            all={count < limit}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-            data-testid={`${testId}-more`}
-          />
+          {(wideCut || narrowCut) && (
+            <Button
+              variant="outline"
+              className={cn("self-start", !wideCut && "@2xl:hidden", !narrowCut && "@max-2xl:hidden")}
+              onClick={() => setExpanded((e) => !e)}
+              aria-expanded={expanded}
+              data-testid={`${testId}-more`}
+            >
+              {expanded ? (
+                "Show fewer"
+              ) : (
+                <>
+                  <span className="@2xl:hidden">{moreText(hiddenNarrow, count, count < limit)}</span>
+                  <span className="@max-2xl:hidden">{moreText(hiddenWide, count, count < limit)}</span>
+                </>
+              )}
+            </Button>
+          )}
         </>
       )}
     </section>
   );
 }
 
+const moreText = (hidden: number, count: number, all: boolean) => (all ? `Show all ${count.toLocaleString("en-US")}` : `Show ${hidden.toLocaleString("en-US")} more`);
+
+/** When it ran: times on one day ("Dec 7, 2026, 4:41 → 4:42 AM"), dates across days; and how long it was held. */
 function Dates({ position: p, inline = false }: { position: AnyPosition; inline?: boolean }) {
   const held = heldFor(p);
+  const span = tradeSpan(p.openedAt, p.closedAt);
   return (
     <span className={cn("flex gap-x-1.5", inline ? "flex-row flex-wrap items-center" : "flex-col")}>
-      <span className="inline-flex flex-wrap items-center gap-x-1.5">
-        <DateText at={p.openedAt} />
-        <ArrowRightIcon aria-hidden="true" className="size-3 text-muted-foreground" />
-        <span className="sr-only">to</span>
-        <DateText at={p.closedAt} />
-      </span>
+      {span?.sameDay ? (
+        <span className={cn("inline-flex gap-x-1.5", inline ? "flex-wrap items-center" : "flex-col")}>
+          <span className="whitespace-nowrap">
+            {span.day}
+            {inline && ","}
+          </span>
+          <span className="inline-flex items-center gap-x-1.5 whitespace-nowrap">
+            <time dateTime={p.openedAt!}>{span.from}</time>
+            <ArrowRightIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+            <span className="sr-only">to</span>
+            <time dateTime={p.closedAt!}>{span.to}</time>
+          </span>
+        </span>
+      ) : (
+        <span className="inline-flex flex-wrap items-center gap-x-1.5">
+          <DateText at={p.openedAt} />
+          <ArrowRightIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+          <span className="sr-only">to</span>
+          <DateText at={p.closedAt} />
+        </span>
+      )}
       {held && <span className="text-xs text-muted-foreground">held {held}</span>}
     </span>
   );
@@ -217,27 +283,103 @@ function PriceCell({ price, position }: { price: string | null; position: AnyPos
   );
 }
 
-/** The first buy and the last sell of a vault's trade, each linked; how many more there were. */
+/**
+ * The signals of a leader's trade, each checkable: "Signals 41, 43 → 44" (entries, then the
+ * sells). Nothing when no leg has a signal number.
+ */
+function SignalsLine({ position: p, renderSignal }: { position: LeaderPosition; renderSignal?: (seq: number) => ReactNode }) {
+  const seqs = (legs: { signalSeq: number | null }[]) => [...new Set(legs.map((l) => l.signalSeq).filter((s): s is number => s !== null))];
+  const ins = seqs(p.entries);
+  const outs = seqs(p.exits);
+  if (ins.length + outs.length === 0) return null;
+  const list = (xs: number[]) =>
+    xs.map((s, i) => (
+      <span key={s}>
+        {i > 0 && ", "}
+        {renderSignal ? renderSignal(s) : s}
+      </span>
+    ));
+  return (
+    <span className="text-xs text-muted-foreground tabular-nums" data-testid="finished-signals">
+      {ins.length + outs.length === 1 ? "Signal " : "Signals "}
+      {list(ins)}
+      {outs.length > 0 && (
+        <>
+          {ins.length > 0 && (
+            <>
+              {" "}
+              <ArrowRightIcon aria-hidden="true" className="inline size-3" />
+              <span className="sr-only"> then sold on </span>{" "}
+            </>
+          )}
+          {list(outs)}
+        </>
+      )}
+    </span>
+  );
+}
+
+/** Every transaction of a vault's trade, oldest first: buys and sells on signals, and an Exit now's withdrawal and sale. */
+function legsOf(p: VaultPosition): { key: string; side: string; tx: string }[] {
+  const legs: { key: string; side: string; tx: string; at: string }[] = [];
+  for (const e of p.entries) legs.push({ key: `b-${e.tx}`, side: `Buy · ${signalName(e.signalSeq)}`, tx: e.tx, at: e.at });
+  for (const x of p.exits) {
+    if (isWalletExit(x)) {
+      if (x.withdrawTx) legs.push({ key: `w-${x.withdrawTx}`, side: "Withdrawn to your wallet", tx: x.withdrawTx, at: x.at });
+      legs.push({ key: `s-${x.tx}`, side: "Sold from your wallet", tx: x.tx, at: x.at });
+    } else legs.push({ key: `s-${x.tx}`, side: `Sell · ${signalName(x.signalSeq)}`, tx: x.tx, at: x.at });
+  }
+  return legs.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/**
+ * The first buy and the last sell of a vault's trade, each linked, then every other transaction
+ * behind "+N more transactions" (a disclosure). An Exit now's sale reads "Sold from your wallet".
+ */
 function TxLinks({ position: p, align = "end" }: { position: VaultPosition; align?: "start" | "end" }) {
+  const [open, setOpen] = useState(false);
   const buy = p.entries[0];
   const sell = p.exits[p.exits.length - 1];
-  const more = p.entries.length + p.exits.length - (buy ? 1 : 0) - (sell ? 1 : 0);
+  const all = legsOf(p);
+  const shown = (buy ? 1 : 0) + (sell ? 1 : 0);
+  const more = all.length - shown;
   return (
-    <span className={cn("inline-flex flex-wrap items-center gap-x-3 gap-y-1", align === "end" ? "justify-end" : "justify-start")}>
-      {buy && (
-        <span className="whitespace-nowrap">
-          <span className="text-xs text-muted-foreground">Buy </span>
-          <TxLink hash={buy.tx} chars={4} />
-        </span>
+    <Collapsible open={open} onOpenChange={setOpen} className={cn("flex flex-col gap-1", align === "end" ? "items-end" : "items-start")}>
+      <span className={cn("inline-flex flex-wrap items-center gap-x-3 gap-y-1", align === "end" ? "justify-end" : "justify-start")}>
+        {buy && (
+          <span className="whitespace-nowrap">
+            <span className="text-xs text-muted-foreground">Buy </span>
+            <TxLink hash={buy.tx} chars={4} />
+          </span>
+        )}
+        {sell && (
+          <span className="whitespace-nowrap">
+            <span className="text-xs text-muted-foreground">{isWalletExit(sell) ? "Sold from wallet " : "Sell "}</span>
+            <TxLink hash={sell.tx} chars={4} />
+          </span>
+        )}
+        {!sell && p.closedBy === "withdrawal" && <span className="text-xs text-muted-foreground">withdrawn, kept</span>}
+        {more > 0 && (
+          <CollapsibleTrigger
+            render={<Button variant="link" size="sm" className="h-auto p-0 text-xs text-muted-foreground" data-testid="finished-more-tx" />}
+          >
+            {open ? "Fewer transactions" : `+${plural(more, "more transaction")}`}
+            <ChevronDownIcon data-icon="inline-end" aria-hidden="true" className={cn("transition-transform", open && "rotate-180")} />
+          </CollapsibleTrigger>
+        )}
+      </span>
+      {more > 0 && (
+        <CollapsibleContent>
+          <ol className={cn("flex flex-col gap-0.5 text-xs", align === "end" ? "items-end" : "items-start")} data-testid="finished-all-tx">
+            {all.map((l) => (
+              <li key={l.key} className="whitespace-nowrap">
+                <span className="text-muted-foreground">{l.side} </span>
+                <TxLink hash={l.tx} chars={4} />
+              </li>
+            ))}
+          </ol>
+        </CollapsibleContent>
       )}
-      {sell && (
-        <span className="whitespace-nowrap">
-          <span className="text-xs text-muted-foreground">Sell </span>
-          <TxLink hash={sell.tx} chars={4} />
-        </span>
-      )}
-      {!sell && p.closedBy === "withdrawal" && <span className="text-xs text-muted-foreground">withdrawn</span>}
-      {more > 0 && <span className="text-xs text-muted-foreground">+{more} more</span>}
-    </span>
+    </Collapsible>
   );
 }

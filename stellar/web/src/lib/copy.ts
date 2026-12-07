@@ -31,7 +31,10 @@ export const COPY_TERMS = {
   endingSoon: "Copying ends soon",
   /** Said wherever limits are explained. */
   sellBack: "Selling back is never limited",
-  sellBackSentence: "Selling back into your funding asset is never limited, so you can always get out.",
+  sellBackSentence:
+    "Selling back into your funding asset is never limited. You can also exit any trade yourself at any time: withdraw it from the vault and sell it from your own wallet (two signatures).",
+  /** How a follower leaves one trade, said before they follow and beside "Exit now". */
+  exitTrade: "To leave a trade, use Exit now on your vault page: it withdraws the asset to your wallet and sells it there, two signatures, at any time.",
   /** The price band, in one line: "Up to 5% worse than the oracle price". */
   band: (pct: string) => `Up to ${pct} worse than the oracle price`,
 } as const;
@@ -50,6 +53,22 @@ export const RESULTS_NOT_SHOWN = "Results are shown only for finished trades, fr
 
 /** The pool's fee on each swap, as deployed. */
 export const POOL_FEE = IS_TESTNET ? "1% on the Testnet demo pool" : "the pool's fee";
+
+/**
+ * Said next to every result: a finished trade's result is after the pool's fee on each buy and
+ * sell, and an open trade's change is before the fee its exit will pay. `fee`: the position's own
+ * pool fee in words ("1%") when the relay reports it.
+ */
+export const FEE_NOTES = {
+  result: (fee?: string | null) =>
+    fee ? `Includes the ${fee} pool fee on entry and exit.` : `Includes the pool's fee on entry and exit (${POOL_FEE}).`,
+  resultsLine: (fee?: string | null) =>
+    fee
+      ? `Results include the pool's ${fee} fee on each buy and each sell, so a trade at a flat price shows a small loss.`
+      : `Results include the pool's fee on each buy and each sell (${POOL_FEE}), so a trade at a flat price shows a small loss.`,
+  change: (fee?: string | null) =>
+    fee ? `Before the ${fee} pool fee an exit pays: it is not taken yet.` : `Before the pool's fee an exit pays (${POOL_FEE}): it is not taken yet.`,
+} as const;
 
 /** What copying costs, true today. Show once per page: landing "For followers", follow Review, leader trust panel. */
 export const FEES = {
@@ -96,8 +115,9 @@ export const RISKS: readonly Risk[] = [
   {
     id: "no-stop",
     title: "No automatic stop-loss",
-    body: "Nothing sells for you when prices fall. To stop copying, pause the vault; to leave, withdraw. Both work at any time.",
-    short: "Sigmax has no automatic stop-loss. To stop copying, pause the vault; to leave, withdraw. Both work at any time.",
+    body: "Nothing sells for you when prices fall, and your vault cannot sell on your say. To leave a trade, use Exit now on your vault page: it withdraws the asset and sells it from your own wallet (two signatures; the pool's fee applies). To stop copying, pause the vault; to leave entirely, withdraw. All of these work at any time.",
+    short:
+      "Sigmax has no automatic stop-loss. To leave a trade, use Exit now on your vault page (withdraw, then sell from your wallet: two signatures); to stop copying, pause; to leave entirely, withdraw. All work at any time.",
   },
   {
     id: "software",
@@ -170,7 +190,7 @@ export const REASON_TEXT: Record<ReasonCode, { vault: string; public: string }> 
   below_min_size: { vault: "the trade was below this vault's minimum size", public: "the trade was below the vault's minimum size" },
   limit_per_buy: { vault: "the trade was over this vault's limit per buy", public: "over the vault's limit per buy" },
   limit_daily: { vault: "this vault had reached its dollars per 24 hours", public: "the vault had reached its dollars per 24 hours" },
-  limit_buys_per_day: { vault: "this vault had reached its trades per 24 hours", public: "the vault had reached its trades per 24 hours" },
+  limit_buys_per_day: { vault: "this vault had reached its buys per 24 hours", public: "the vault had reached its buys per 24 hours" },
   price_band: { vault: "the pool price was too far from the oracle price", public: "the pool price was too far from the oracle price" },
   paused: { vault: "copying was paused", public: "copying was paused in the vault" },
   expired: { vault: "the copying period had ended", public: "the vault's copying period had ended" },

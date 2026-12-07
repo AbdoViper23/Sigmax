@@ -58,27 +58,31 @@ export function StillReading({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-/** No open trade. `who`: whose trades ("this vault", "your followers' vaults"). */
-export function NoOpenTrades({ who = "this vault", action, className }: { who?: string; action?: ReactNode; className?: string }) {
+/** The dashed empty card, full size or `compact` (inside a card or a narrow column). */
+const emptyClass = (compact: boolean) => (compact ? "border-dashed p-5 md:p-6 gap-3" : "border-dashed p-8");
+
+/** No open trade. `who`: whose trades ("this vault", "your followers' vaults"). `compact`: inside a card. */
+export function NoOpenTrades({ who = "this vault", description, action, compact = false, className }: { who?: string; description?: ReactNode; action?: ReactNode; compact?: boolean; className?: string }) {
   return (
     <EmptyState
       icon={LineChartIcon}
       title="No open trades"
-      description={`When a signal buys an asset in ${who}, the trade appears here with its entry price and how it is doing.`}
+      description={description ?? `When a signal buys an asset in ${who}, the trade appears here with its entry price and how it is doing.`}
       action={action}
-      className={className ?? "border-dashed p-8"}
+      className={className ?? emptyClass(compact)}
     />
   );
 }
 
-/** No finished trade yet. */
-export function NoFinishedTrades({ description, className }: { description?: ReactNode; className?: string }) {
+/** No finished trade yet. `compact`: inside a card. */
+export function NoFinishedTrades({ description, action, compact = false, className }: { description?: ReactNode; action?: ReactNode; compact?: boolean; className?: string }) {
   return (
     <EmptyState
       icon={HistoryIcon}
       title="No finished trades yet"
       description={description ?? "A trade is listed here once it is fully sold, with its entry and exit prices and its result."}
-      className={className ?? "border-dashed p-8"}
+      action={action}
+      className={className ?? emptyClass(compact)}
     />
   );
 }

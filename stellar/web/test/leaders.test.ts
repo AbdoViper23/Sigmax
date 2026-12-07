@@ -88,8 +88,8 @@ describe("signals", () => {
     expect(reasonsLine(s)).toBe(
       "Why vaults did not copy it: the vault held none of the asset to sell (2 vaults); the pool price was too far from the oracle price (1 vault); the copy did not go through (1 vault).",
     );
-    // Absent (no outcomes kept), `{}` (every vault copied) or zero counts: no line at all.
-    expect(reasonsLine(signal({ submitted: 0, skipped: 2, failed: 0, source: "relay" }))).toBeNull();
+    // Misses counted but no reason kept: "not recorded". Chain-only, `{}` (every vault copied) or zero counts: no line at all.
+    expect(reasonsLine(signal({ submitted: 0, skipped: 2, failed: 0, source: "relay" }))).toBe("Reason not recorded: Sigmax kept no outcome for this older signal.");
     expect(reasonsLine(signal({ submitted: 0, skipped: null, failed: null, source: "chain" }))).toBeNull();
     expect(reasonsLine(signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }, { reasons: {} }))).toBeNull();
     expect(reasonsLine(signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }, { reasons: { paused: 0 } }))).toBeNull();

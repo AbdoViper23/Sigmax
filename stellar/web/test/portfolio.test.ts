@@ -29,7 +29,9 @@ import {
   vaultViewer,
   DEFAULT_EXIT_SLIPPAGE_BPS,
   exitMinOut,
+  exitRecordFailure,
   exitRoute,
+  recordExit,
   pauseCall,
   sellCall,
   withdrawCall,
@@ -261,7 +263,7 @@ describe("outcomes", () => {
     expect(missed.map((o) => o.signalSeq)).toEqual([8, 7, 6]);
     expect(missed.map(outcomeSentence)).toEqual([
       "Signal 8 skipped: the pool price was too far from the oracle price.",
-      "Signal 7 failed: the copy did not go through.",
+      "Signal 7 failed: the copy did not go through. Nothing left your vault.",
       "Signal 6 skipped: the copy did not go through.",
     ]);
     expect(missedOutcomes(null)).toEqual([]);
@@ -277,6 +279,53 @@ describe("outcomes", () => {
       vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "indexing" }), { status: 503 })));
       await expect(fetchVaultOutcomes(VAULT)).rejects.toMatchObject({ status: 503 });
     });
+
+    it("sends the owner's session token (the relay serves outcomes to the owner only)", async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+        return auth === "Bearer own3r" ? new Response(JSON.stringify(rows), { status: 200 }) : new Response(JSON.stringify({ error: "owner only" }), { status: 401 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(fetchVaultOutcomes(VAULT)).rejects.toMatchObject({ status: 401 });
+      await expect(fetchVaultOutcomes(VAULT, { token: "own3r" })).resolves.toHaveLength(4);
+    });
+  });
+
+  it("says the buys-per-24-hours limit in the limit's own words, and that a failure moved nothing", () => {
+    const [buys] = parseVaultOutcomes([{ signal: "d".repeat(64), signalSeq: 28, status: "skipped", reason: "limit_buys_per_day", at: "2026-12-07T00:00:00Z" }])!;
+    expect(outcomeSentence(buys!)).toBe("Signal 28 skipped: this vault had reached its buys per 24 hours.");
+    expect(outcomeSentence(buys!)).not.toMatch(/trades per 24 hours/);
+  });
+});
+
+describe("recording an exit", () => {
+  const exit = { withdrawTx: "a".repeat(64), saleTx: "b".repeat(64) };
+  const session = (run: (fn: (t: string) => Promise<unknown>) => Promise<unknown>) => ({ status: "unlocked" as const, run: run as never });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts both transactions with the owner's token", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await recordExit(VAULT, exit, session(async (fn) => fn("tok")));
+    expect(r).toEqual({ state: "recorded" });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toMatch(new RegExp(`/vaults/${VAULT}/exits$`));
+    expect((init!.headers as Record<string, string>).authorization).toBe("Bearer tok");
+    expect(JSON.parse(String(init!.body))).toEqual(exit);
+  });
+
+  it("reads the relay's refusals honestly and never throws", async () => {
+    expect(exitRecordFailure(new RelayError("not found", 404))).toEqual({ state: "unsupported" });
+    expect(exitRecordFailure(new RelayError("no open copied position in that asset", 409))).toEqual({ state: "rejected", message: "no open copied position in that asset" });
+    expect(exitRecordFailure(new RelayError("down", 0)).state).toBe("failed");
+    // The relay's RPC a ledger behind: worth asking again, not a refusal.
+    expect(exitRecordFailure(new RelayError("sale not found", 422, { code: "sale_not_found" })).state).toBe("failed");
+    expect(exitRecordFailure(new RelayError("no position", 422, { code: "no_open_position" })).state).toBe("rejected");
+    expect(exitRecordFailure(new RelayError("busy", 503)).state).toBe("failed");
+    expect(exitRecordFailure(new RelayError("sign in", 401)).state).toBe("locked");
+    const r = await recordExit(VAULT, exit, session(async () => Promise.reject(new RelayError("not found", 404))));
+    expect(r.state).toBe("unsupported");
   });
 });
 

@@ -4,12 +4,16 @@ import { CoinsIcon, ShieldCheckIcon } from "lucide-react";
 import { RiskList } from "@/components/sigmax/RiskList";
 import { cardClass } from "@/components/ui/card";
 import { FEES, TRUST_RISKS, VAULT_GUARANTEES } from "@/lib/copy";
+import { cn } from "@/lib/utils";
 
-/** What copying this leader asks you to trust, what it does not, and what it costs. */
-export function TrustPanel() {
+/**
+ * What copying this leader asks you to trust, what it does not, and what it costs. `id` names its
+ * heading (a page that places it twice, one per layout, gives each its own).
+ */
+export function TrustPanel({ id = "trust-title", className }: { id?: string; className?: string }) {
   return (
-    <section aria-labelledby="trust-title" className={cardClass} data-testid="trust-panel">
-      <h2 id="trust-title" className="text-base font-semibold">
+    <section aria-labelledby={id} className={cn(cardClass, className)} data-testid="trust-panel">
+      <h2 id={id} className="text-base font-semibold">
         What you are trusting
       </h2>
       <h3 className="mt-4 text-sm font-medium">Enforced by your vault contract</h3>

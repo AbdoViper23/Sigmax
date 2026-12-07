@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import { TxLink } from "@/components/sigmax/TxLink";
 import { cardClass } from "@/components/ui/card";
-import { assetSymbol, entriesLabel, fundingSymbol, positionAmount, positionNotes, resultOf, signalName, valueAt, type VaultPosition } from "@/lib/positions";
+import { FEE_NOTES } from "@/lib/copy";
+import { assetSymbol, entriesLabel, fundingSymbol, isWalletExit, poolFeeText, positionAmount, positionNotes, resultOf, signalName, valueAt, type VaultPosition } from "@/lib/positions";
 import { cn } from "@/lib/utils";
 
 import { DateText, Fig, FigureGrid, NotesList, PctText, PriceText, ResultText, StateBadge, When } from "./parts";
@@ -18,6 +19,8 @@ export interface VaultPositionCardProps {
   held?: bigint | null;
   /** Controls under the figures, for example the owner's "Exit now" button. */
   actions?: ReactNode;
+  /** The holding's value in the Balances card's unit ("about $0.60"), shown beside "Value now". */
+  valueUsd?: ReactNode;
   /** The asset's heading level (default 3: under a section's h2). */
   headingLevel?: 2 | 3 | 4;
   className?: string;
@@ -33,7 +36,7 @@ export interface VaultPositionCardProps {
  *
  * Root: `article[data-testid="vault-position"][data-asset][data-state]`.
  */
-export function VaultPositionCard({ position: p, held, actions, headingLevel = 3, className, "data-testid": testId = "vault-position" }: VaultPositionCardProps) {
+export function VaultPositionCard({ position: p, held, actions, valueUsd, headingLevel = 3, className, "data-testid": testId = "vault-position" }: VaultPositionCardProps) {
   const H = `h${headingLevel}` as const;
   const sym = assetSymbol(p);
   const fund = fundingSymbol(p);
@@ -69,10 +72,14 @@ export function VaultPositionCard({ position: p, held, actions, headingLevel = 3
             · {entriesLabel(p.entries.length)}
           </p>
         </div>
-        <div className="flex flex-col items-end text-right">
+        <div className="flex flex-col items-end text-right max-sm:items-start max-sm:text-left">
           <span className="text-xs text-muted-foreground">{open ? "Change since entry" : "Result"}</span>
           <span className="text-xl font-semibold tracking-tight" data-testid="position-result">
-            <ResultText position={p} />
+            <ResultText position={p} label={false} />
+          </span>
+          {result.label && <span className="text-xs text-muted-foreground">{result.label}</span>}
+          <span className="max-w-[16rem] text-xs text-muted-foreground" data-testid="position-fee-note">
+            {open ? FEE_NOTES.change(poolFeeText(p)) : result.kind === "realized" ? FEE_NOTES.result(poolFeeText(p)) : null}
           </span>
         </div>
       </header>
@@ -104,10 +111,17 @@ export function VaultPositionCard({ position: p, held, actions, headingLevel = 3
         )}
         {open ? (
           <Fig label="Value now" testId="position-value">
-            {value === null ? <span className="text-muted-foreground">Not known</span> : <span className="tabular-nums">{positionAmount(value, p.fundingDecimals)} <span className="text-muted-foreground">{fund}</span></span>}
+            {value === null ? (
+              <span className="text-muted-foreground">Not known</span>
+            ) : (
+              <span className="tabular-nums">
+                {positionAmount(value, p.fundingDecimals)} <span className="text-muted-foreground">{fund}</span>
+                {valueUsd && <span className="block text-xs font-normal text-muted-foreground">{valueUsd}</span>}
+              </span>
+            )}
           </Fig>
         ) : (
-          <Fig label="Closed by">{p.closedBy === "withdrawal" ? "Owner's withdrawal" : "A signal's sell"}</Fig>
+          <Fig label="Closed by">{p.closedBy === "withdrawal" ? "Withdrawn, kept in the wallet" : p.closedBy === "owner_exit" ? "Exit now: sold from your wallet" : "A signal's sell"}</Fig>
         )}
       </FigureGrid>
 
@@ -129,19 +143,17 @@ function TradeLegs({ position: p }: { position: VaultPosition }) {
   const sym = assetSymbol(p);
   const fund = fundingSymbol(p);
   const legs = [
-    ...p.entries.map((e) => ({ side: "Buy" as const, seq: e.signalSeq, at: e.at, tx: e.tx, paid: e.spent, paidSym: fund, paidDec: p.fundingDecimals, got: e.bought, gotSym: sym, gotDec: p.assetDecimals, exact: e.exact })),
-    ...p.exits.map((x) => ({ side: "Sell" as const, seq: x.signalSeq, at: x.at, tx: x.tx, paid: x.sold, paidSym: sym, paidDec: p.assetDecimals, got: x.received, gotSym: fund, gotDec: p.fundingDecimals, exact: x.exact })),
+    ...p.entries.map((e) => ({ side: "Buy" as const, seq: e.signalSeq, wallet: false, at: e.at, tx: e.tx, paid: e.spent, paidSym: fund, paidDec: p.fundingDecimals, got: e.bought, gotSym: sym, gotDec: p.assetDecimals, exact: e.exact })),
+    ...p.exits.map((x) => ({ side: "Sell" as const, seq: x.signalSeq, wallet: isWalletExit(x), at: x.at, tx: x.tx, paid: x.sold, paidSym: sym, paidDec: p.assetDecimals, got: x.received, gotSym: fund, gotDec: p.fundingDecimals, exact: x.exact })),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   if (legs.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
-      <h4 className="text-xs font-medium text-muted-foreground">Copied trades in it</h4>
+      <h4 className="text-xs font-medium text-muted-foreground">Trades in it</h4>
       <ol className="flex flex-col divide-y rounded-lg border text-sm" data-testid="position-legs">
         {legs.map((l) => (
-          <li key={`${l.side}-${l.tx}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2" data-testid="position-leg" data-side={l.side.toLowerCase()}>
-            <span className="min-w-28 font-medium whitespace-nowrap">
-              {l.side} · {signalName(l.seq)}
-            </span>
+          <li key={`${l.side}-${l.tx}`} className="flex flex-col gap-1 px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3" data-testid="position-leg" data-side={l.side.toLowerCase()} data-via={l.wallet ? "wallet" : "signal"}>
+            <span className="min-w-28 font-medium whitespace-nowrap">{l.wallet ? "Sold from your wallet" : `${l.side} · ${signalName(l.seq)}`}</span>
             <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 tabular-nums">
               {l.paid === null ? <span className="text-muted-foreground">amount not known</span> : <span className="whitespace-nowrap">{positionAmount(l.paid, l.paidDec)} <span className="text-muted-foreground">{l.paidSym}</span></span>}
               <ArrowRightIcon aria-hidden="true" className="size-3 text-muted-foreground" />

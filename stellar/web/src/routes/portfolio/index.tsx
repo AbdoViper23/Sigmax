@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ChevronDownIcon, RefreshCwIcon, VaultIcon } from "lucide-react";
+import { ChevronDownIcon, LockIcon, RefreshCwIcon, VaultIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
@@ -15,8 +15,9 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { titled } from "@/lib/meta";
-import { openTradeCount, useVaultsPositions } from "@/lib/positions";
+import { useVaultsOpenPositions } from "@/lib/positions";
 import { combinedNetDeposited, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultSummaries, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
+import { useSession, type Session } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -64,9 +65,12 @@ function MyVaults({ owner }: { owner: string }) {
   const addresses = mine.vaults.map((v) => v.vault);
   const views = useVaultViews(addresses);
   const checks = useVaultChecks(views.map((q) => q.data));
-  const activities = useActivities(addresses);
+  // The owner's private view (open trades and their copies): one signature for every vault of this account.
+  const session = useSession(owner);
+  const unlocked = session.status === "unlocked";
+  const activities = useActivities(addresses, session);
   const summaries = useVaultSummaries(addresses);
-  const openPositions = useVaultsPositions(addresses, "open");
+  const openPositions = useVaultsOpenPositions(addresses, session);
   const prices = useOraclePrices();
 
   if (mine.isPending) {
@@ -111,7 +115,11 @@ function MyVaults({ owner }: { owner: string }) {
   const partial = prices.isError || views.some((q) => q.isError) || !!valued?.some((v) => v.unpriced.length > 0);
   const tradesKnown = activities.every((q) => q.data || q.isError);
   const copiedTrades = tradesKnown ? activities.reduce((a, q) => a + (q.data?.length ?? 0), 0) : null;
-  const tradesNote = activities.some((q) => q.isError) ? "Some vaults' trades could not be read." : undefined;
+  const tradesNote = activities.some((q) => q.isError)
+    ? "Some vaults' trades could not be read."
+    : unlocked
+      ? undefined
+      : "Counts the copies of finished trades only. Show your open trades to count them all.";
   // Every vault's net, in the assets deposited, once each vault and its summary are read.
   const net = loaded
     ? combinedNetDeposited(views.map((q, i) => ({ summary: summaries[i]?.data, assets: viewAssets(q.data!), funding: q.data!.state?.policy.fundingAsset })))
@@ -128,6 +136,7 @@ function MyVaults({ owner }: { owner: string }) {
         tradesNote={tradesNote}
         net={net}
       />
+      <PrivateView session={session} />
       <section aria-labelledby="my-vaults-title">
         <h2 id="my-vaults-title" className="mb-3 text-xl font-semibold tracking-tight">
           Your vaults
@@ -143,7 +152,8 @@ function MyVaults({ owner }: { owner: string }) {
               view={views[i]!}
               check={checks[i]!}
               activity={activities[i]!}
-              openTrades={openPositions[i]?.data ? openTradeCount(openPositions[i]!.data) : undefined}
+              privateView={unlocked}
+              openPositions={unlocked ? openPositions[i]?.data : undefined}
               prices={prices.data}
             />
           ))}
@@ -151,6 +161,41 @@ function MyVaults({ owner }: { owner: string }) {
       </section>
       <MissingVault mine={mine} />
     </>
+  );
+}
+
+/**
+ * Open trades are the owner's alone: one signature (no funds move) shows them for every vault of
+ * this account, in this tab. Without it, the rows count finished trades only, and say so.
+ */
+function PrivateView({ session }: { session: Session }) {
+  if (session.status === "unlocked") {
+    return (
+      <div className="-mt-4 mb-6 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground" data-testid="portfolio-private-on">
+        <span>Your open trades are shown. Only you see them.</span>
+        <Button variant="ghost" size="sm" className="-ml-2 h-7 text-xs" onClick={session.end}>
+          <LockIcon data-icon="inline-start" aria-hidden="true" />
+          Hide again
+        </Button>
+      </div>
+    );
+  }
+  const busy = session.status === "unlocking";
+  return (
+    <div className="-mt-4 mb-6 flex flex-col items-start gap-2 rounded-xl border bg-muted/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between" data-testid="portfolio-private-off">
+      <p className="max-w-[65ch] text-muted-foreground">
+        Open trades are shown only to you. Your wallet signs one message to prove it owns these vaults; it moves no funds.
+      </p>
+      <Button variant="outline" size="sm" onClick={() => void session.start()} disabled={busy} data-testid="unlock-open-trades">
+        {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <LockIcon data-icon="inline-start" aria-hidden="true" />}
+        {busy ? "Waiting for your wallet…" : "Show my open trades"}
+      </Button>
+      {session.error && (
+        <p role="alert" className="text-sm text-danger">
+          {session.error}
+        </p>
+      )}
+    </div>
   );
 }
 

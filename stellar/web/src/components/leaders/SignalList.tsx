@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { MoreButton } from "@/components/sigmax/TradeTable";
 import { TxLink } from "@/components/sigmax/TxLink";
@@ -15,6 +15,34 @@ const FIRST = { narrow: 3, wide: 10 } as const;
 
 /** The id of a signal's row, for links that jump to it ("see Signal 7"). */
 export const signalRowId = (seq: number) => `signal-${seq}`;
+
+const JUMP_EVENT = "sigmax:jump-to-signal";
+
+/**
+ * Bring a signal's row into view from anywhere on the page (for example a finished trade's
+ * "Signals 41 → 44"): the list opens if the row is folded, scrolls to it, focuses it and marks it
+ * for a moment.
+ */
+export function jumpToSignal(seq: number) {
+  window.dispatchEvent(new CustomEvent<number>(JUMP_EVENT, { detail: seq }));
+}
+
+/** A link to a signal's row on this page; `children` default "Signal N". */
+export function SignalJumpLink({ seq, children, className }: { seq: number; children?: ReactNode; className?: string }) {
+  return (
+    <a
+      href={`#${signalRowId(seq)}`}
+      onClick={(e) => {
+        e.preventDefault();
+        jumpToSignal(seq);
+      }}
+      className={cn("font-medium text-foreground underline underline-offset-4", className)}
+      data-testid="signal-jump-link"
+    >
+      {children ?? `Signal ${seq}`}
+    </a>
+  );
+}
 
 /**
  * The profile's memorable element: the leader's record as a ledger, newest first. Each signal is a
@@ -36,16 +64,39 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
   const missed = notCopied(signals);
   const all = total === undefined || total <= signals.length;
 
-  /** Open the list if needed, then bring the signal's row into view and move focus to it. */
-  const jumpTo = (seq: number) => (e: React.MouseEvent) => {
-    e.preventDefault();
+  const [marked, setMarked] = useState<number | null>(null);
+
+  /** Open the list if needed, then bring the signal's row into view, move focus to it and mark it. */
+  const jump = useCallback((seq: number) => {
     setExpanded(true);
+    setMarked(seq);
     requestAnimationFrame(() => {
       const row = listRef.current?.querySelector<HTMLElement>(`#${signalRowId(seq)}`);
-      row?.scrollIntoView({ block: "center" });
+      const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      row?.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
       row?.focus({ preventScroll: true });
     });
+  }, []);
+  const jumpTo = (seq: number) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    jump(seq);
   };
+
+  useEffect(() => {
+    const on = (e: Event) => {
+      const seq = (e as CustomEvent<unknown>).detail;
+      if (typeof seq === "number") jump(seq);
+    };
+    window.addEventListener(JUMP_EVENT, on);
+    return () => window.removeEventListener(JUMP_EVENT, on);
+  }, [jump]);
+
+  // The mark fades after a few seconds.
+  useEffect(() => {
+    if (marked === null) return;
+    const t = setTimeout(() => setMarked(null), 2_500);
+    return () => clearTimeout(t);
+  }, [marked]);
 
   return (
     <section aria-labelledby="signals-title" data-testid="signal-list" className="flex min-w-0 flex-col gap-4">
@@ -58,7 +109,7 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
           {missed && (
             <>
               {" "}
-              {missed.count === 1 ? "1 copy was" : `${missed.count} copies were`} not made, the latest on{" "}
+              {missed.count === 1 ? "1 copy was not made, on" : `${missed.count} copies were not made, the latest on`}{" "}
               <a
                 href={`#${signalRowId(missed.first.seq)}`}
                 onClick={jumpTo(missed.first.seq)}
@@ -78,6 +129,7 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
             key={s.commitment}
             signal={s}
             scale={max}
+            marked={marked === s.seq}
             className={cn(!expanded && i >= FIRST.narrow && "max-md:hidden", !expanded && i >= FIRST.wide && "md:hidden")}
           />
         ))}
@@ -113,9 +165,12 @@ export function SignalRow({
   scale,
   kind,
   status,
+  marked = false,
   className,
 }: {
   signal: LeaderSignal;
+  /** Briefly marked after a jump to it. */
+  marked?: boolean;
   scale: number;
   kind?: "entry" | "close";
   /** Optional line under the time (for example the studio's close outcome). */
@@ -131,10 +186,13 @@ export function SignalRow({
       id={signalRowId(s.seq)}
       tabIndex={-1}
       className={cn(
-        "grid scroll-mt-24 gap-x-6 gap-y-2 px-4 py-3.5 outline-none focus-visible:bg-muted/50 sm:grid-cols-[12.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5",
+        "grid scroll-mt-24 gap-x-6 gap-y-2 px-4 py-3.5 outline-none transition-colors duration-500 target:bg-muted/50 target:shadow-[inset_3px_0_0_var(--color-primary)] focus-visible:bg-muted/50 motion-reduce:transition-none sm:grid-cols-[12.5rem_minmax(0,1fr)_auto] sm:items-center sm:px-5",
+        // A left bar and a muted wash: links in the row keep their contrast.
+        marked && "bg-muted/50 shadow-[inset_3px_0_0_var(--color-primary)]",
         className,
       )}
       data-testid="signal-row"
+      data-marked={marked || undefined}
       data-copies={s.vaults.submitted}
     >
       <div>
@@ -148,7 +206,8 @@ export function SignalRow({
         {status && <div className="mt-1">{status}</div>}
       </div>
       <div className="min-w-0">
-        <div className={cn("text-sm", o.zero && "text-muted-foreground")}>{o.headline}</div>
+        {/* "on-chain" never breaks at its hyphen in a narrow column. */}
+        <div className={cn("text-sm", o.zero && "text-muted-foreground")}>{o.headline.replace("on-chain", "on\u2011chain")}</div>
         {o.parts.length > 0 && (
           <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
             {o.parts.map((p) => (

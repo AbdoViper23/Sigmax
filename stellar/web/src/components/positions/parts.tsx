@@ -29,19 +29,35 @@ export function PctText({ pct, className, unknown = "Not known" }: { pct: string
   );
 }
 
-/** A position's result (realized, unrealized, withdrawn or not known), with its note in the title. */
-export function ResultText({ position, className }: { position: AnyPosition; className?: string }) {
+/**
+ * A position's result (realized, unrealized, withdrawn or not known). Its short label ("Exited:
+ * sold from your wallet") shows under the figure; the explaining note is read out to screen readers
+ * and kept in the title (cards also print it, `NotesList`). `label={false}` leaves the label out.
+ */
+export function ResultText({ position, className, label = true }: { position: AnyPosition; className?: string; label?: boolean }) {
   const r = resultOf(position);
+  const extra = (
+    <>
+      {label && r.label && (
+        <span className="block text-xs font-normal text-muted-foreground" data-testid="result-label">
+          {r.label}
+        </span>
+      )}
+      {r.note && <span className="sr-only"> ({r.note})</span>}
+    </>
+  );
   if (r.kind === "withdrawn" || r.kind === "unknown") {
     return (
-      <span className={cn("text-muted-foreground", className)} title={r.note} data-result={r.kind}>
-        {r.text}
+      <span className={cn(className)} title={r.note} data-result={r.kind} data-closed-by={"closedBy" in position ? position.closedBy : undefined}>
+        <span className="text-muted-foreground">{r.text}</span>
+        {extra}
       </span>
     );
   }
   return (
-    <span title={r.note} data-result={r.kind} className={className}>
+    <span title={r.note} data-result={r.kind} data-closed-by={"closedBy" in position ? position.closedBy : undefined} className={className}>
       <PctText pct={r.pct} />
+      {extra}
     </span>
   );
 }

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { scValToNative } from "@stellar/stellar-sdk";
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 
 import { testFundsKey, TestFunds, useTestFunds } from "@/components/sigmax/TestFunds";
 import { TxSteps, type TxStep } from "@/components/sigmax/TxSteps";
@@ -24,6 +24,7 @@ import {
   useOraclePrices,
   viewAssets,
   withdrawCall,
+  type ExitRecord,
 } from "@/lib/portfolio";
 import type { OpenItem } from "@/lib/positions";
 import { qk } from "@/lib/queries";
@@ -35,10 +36,15 @@ type StepId = "withdraw" | "sell" | "pause";
 
 /**
  * "Exit now" for the vault's owner, as a guided dialog: the deployed vault cannot swap for its
- * owner, so the exit is (1) withdraw the asset's whole holding to the owner's wallet, (2) sell
- * exactly that amount for the funding asset from the wallet, through the vault's own allowlisted
- * pool, with a minimum output from the Reflector price less a slippage the owner picks, and
- * optionally (3) pause copying. Step 2 can be turned off to keep the asset.
+ * owner, so the exit is, when asked, (0) pause copying first (so no signal buys the asset back
+ * while the owner signs), (1) withdraw the asset's whole holding to the owner's wallet, then
+ * (2) sell exactly that amount for the funding asset from the wallet, through the vault's own
+ * allowlisted pool, with a minimum output from the Reflector price less a slippage the owner
+ * picks. Step 2 can be turned off to keep the asset.
+ *
+ * Once the sale is confirmed, `onSold` hands both transactions to the caller, which records the
+ * exit as a sale with the relay (`POST /vaults/:vault/exits`; `record` is how that stands). The
+ * receipt then says where the money is and what is left in the vault, read from the chain.
  *
  * The dialog owns its own `useTx`, so the Funds card's status line never shows these steps, and
  * the target is captured when it opens: the card behind it disappears once the withdrawal lands.
@@ -47,10 +53,38 @@ type StepId = "withdraw" | "sell" | "pause";
  *
  * Test hooks: `[data-testid="exit-dialog"]`, `exit-sell` / `exit-pause` checkboxes, slippage
  * toggles `exit-slippage-<bps>`, `[data-testid="exit-min-out"][data-min-out]` (base units),
- * `exit-start`, the steps `tx-withdraw` / `tx-sell` / `tx-pause` with `data-stage`, and
- * `[data-testid="exit-done"]` with `data-received` (base units) once finished.
+ * `exit-start`, the steps `tx-withdraw` / `tx-sell` / `tx-pause` with `data-stage`,
+ * `[data-testid="exit-done"]` with `data-received` (base units) once finished, `exit-left` (what
+ * the vault still holds) and `exit-record[data-state]`.
  */
-export function ExitDialog({ view, item, me, open, onOpenChange }: { view: VaultView; item: OpenItem; me: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ExitDialog({
+  view,
+  item,
+  me,
+  open,
+  onOpenChange,
+  onWithdrawn,
+  onSold,
+  record,
+  onRecordAgain,
+  finalFocus,
+}: {
+  view: VaultView;
+  item: OpenItem;
+  me: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** The withdrawal is confirmed (the asset is in the wallet now). */
+  onWithdrawn?: (withdrawTx: string) => void;
+  /** The sale is confirmed: both transactions, for the caller to record the exit with the relay. */
+  onSold?: (sale: { withdrawTx: string; saleTx: string; received: bigint | null }) => void;
+  /** How recording the exit stands (null: not asked yet). */
+  record?: ExitRecord | null;
+  /** Try recording again (`prompt`: the session ended, ask the wallet once more). */
+  onRecordAgain?: (prompt: boolean) => void;
+  /** Where focus goes when the dialog closes (default: back to the button that opened it). */
+  finalFocus?: RefObject<HTMLElement | null> | (() => HTMLElement | boolean | null);
+}) {
   const id = useId();
   const qc = useQueryClient();
   const tx = useTx();
@@ -72,6 +106,9 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
   const [received, setReceived] = useState<bigint | null>(null);
   const [sentMin, setSentMin] = useState<bigint | null>(null);
   const [stopped, setStopped] = useState(false);
+  /** What the vault holds after the exit, read from the chain for the receipt. */
+  const [left, setLeft] = useState<{ asset: bigint; funding: bigint } | null>(null);
+  const soldSent = useRef(false);
   const plan = useRef<StepId[]>([]);
   /** The withdrawn amount, readable in the sale's `send` before React re-renders. */
   const withdrawnRef = useRef<bigint | null>(null);
@@ -195,9 +232,12 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
     }
   }
 
+  /** Pause first when asked: a signal that lands while the owner signs cannot buy the asset back. */
+  const planOf = (): StepId[] => [...(pause && !view.paused ? (["pause"] as const) : []), "withdraw", ...(sell ? (["sell"] as const) : [])];
+
   const start = () => {
     shownRef.current = minOut !== null ? { amount, min: minOut } : null;
-    plan.current = ["withdraw", ...(sell ? (["sell"] as const) : []), ...(pause && !view.paused ? (["pause"] as const) : [])];
+    plan.current = planOf();
     setStopped(false);
     void runFrom(plan.current);
   };
@@ -207,16 +247,44 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
     tx.reset();
     void runFrom(plan.current.slice(plan.current.indexOf(failedStep)));
   };
-  /** Stop after a failed sale: the asset stays in the wallet; still pause if asked. */
+  /** Stop after a failed sale: the asset stays in the wallet (a pause asked for ran first). */
   const keepAsset = () => {
     plan.current = plan.current.filter((s) => s !== "sell");
     setStopped(true);
     setResults((r) => ({ ...r, sell: undefined }));
     tx.reset();
-    if (plan.current.includes("pause") && results.pause?.phase !== "confirmed") void runFrom(["pause"]);
   };
 
-  const steps: TxStep[] = (started ? plan.current : ["withdraw", ...(sell ? ["sell"] : []), ...(pause && !view.paused ? ["pause"] : [])]).map((s) => {
+  const withdrawSent = useRef(false);
+  useEffect(() => {
+    const w = results.withdraw;
+    if (withdrawSent.current || !onWithdrawn || w?.phase !== "confirmed" || !w.hash) return;
+    withdrawSent.current = true;
+    onWithdrawn(w.hash);
+  }, [results, onWithdrawn]);
+
+  // The sale is confirmed: hand both transactions over once, for the relay's record.
+  useEffect(() => {
+    const w = results.withdraw;
+    const sale = results.sell;
+    if (soldSent.current || !onSold || w?.phase !== "confirmed" || sale?.phase !== "confirmed" || !w.hash || !sale.hash) return;
+    soldSent.current = true;
+    onSold({ withdrawTx: w.hash, saleTx: sale.hash, received });
+  }, [results, received, onSold]);
+
+  // Once every step is done: what the vault still holds, from the chain (a signal may have bought again).
+  useEffect(() => {
+    if (!doneAll || left || !funding) return;
+    let live = true;
+    void Promise.all([chain.tokenBalance(item.asset, view.vault), chain.tokenBalance(funding, view.vault)])
+      .then(([asset, fund]) => live && setLeft({ asset, funding: fund }))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [doneAll, left, funding, item.asset, view.vault]);
+
+  const steps: TxStep[] = (started ? plan.current : planOf()).map((s) => {
     const r = results[s as StepId] ?? (tx.run?.action === s ? tx.run : undefined);
     const title =
       s === "withdraw"
@@ -234,12 +302,12 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" data-testid="exit-dialog" data-asset={item.symbol}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" data-testid="exit-dialog" data-asset={item.symbol} finalFocus={finalFocus}>
         <DialogHeader>
-          <DialogTitle>Exit {item.symbol} now</DialogTitle>
+          <DialogTitle className="text-lg leading-snug font-semibold">Exit {item.symbol} now</DialogTitle>
           <DialogDescription>
             Your vault cannot sell for you, so the exit takes {(started ? plan.current.includes("sell") : sell) ? "two signatures" : "one signature"} from your wallet
-            {(started ? plan.current.includes("pause") : pause && !view.paused) ? ", plus one to pause" : ""}.
+            {(started ? plan.current.includes("pause") : pause && !view.paused) ? ", plus one to pause copying first" : ""}.
           </DialogDescription>
         </DialogHeader>
 
@@ -318,7 +386,8 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
                 <FieldContent>
                   <FieldLabel htmlFor={`${id}-pause`}>Also pause copying</FieldLabel>
                   <FieldDescription>
-                    Copying keeps running after the exit: the leader&apos;s next signal can buy {item.symbol} again with the {fundSym} left in the vault. Pausing stops that until you resume.
+                    Copying keeps running after the exit: the leader&apos;s next signal can buy {item.symbol} again with the {fundSym} left in the vault. Pausing stops that
+                    until you resume, and it runs first, so nothing is bought back while you sign.
                   </FieldDescription>
                 </FieldContent>
               </Field>
@@ -332,18 +401,23 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
           <Alert variant="success" role="none" data-testid="exit-done" data-received={received?.toString() ?? ""} data-min-sent={sentMin?.toString() ?? ""} data-withdrawn={withdrawn?.toString() ?? ""}>
             <CircleCheckIcon aria-hidden="true" />
             <AlertTitle>{plan.current.includes("sell") ? `You sold your ${item.symbol}` : `The ${item.symbol} is in your wallet`}</AlertTitle>
-            <AlertDescription>
-              {plan.current.includes("sell")
-                ? received !== null
-                  ? `The pool paid ${formatToken(received, "detail")} ${fundSym} into your wallet (at least ${formatToken(sentMin ?? 0n, "detail")} was required).`
-                  : `The ${fundSym} is in your wallet.`
-                : stopped
-                  ? `Nothing was sold: the ${item.symbol} stays in your wallet.`
-                  : `You kept it: sell it in your wallet whenever you like.`}{" "}
-              {plan.current.includes("pause") ? "Copying is paused." : view.paused ? "" : "Copying keeps running."}
+            <AlertDescription className="flex flex-col gap-1.5">
+              <p>
+                {plan.current.includes("sell")
+                  ? received !== null
+                    ? `The pool paid ${formatToken(received, "detail")} ${fundSym} into your wallet, not the vault (at least ${formatToken(sentMin ?? 0n, "detail")} was required).`
+                    : `The ${fundSym} is in your wallet, not the vault.`
+                  : stopped
+                    ? `Nothing was sold: the ${item.symbol} stays in your wallet.`
+                    : `You kept it: sell it in your wallet whenever you like.`}{" "}
+                {plan.current.includes("pause") || view.paused ? "Copying is paused." : "Copying keeps running."}
+              </p>
+              <LeftInVault left={left} symbol={item.symbol} fundSym={fundSym} paused={plan.current.includes("pause") || view.paused} />
             </AlertDescription>
           </Alert>
         )}
+
+        {doneAll && plan.current.includes("sell") && record && <RecordLine record={record} symbol={item.symbol} copied={item.position !== null} onAgain={onRecordAgain} />}
 
         {!started && (
           <p className="flex gap-2 text-xs text-muted-foreground">
@@ -381,5 +455,51 @@ export function ExitDialog({ view, item, me, open, onOpenChange }: { view: Vault
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** What the vault still holds after the exit, and what to do with it. Nothing until it is read. */
+function LeftInVault({ left, symbol, fundSym, paused }: { left: { asset: bigint; funding: bigint } | null; symbol: string; fundSym: string; paused: boolean }) {
+  if (!left) return null;
+  return (
+    <p data-testid="exit-left" data-funding={left.funding.toString()} data-asset-left={left.asset.toString()}>
+      {left.asset > 0n && (
+        <span className="font-medium">
+          A signal bought {symbol} again while you signed: the vault holds {formatToken(left.asset, "detail")} {symbol} now.{" "}
+        </span>
+      )}
+      {left.funding > 0n
+        ? `Your vault still holds ${formatToken(left.funding, "detail")} ${fundSym}: ${paused ? "resume copying under Copying" : "copying goes on with it"}, or withdraw it under Funds.`
+        : `Your vault holds no ${fundSym} now.`}
+    </p>
+  );
+}
+
+/** How recording the sale with Sigmax's relay went. The sale itself is done whatever this says. */
+function RecordLine({ record, symbol, copied, onAgain }: { record: ExitRecord; symbol: string; copied: boolean; onAgain?: (prompt: boolean) => void }) {
+  const text: Record<ExitRecord["state"], string> = {
+    idle: "",
+    recording: "Recording the sale in your History…",
+    recorded: record.pending
+      ? `Recorded: within a minute or two History lists this ${symbol} trade as "Exited: sold from your wallet", with its result.`
+      : `Recorded: History lists this ${symbol} trade as "Exited: sold from your wallet", with its result.`,
+    unsupported: `This relay does not record exits yet, so History lists the ${symbol} as withdrawn. Your sale is done either way: the transactions above prove it.`,
+    rejected: copied
+      ? `Sigmax's relay did not record it as a sale (${record.message ?? "no reason given"}). History lists it as withdrawn; your sale is done either way.`
+      : `This ${symbol} was not from a copied trade, so History does not list it (Sigmax's relay: ${record.message ?? "no reason given"}). Your sale is done either way.`,
+    locked: "Your private session ended before the sale was recorded. Sign once more to record it in your History; your sale is done either way.",
+    failed: `The sale could not be recorded in your History yet (${record.message ?? "no answer"}). Your sale is done; try recording it again.`,
+  };
+  if (record.state === "idle") return null;
+  const again = record.state === "failed" || record.state === "locked";
+  return (
+    <div role="status" className="flex flex-col items-start gap-2 text-sm text-muted-foreground" data-testid="exit-record" data-state={record.state}>
+      <p>{text[record.state]}</p>
+      {again && onAgain && (
+        <Button size="sm" variant="outline" onClick={() => onAgain(record.state === "locked")} data-testid="exit-record-again">
+          {record.state === "locked" ? "Sign and record it" : "Record it again"}
+        </Button>
+      )}
+    </div>
   );
 }

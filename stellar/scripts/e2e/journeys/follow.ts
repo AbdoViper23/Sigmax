@@ -129,6 +129,9 @@ export const followJourney: Journey = {
     const reviewed = (await page.locator('[data-testid="review-deposit"]').innerText()).trim();
     if (reviewed !== `${DEPOSIT} USDC`) h.fail(where, `review shows a deposit of "${reviewed}"`);
     if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="review-fees"]').innerText().catch(() => ""))) h.fail(where, "review does not state the fees");
+    // Decision 8: how to leave a trade is said before signing (risk list).
+    const reviewText = (await page.locator("main").innerText()).replace(/\s+/g, " ");
+    if (!/To leave a trade, use Exit now on your vault page/.test(reviewText)) h.fail(where, "review does not say how to leave a trade (Exit now: withdraw, then sell from your wallet)");
     await both("review");
 
     // 7. Sign.
@@ -195,6 +198,7 @@ async function noWallet(h: Harness) {
   if (!(await page.locator('[data-testid="follow-needs"]').count())) h.fail(where, 'no "What you need" note for a visitor without a wallet');
   await page.locator('[data-testid="follow-continue"]').click();
   await page.locator('[data-testid="wallet-needed"]').waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "the connect panel does not say a Stellar wallet is needed"));
+  if (!/browser extension on a computer for now/.test(await page.locator('[data-testid="wallet-needed"]').innerText().catch(() => ""))) h.fail(where, "the wallet line does not say a computer is needed for now");
   const connect = page.locator('[data-testid="follow-step-1"] [data-testid="wallet-connect"]');
   await connect.scrollIntoViewIfNeeded();
   await connect.click();
@@ -202,7 +206,12 @@ async function noWallet(h: Harness) {
   await notice.waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "tapping Connect without a wallet shows nothing in the panel"));
   if (await notice.count()) {
     const text = await notice.innerText();
-    if (!/No wallet found/.test(text) || !/Install Varial/.test(text)) h.fail(where, `the inline notice reads "${text.slice(0, 120)}"`);
+    // Decision 7: on a phone, say plainly that Sigmax needs the browser extension on a computer for now.
+    const flat = text.replace(/\s+/g, " ");
+    if (!/No wallet found/.test(flat) || !/Sigmax works with the Varial \(formerly Freighter\) browser extension on a computer for now/.test(flat) || !/Open this page on a computer to follow/.test(flat))
+      h.fail(where, `the inline notice reads "${flat.slice(0, 200)}"`);
+    if (/Varial mobile app (works|is supported)/i.test(flat)) h.fail(where, "the notice claims mobile support");
+    if (!(await page.locator('[data-testid="copy-page-link"]').count())) h.fail(where, "no Copy link button to move to a computer");
     const box = await notice.boundingBox();
     const height = page.viewportSize()!.height;
     if (!box || box.y < 0 || box.y > height) h.fail(where, "the inline wallet notice is not in view after the tap");
@@ -396,15 +405,45 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   if (finishedTile && /^(\d|Latest)/.test(heading) && !heading.includes(finishedTile.replace("+", ""))) h.fail(where, `the Finished trades tile (${finishedTile}) and the heading ("${heading}") disagree`);
   if (/^\d/.test(heading) && rows === 0 && (await page.locator('[data-testid="finished-item"]').count()) === 0) h.fail(where, "a finished trades count with no rows");
   if (/average return:|ranked #\d|win rate/i.test(await page.locator("main").innerText())) h.fail(where, "the profile shows an average return, a ranking or a win rate");
-  if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]').innerText().catch(() => ""))) h.fail(where, "the trust panel does not state the fees");
+  if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]:visible').innerText().catch(() => ""))) h.fail(where, "the trust panel does not state the fees");
+  // Decision 8: the trust card says a follower can exit any trade themselves.
+  if (!/exit any trade yourself at any time: withdraw it from the vault and sell it from your own wallet \(two signatures\)/.test((await page.locator('[data-testid="trust-panel"]:visible').innerText().catch(() => "")).replace(/\s+/g, " ")))
+    h.fail(where, "the trust card does not say how to exit a trade");
+  // Decision 6: finished trades come before the signal list.
+  const fin = await page.locator('[data-testid="trade-list"]').boundingBox();
+  const sig = await page.locator('[data-testid="signal-list"]').boundingBox();
+  if (!fin || !sig || fin.y > sig.y) h.fail(where, "finished trades are not above the signal list");
+  // Decision 9: each finished trade names its signals; the table shows on a desktop; results say the fee.
+  const finishedShown = (await page.locator('[data-testid="finished-row"]:visible, [data-testid="finished-item"]:visible').count()) > 0;
+  if (finishedShown) {
+    if ((page.viewportSize()?.width ?? 0) >= 1280 && (await page.locator('[data-testid="finished-row"]:visible').count()) === 0) h.fail(where, "the finished trades table does not show at 1280 px");
+    if ((await page.locator('[data-testid="finished-signals"]:visible').count()) === 0) h.fail(where, "finished trades do not name their signals");
+    if (!/Results include the pool's/.test(await page.locator('[data-testid="finished-trades"]').innerText().catch(() => ""))) h.fail(where, "finished trades do not say results include the pool fee");
+    const link = page.locator('[data-testid="finished-signals"]:visible [data-testid="signal-jump-link"]').first();
+    if (await link.count()) {
+      const seq = (await link.innerText()).trim();
+      await link.click();
+      const target = page.locator(`#signal-${seq}`);
+      await page.waitForFunction((id) => document.activeElement?.id === id, `signal-${seq}`, { timeout: 5_000 }).catch(() => h.fail(where, `the Signal ${seq} link does not bring its row into focus`));
+      if ((await target.getAttribute("data-marked")) !== "true") h.fail(where, `the Signal ${seq} row is not marked after the jump`);
+      await page.evaluate(() => window.scrollTo(0, 0));
+    }
+  } else {
+    const resultsNote = await page.locator('[data-testid="results-note"]').innerText().catch(() => "");
+    if (/below shows its result/.test(resultsNote)) h.fail(where, `"${resultsNote}" while no trade has finished`);
+  }
 }
 
-/** On a phone the trust card comes right after the stats, before the signal list. */
+/** On a phone: stats, the Copy card, finished trades, the trust card, then the signal list (decision 6). */
 async function checkTrustFirstOnPhones(h: Harness, page: Page) {
   await page.setViewportSize({ width: 390, height: HEIGHT[390] });
-  const trust = await page.locator('[data-testid="trust-panel"]').boundingBox();
+  await page.waitForTimeout(300);
+  const trust = await page.locator('[data-testid="trust-panel"]:visible').boundingBox();
   const signals = await page.locator('[data-testid="signal-list"]').boundingBox();
+  const finished = await page.locator('[data-testid="trade-list"]').boundingBox();
+  const stats = await page.locator('[data-testid="leader-stats"]').boundingBox();
   if (!trust || !signals || trust.y > signals.y) h.fail("follow profile 390px", "the trust card is not above the signal list on phones");
+  if (!stats || !finished || !trust || !(stats.y < finished.y && finished.y < trust.y)) h.fail("follow profile 390px", "phones do not read stats, finished trades, then the trust card");
   const shownSignals = await page.locator('[data-testid="signal-row"]:visible').count();
   if (shownSignals > 3) h.fail("follow profile 390px", `${shownSignals} signal rows shown before "Show all" (expected at most 3)`);
   await page.setViewportSize({ width: 1280, height: HEIGHT[1280] });
