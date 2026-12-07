@@ -2,11 +2,13 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 /*
- * Sigmax design system (light theme only).
+ * Sigmax design system (light and dark themes).
  *
  * Ported from the Story/Flare-era app (apps/web/src/styles.css): near-black ink on ivory, one emerald
- * accent, AA-tuned status hues and the aurora hero. The chain-* venue tokens of that app (Story,
+ * accent, AA-tuned status hues and the aurora hero. The `.dark` block re-tunes every token. The chain-* venue tokens of that app (Story,
  * Arbitrum, Flare, Hyperliquid) are gone; the arbitrum blue survives as `--info`, with its measured
  * contrast. All colours are oklch.
  *
@@ -128,6 +130,43 @@
   --aurora-2: oklch(0.64 0.11 235); /* Stellar-night blue */
   --aurora-3: oklch(0.58 0.12 185); /* teal */
   --aurora-opacity: 0.22;
+}
+
+/* Dark theme: applied by the `dark` class on <html>. Every colour token of :root is redefined here
+   (the aurora hues are decoration and keep their light values under a lower opacity). Contrast is
+   asserted by test/theme.test.ts. */
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.165 0.008 250);
+  --foreground: oklch(0.93 0.006 250);
+  --card: oklch(0.205 0.01 250);
+  --card-foreground: oklch(0.93 0.006 250);
+  --popover: oklch(0.225 0.011 250);
+  --popover-foreground: oklch(0.93 0.006 250);
+  --primary: oklch(0.8 0.15 165);
+  --primary-hover: oklch(0.86 0.14 165);
+  --primary-foreground: oklch(0.18 0.03 165);
+  --secondary: oklch(0.245 0.012 250);
+  --secondary-foreground: oklch(0.93 0.006 250);
+  --muted: oklch(0.245 0.012 250);
+  --muted-foreground: oklch(0.71 0.02 250);
+  --accent: oklch(0.28 0.045 165);
+  --accent-foreground: oklch(0.9 0.09 165);
+  --destructive: oklch(0.55 0.2 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.3 0.014 250);
+  --input: oklch(0.3 0.014 250);
+  --ring: oklch(0.8 0.15 165);
+  --success: oklch(0.8 0.16 155);
+  --warning: oklch(0.82 0.13 80);
+  --danger: oklch(0.75 0.16 22);
+  --info: oklch(0.77 0.11 240);
+  --chart-1: oklch(0.8 0.15 165);
+  --chart-2: oklch(0.77 0.11 240);
+  --chart-3: oklch(0.75 0.14 290);
+  --chart-4: oklch(0.82 0.13 80);
+  --chart-5: oklch(0.75 0.16 22);
+  --aurora-opacity: 0.16;
 }
 
 @layer base {

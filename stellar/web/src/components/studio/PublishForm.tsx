@@ -216,7 +216,7 @@ export function PublishForm({
             <p className="text-sm text-muted-foreground">This signal is published. The form opens again for a new one.</p>
           </>
         ) : (
-          <Button type="submit" size="lg" className="h-11 w-full text-base hover:bg-[oklch(0.47_0.12_165)]" disabled={busy || disabled} data-testid="publish-submit">
+          <Button type="submit" size="lg" className="h-11 w-full text-base hover:bg-primary-hover" disabled={busy || disabled} data-testid="publish-submit">
             {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <SendIcon data-icon="inline-start" aria-hidden="true" />}
             {busy ? "Publishing…" : `Seal and publish ${isClose ? "close" : "entry"}`}
           </Button>
