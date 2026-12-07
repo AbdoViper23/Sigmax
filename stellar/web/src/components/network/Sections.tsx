@@ -1,5 +1,5 @@
 import { MAX_SLIPPAGE_BPS } from "@sigmax/stellar-client";
-import { CircleAlertIcon, HourglassIcon } from "lucide-react";
+import { HourglassIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Address } from "@/components/sigmax/Address";

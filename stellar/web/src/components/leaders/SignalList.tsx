@@ -2,7 +2,6 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { MoreButton } from "@/components/sigmax/TradeTable";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,8 +49,9 @@ export function SignalJumpLink({ address, seq, children, className }: { address:
  * empty bar, and the reasons vaults recorded where the relay ran it.
  *
  * No success rate (decision 4): a vault that skips a signal by its own rules has not missed it.
- * The heading says "Latest 20 of 26 signals" when `total` (the relay's `signalsTotal`, else the
- * leader's signal count) is more than the list holds, and "all" only when it is not.
+ * The heading is `heading` when given (the profile says "Latest signals" or "All signals"; its
+ * Signals tab's badge owns the count), else counted ("Latest 20 of 26 signals"). `total` (the
+ * relay's `signalsTotal`, else the leader's signal count) decides whether "Show all" may be said.
  */
 export function SignalList({
   signals,
@@ -277,5 +277,51 @@ export function SignalRow({
         </dd>
       </dl>
     </li>
+  );
+}
+
+/**
+ * "Show 40 more" (or "Show all 12" when every item is here), worded for each layout, and only in
+ * a layout that hides rows; "Show fewer" once open. Says "all" only when the list is complete.
+ */
+function MoreButton({
+  count,
+  wideLimit,
+  narrowLimit,
+  all,
+  expanded,
+  onToggle,
+  "data-testid": testId,
+}: {
+  count: number;
+  wideLimit?: number;
+  narrowLimit?: number;
+  /** Every item exists in the list (none left on the relay). */
+  all: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  "data-testid"?: string;
+}) {
+  const hiddenWide = wideLimit === undefined ? 0 : Math.max(0, count - wideLimit);
+  const hiddenNarrow = narrowLimit === undefined ? 0 : Math.max(0, count - narrowLimit);
+  if (hiddenWide === 0 && hiddenNarrow === 0) return null;
+  const more = (n: number) => (all ? `Show all ${count.toLocaleString("en-US")}` : `Show ${n.toLocaleString("en-US")} more`);
+  return (
+    <Button
+      variant="outline"
+      className={cn("self-start", hiddenWide === 0 && "md:hidden", hiddenNarrow === 0 && "max-md:hidden")}
+      onClick={onToggle}
+      aria-expanded={expanded}
+      data-testid={testId}
+    >
+      {expanded ? (
+        "Show fewer"
+      ) : (
+        <>
+          <span className="md:hidden">{more(hiddenNarrow)}</span>
+          <span className="max-md:hidden">{more(hiddenWide)}</span>
+        </>
+      )}
+    </Button>
   );
 }

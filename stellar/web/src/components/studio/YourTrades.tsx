@@ -14,7 +14,6 @@ import { lockLeader, type SignalNote } from "@/lib/notebook";
 import { assetSymbol, fundingSymbol, sharedFeeText, splitFinished, useLeaderPositions, type Holdings, type LeaderPosition } from "@/lib/positions";
 import type { Session } from "@/lib/session";
 import type { IndexWait, PrivateViewState, TradeClosing } from "@/lib/studio";
-import { cn } from "@/lib/utils";
 
 import { OpenTradeCard } from "./OpenTradeCard";
 

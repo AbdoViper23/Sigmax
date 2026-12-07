@@ -10,7 +10,6 @@ import { SiteFooter } from "@/components/sigmax/SiteFooter";
 import { SiteHeader } from "@/components/sigmax/SiteHeader";
 import { EmptyState, ErrorState } from "@/components/sigmax/states";
 import { WalletNotice } from "@/components/sigmax/WalletNotice";
-import { Button } from "@/components/ui/button";
 import { NARROW, useMediaQuery } from "@/lib/media";
 import { pageTitle, SITE_TITLE } from "@/lib/meta";
 
