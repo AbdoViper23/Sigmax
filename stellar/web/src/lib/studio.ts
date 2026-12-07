@@ -19,7 +19,7 @@
 
 import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { REASON_TEXT, reasonText } from "./copy";
 import { chain, deployment, SHARE_ORIGIN } from "./deployment";
@@ -633,21 +633,7 @@ export function usePrivateView(session: Pick<Session, "status" | "start">, noteb
 
 // -- layout --------------------------------------------------------------------------------------
 
-/** True while `query` matches (for example `(min-width: 64rem)`, Tailwind's `lg`); false without `matchMedia`. */
-export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const m = typeof window !== "undefined" && window.matchMedia ? window.matchMedia(query) : null;
-      m?.addEventListener("change", onChange);
-      return () => m?.removeEventListener("change", onChange);
-    },
-    () => (typeof window !== "undefined" && window.matchMedia ? window.matchMedia(query).matches : false),
-    () => false,
-  );
-}
-
-/** Tailwind's `lg` breakpoint: the studio's two-column layout. */
-export const WIDE = "(min-width: 64rem)";
+export { useMediaQuery, WIDE } from "@/lib/media";
 
 // -- the publish run -----------------------------------------------------------------------------
 

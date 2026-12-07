@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
+import { ChevronDownIcon } from "lucide-react";
 
 import { Card, CardAction, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
 /**
@@ -14,6 +16,7 @@ export function Section({
   children,
   className,
   id,
+  collapsible,
   ...rest
 }: {
   title: ReactNode;
@@ -22,8 +25,35 @@ export function Section({
   children: ReactNode;
   className?: string;
   id?: string;
+  /** Folds the content behind the header; `summary` stays visible at the right of the header. */
+  collapsible?: { defaultOpen: boolean; summary?: ReactNode };
 } & { "data-testid"?: string }) {
   const headingId = id ? `${id}-title` : undefined;
+  if (collapsible) {
+    return (
+      <Collapsible defaultOpen={collapsible.defaultOpen} render={<Card id={id} aria-labelledby={headingId} role={id ? "region" : undefined} className={cn("gap-4", className)} data-testid={rest["data-testid"]} />}>
+        <CardHeader>
+          <CollapsibleTrigger
+            data-testid={id ? `${id}-toggle` : undefined}
+            className="group col-span-full flex w-full items-center justify-between gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <h2 id={headingId} className="text-base leading-normal font-semibold">
+              {title}
+            </h2>
+            <span className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
+              {collapsible.summary}
+              <ChevronDownIcon className="size-4 transition-transform group-data-[panel-open]:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+            </span>
+          </CollapsibleTrigger>
+          {description && <CardDescription>{description}</CardDescription>}
+          {action && <CardAction>{action}</CardAction>}
+        </CardHeader>
+        <CollapsibleContent hiddenUntilFound>
+          <CardContent className="gap-4">{children}</CardContent>
+        </CollapsibleContent>
+      </Collapsible>
+    );
+  }
   return (
     <Card id={id} aria-labelledby={headingId} role={id ? "region" : undefined} className={cn("gap-4", className)} data-testid={rest["data-testid"]}>
       <CardHeader>
