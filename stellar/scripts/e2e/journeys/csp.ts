@@ -107,6 +107,8 @@ export const cspJourney: Journey = {
     await page.goto(`${h.baseUrl}/`, { waitUntil: "domcontentloaded" });
     await page.locator("main h1").first().waitFor({ timeout: 30_000 });
     if (!(await page.evaluate(() => document.documentElement.classList.contains("dark")))) h.fail(where, "<html> has no dark class on first load");
+    const themeColor = await page.evaluate(() => document.querySelector('meta[name="theme-color"]')?.getAttribute("content"));
+    if (themeColor !== "#0c0f12") h.fail(where, `theme-color is ${themeColor} on a dark first load`);
     const found = (await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations)) ?? [];
     for (const v of found) h.fail(where, `CSP violation: ${v}`);
     await dark.close();
