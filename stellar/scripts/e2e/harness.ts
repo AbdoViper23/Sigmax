@@ -57,8 +57,8 @@ export class Harness {
   }
 
   /** A fresh context at `width`, with reduced motion so screenshots show end states. */
-  async context(width: Width, opts: { wallet: boolean; walletNetwork?: string }): Promise<BrowserContext> {
-    const ctx = await this.browser.newContext({ viewport: { width, height: HEIGHT[width] }, reducedMotion: "reduce", deviceScaleFactor: 1 });
+  async context(width: Width, opts: { wallet: boolean; walletNetwork?: string; colorScheme?: "light" | "dark" }): Promise<BrowserContext> {
+    const ctx = await this.browser.newContext({ viewport: { width, height: HEIGHT[width] }, reducedMotion: "reduce", colorScheme: opts.colorScheme ?? "light", deviceScaleFactor: 1 });
     if (opts.wallet) await installWalletBridge(ctx, this.wallet, opts.walletNetwork, (m) => this.signedMessages.push(m.split("\n")[0] ?? ""));
     return ctx;
   }

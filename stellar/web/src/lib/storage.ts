@@ -19,6 +19,8 @@ export const storageKeys = {
   walletId: "sigmax.wallet.id",
   /** The address that wallet shared, for wallets that cannot be asked again without a prompt. */
   walletAddress: "sigmax.wallet.address",
+  /** The theme the user chose ("light" or "dark"); absent means follow the system. */
+  theme: "sigmax.theme",
 } as const;
 
 export function loadList<T>(key: string): T[] {

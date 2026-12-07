@@ -8,6 +8,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 
 import { NetworkStatusPill } from "./NetworkStatusPill";
 import { SigmaxMark } from "./SigmaxMark";
+import { ThemeToggle } from "./ThemeToggle";
 import { WalletButton } from "./WalletButton";
 
 /** Primary navigation, in reading order: find a leader, your vaults, publish, verify. */
@@ -43,6 +44,7 @@ export function SiteHeader() {
 
         <div className="ml-auto flex items-center gap-2">
           <NetworkStatusPill className="hidden lg:inline-flex" />
+          <ThemeToggle />
           <WalletButton compact />
 
           <Sheet open={open} onOpenChange={setOpen}>

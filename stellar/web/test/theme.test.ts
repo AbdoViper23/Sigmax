@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { contrast, tint, tokens } from "./helpers/contrast";
+import { resolveTheme } from "../src/lib/theme";
+import { storageKeys } from "../src/lib/storage";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 // Aurora hues are decoration under their own opacity token, not text colours.
@@ -34,5 +36,18 @@ describe("dark theme", () => {
   it("defines every colour token :root defines", () => {
     const dark = Object.keys(colours(".dark"));
     expect(Object.keys(colours(":root")).filter((k) => !dark.includes(k))).toEqual([]);
+  });
+});
+
+describe("theme choice", () => {
+  it("a stored choice wins, anything else follows the system", () => {
+    expect(resolveTheme("dark", false)).toBe("dark");
+    expect(resolveTheme("light", true)).toBe("light");
+    expect(resolveTheme(null, true)).toBe("dark");
+    expect(resolveTheme("x", false)).toBe("light");
+  });
+  it("the init script reads the same storage key as the app", () => {
+    const init = readFileSync(new URL("../public/theme-init.js", import.meta.url), "utf8");
+    expect(init).toContain(storageKeys.theme);
   });
 });

@@ -98,5 +98,17 @@ export const cspJourney: Journey = {
       }
       await ctx.close();
     }
+
+    // First load in the dark theme: the external init script sets the class, and the CSP allows it.
+    const dark = await h.context(1280, { wallet: false, colorScheme: "dark" });
+    await dark.addInitScript({ content: RECORD_VIOLATIONS });
+    const where = "csp 1280px dark first load";
+    const page = await h.page(dark, () => where);
+    await page.goto(`${h.baseUrl}/`, { waitUntil: "domcontentloaded" });
+    await page.locator("main h1").first().waitFor({ timeout: 30_000 });
+    if (!(await page.evaluate(() => document.documentElement.classList.contains("dark")))) h.fail(where, "<html> has no dark class on first load");
+    const found = (await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations)) ?? [];
+    for (const v of found) h.fail(where, `CSP violation: ${v}`);
+    await dark.close();
   },
 };

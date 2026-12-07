@@ -189,6 +189,7 @@ export const routesJourney: Journey = {
         await ctx.close();
       }
     }
+    await darkPass(h);
     await focusNotObscured(h);
     await reflow320(h);
     await guestVaultPrivacy(h);
@@ -198,6 +199,21 @@ export const routesJourney: Journey = {
     await headerContrast(h);
   },
 };
+
+/** Every route again at 1280 px in the dark theme (the system asks for it): the class is set, axe finds no contrast issue. */
+async function darkPass(h: Harness) {
+  const ctx = await h.context(1280, { wallet: false, colorScheme: "dark" });
+  let where = "";
+  const page = await h.page(ctx, () => where);
+  for (const r of ROUTES) {
+    where = `dark 1280px ${r.path}`;
+    await visit(h, page, r, where, "guest");
+    if (!(await page.evaluate(() => document.documentElement.classList.contains("dark")))) h.fail(where, "<html> has no dark class");
+    await h.checkA11y(page, where);
+    await h.shot(page, `dark-1280-${r.slug}`);
+  }
+  await ctx.close();
+}
 
 /** As long as a `home_domain` can be (32 characters), so the layouts are checked at their worst. */
 const STUB_DOMAIN = "trading-desk.long-domain-name.io";
