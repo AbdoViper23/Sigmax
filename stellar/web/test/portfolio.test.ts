@@ -8,7 +8,9 @@ import { formatToken } from "@/lib/format";
 import {
   awaitSummaryChange,
   combinedNetDeposited,
+  allocation,
   entriesLast24h,
+  limitUsage,
   fetchVaultOutcomes,
   fetchVaultSummary,
   formatDateTimeZone,
@@ -101,6 +103,31 @@ describe("vault status", () => {
     expect(entriesLast24h(recent, NOW)).toEqual({ count: 1, usd: 5n * U });
     const at = (s: number) => new Date((NOW - s) * 1000).toISOString();
     expect(tradesLast24h([{ at: at(60) }, { at: at(DAY_SECS + 60) }], NOW * 1000)).toBe(1);
+  });
+});
+
+describe("limit usage and allocation", () => {
+  const limits = { maxDailyTrades: 11, maxDailyUsd: 2_000_000_000n };
+  it("measures the rolling 24 h limits", () => {
+    const recent = Array.from({ length: 10 }, (_, i) => ({ timestamp: BigInt(NOW - 100 - i), usd: 27_380_000n }));
+    recent.push({ timestamp: BigInt(NOW - DAY_SECS - 1), usd: 900_000_000n });
+    const u = limitUsage(recent, limits, NOW);
+    expect(u.buys).toEqual({ used: 10, max: 11, ratio: 10 / 11, near: true });
+    expect(u.usd.used).toBe(273_800_000n);
+    expect(u.usd.ratio).toBeCloseTo(0.1369, 4);
+    expect(u.usd.near).toBe(false);
+  });
+  it("a zero limit gives ratio 1", () => {
+    const u = limitUsage([], { maxDailyTrades: 0, maxDailyUsd: 0n }, NOW);
+    expect(u.buys.ratio).toBe(1);
+    expect(u.usd.ratio).toBe(1);
+  });
+  it("splits an allocation, dropping zero parts", () => {
+    const a = allocation([{ symbol: "USDC", usd: 122_000_000n }, { symbol: "XLM", usd: 40_700_000n }, { symbol: "X", usd: 0n }]);
+    expect(a.map((p) => p.symbol)).toEqual(["USDC", "XLM"]);
+    expect(a[0]!.share).toBeCloseTo(0.7498, 4);
+    expect(a[0]!.share + a[1]!.share).toBeCloseTo(1, 10);
+    expect(allocation([])).toEqual([]);
   });
 });
 

@@ -4,7 +4,7 @@
  * owner validation that never clamps. Failed writes are described by `lib/tx.ts`.
  */
 
-import { swapArgs, type AssetConfig, type TradeMark, type VaultCheck } from "@sigmax/stellar-client";
+import { swapArgs, type AssetConfig, type Policy, type TradeMark, type VaultCheck } from "@sigmax/stellar-client";
 import { Address, nativeToScVal, type xdr } from "@stellar/stellar-sdk";
 import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -96,6 +96,31 @@ export function vaultStatus(view: VaultView, check: VaultCheck | undefined, now 
 export function entriesLast24h(recent: TradeMark[], now = nowSecs()): { count: number; usd: bigint } {
   const live = recent.filter((m) => Number(m.timestamp) > now - DAY_SECS);
   return { count: live.length, usd: live.reduce((a, m) => a + m.usd, 0n) };
+}
+
+export interface LimitUsage {
+  buys: { used: number; max: number; ratio: number; near: boolean };
+  usd: { used: bigint; max: bigint; ratio: number; near: boolean };
+}
+
+const NEAR_LIMIT = 0.8;
+
+/** What the vault used of its rolling 24 h limits. `near` from 80%. A zero limit gives ratio 1. The ratio is not clamped. */
+export function limitUsage(recent: TradeMark[], policy: Pick<Policy, "maxDailyTrades" | "maxDailyUsd">, now = nowSecs()): LimitUsage {
+  const { count, usd } = entriesLast24h(recent, now);
+  const buys = policy.maxDailyTrades === 0 ? 1 : count / policy.maxDailyTrades;
+  const dollars = policy.maxDailyUsd === 0n ? 1 : Number((usd * 10n ** 9n) / policy.maxDailyUsd) / 1e9;
+  return {
+    buys: { used: count, max: policy.maxDailyTrades, ratio: buys, near: buys >= NEAR_LIMIT },
+    usd: { used: usd, max: policy.maxDailyUsd, ratio: dollars, near: dollars >= NEAR_LIMIT },
+  };
+}
+
+/** Each part's share of the total, in the order given; zero parts dropped; [] when the total is 0. */
+export function allocation(parts: readonly { symbol: string; usd: bigint }[]): { symbol: string; share: number }[] {
+  const total = parts.reduce((a, p) => a + p.usd, 0n);
+  if (total <= 0n) return [];
+  return parts.filter((p) => p.usd > 0n).map((p) => ({ symbol: p.symbol, share: Number(p.usd) / Number(total) }));
 }
 
 /** Copied trades (entries and exits) closed within the last 24 hours. `at` is ISO-8601. */
