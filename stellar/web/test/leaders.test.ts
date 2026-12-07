@@ -14,6 +14,7 @@ import {
   signalOutcome,
   signalReasons,
   signalScale,
+  signalStrip,
   signalsHeading,
   sortLeaders,
   tradeSignalLabel,
@@ -117,6 +118,19 @@ describe("signals", () => {
     expect(signalOutcome(signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { reasons: { no_balance: 1 } })).headline).toBe("The vault held none to sell");
     // Not a copy that was not made.
     expect(notCopied([close])).toBeNull();
+  });
+
+  it("lists signals oldest first, copied when any vault copied", () => {
+    const list = [
+      signal({ submitted: 1, skipped: 0, failed: 0, source: "relay" }, { seq: 3 }),
+      signal({ submitted: 0, skipped: 1, failed: 0, source: "relay" }, { seq: 2 }),
+      signal({ submitted: 0, skipped: null, failed: null, source: "chain" }, { seq: 1 }),
+    ];
+    expect(signalStrip(list)).toEqual([
+      { seq: 1, copied: false },
+      { seq: 2, copied: false },
+      { seq: 3, copied: true },
+    ]);
   });
 
   it("fills a relay-run row's bar against its own vaults, a chain-only row against the list (round 4)", () => {

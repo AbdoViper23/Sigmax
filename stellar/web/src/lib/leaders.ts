@@ -210,6 +210,11 @@ export function signalScale(signals: readonly LeaderSignal[]): number {
   return Math.max(1, ...signals.map((s) => s.vaults.submitted + (s.vaults.skipped ?? 0) + (s.vaults.failed ?? 0)));
 }
 
+/** One square per signal, oldest first (the list is newest first): copied by at least one vault or not. */
+export function signalStrip(signals: readonly LeaderSignal[]): { seq: number; copied: boolean }[] {
+  return signals.map((s) => ({ seq: s.seq, copied: !signalOutcome(s).zero })).reverse();
+}
+
 // -- trades --------------------------------------------------------------------------------------
 
 /**
