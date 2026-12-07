@@ -1,0 +1,68 @@
+[package]
+name = "sigmax-enclave"
+description = "Sigmax enclave service: decrypts sealed leader signals, sizes each follower's trade and signs vault swap authorizations."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/AbdoViper23/Sigmax"
+publish = false
+
+[lib]
+name = "sigmax_enclave"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sigmax-enclave"
+path = "src/main.rs"
+
+[dependencies]
+# Signal decryption: go-ethereum-compatible ECIES over secp256k1, the scheme the
+# browser sealer (packages/enclave-crypto) already implements and tests.
+# 0.14: 0.13 pulled in crypto-bigint 0.5, whose constant-time operations were not (RUSTSEC-2026-0387).
+k256 = { version = "0.14", features = ["ecdh"] }
+aes = "0.8.4"
+ctr = "0.9.2"
+hmac = "0.12.1"
+sha2 = "0.10.9"
+# Swap authorization signing.
+ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
+rand = "0.8.5"
+# `derive` gives the decrypted signal `ZeroizeOnDrop`.
+zeroize = { version = "1.8", features = ["derive"] }
+# Soroban authorization payload (same XDR crate version as soroban-sdk 29).
+# `base64`: chain reads send and receive XDR as base64 (Stellar RPC's wire format).
+stellar-xdr = { version = "28.0.0", default-features = false, features = ["std", "base64"] }
+stellar-strkey = "0.0.16"
+ethnum = "1.5.3"
+# Service plumbing, kept small on purpose: this code moves into an attested
+# confidential VM in Tranche 2, so every dependency is part of the TCB.
+tiny_http = "0.12.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4.3"
+thiserror = "2"
+# Chain reads (Stellar RPC, JSON-RPC over HTTPS, `chain`). ureq is a small
+# blocking client: no async runtime, no URL crate, no cookies, no compression.
+# Its TLS is rustls with the Mozilla roots compiled in (webpki-roots), so the
+# enclave does not trust the host's CA store.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# Named only to pick ring as rustls' crypto provider instead of the default
+# aws-lc-rs, a far larger library that needs cmake to build.
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+tempfile = "3"
+# Interop test: the enclave's authorization runs through the real vault contract.
+soroban-sdk = { version = "29.0.1", features = ["testutils"] }
+sigmax-types = { path = "../contracts/types" }
+sigmax-vault = { path = "../contracts/vault" }
+sigmax-signal-registry = { path = "../contracts/signal-registry" }
+sigmax-enclave-registry = { path = "../contracts/enclave-registry" }
+sigmax-test-mocks = { path = "../contracts/test-mocks" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+# Arithmetic the code missed must panic (and be answered with a 500), never
+# wrap into a trade computed from a wrong number.
+overflow-checks = true

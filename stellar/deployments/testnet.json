@@ -1,0 +1,44 @@
+{
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "deployedAt": "2026-12-06T16:43:16Z",
+  "admin": "GBHR6NSBSR36O5ZT3QEE42YY5I26KIV24KEQJAIU75OYAO6BAKRSN5QO",
+  "timelockSecs": 60,
+  "contracts": {
+    "signalRegistry": "CB6QQMGGQB775GZVLW3SPGNXNXRLSQXRE36EICLMFGFAORW2JVFLWG6C",
+    "enclaveRegistry": "CA7LKZFSGYVV3VFL4S7N6FMQPRMLOIVJXNJ6QS77HKTNC3ZM7LGEKMZV",
+    "vaultFactory": "CCKUVEBZVESWSLUD2DSOOLS5FGBASH6IJLWTV3LUFZLHYFLKSNBQZ7OY"
+  },
+  "wasm": {
+    "signalRegistry": "8c05adafb16099158d3db89671dc5b292449898c118c8d9354edd74de70b1f29",
+    "enclaveRegistry": "6aef70e69c77538969fe1595775b8f98d50c4abc4fc4411376ec0b314ae42073",
+    "vault": "f3fe22e58f7ecba062308a62836965cb71152a5f5a16bed3db04a2aeac78a022",
+    "vaultFactory": "3e8b326af05a89a0274908c8270a34601d446c03170571f6f6a3a288242473d8"
+  },
+  "oracle": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+  "assets": {
+    "USDC": {
+      "token": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "code": "USDC",
+      "issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+      "decimals": 7
+    },
+    "XLM": {
+      "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "code": "native",
+      "decimals": 7
+    }
+  },
+  "venues": [
+    {
+      "dex": "aquarius",
+      "pool": "CDVB6O3WX24AAZ77SQRN52ABU4ECB66N36FG5BFVPTV54DPG3V6MOTOD",
+      "tokens": [
+        "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+      ],
+      "feeBps": 100
+    }
+  ]
+}

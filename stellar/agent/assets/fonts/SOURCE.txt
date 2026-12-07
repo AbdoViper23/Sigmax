@@ -1,0 +1,14 @@
+IBM Plex Sans, static TTF instances, used by the relay to render share images (src/og-image.ts).
+
+Source: IBM's official IBM Plex repository, release tag @ibm/plex-sans@2.0.0
+  https://raw.githubusercontent.com/IBM/plex/%40ibm/plex-sans%402.0.0/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf
+  https://raw.githubusercontent.com/IBM/plex/%40ibm/plex-sans%402.0.0/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-SemiBold.ttf
+  https://raw.githubusercontent.com/IBM/plex/%40ibm/plex-sans%402.0.0/packages/plex-sans/LICENSE.txt (saved as OFL.txt)
+
+License: SIL Open Font License 1.1 (OFL.txt). Copyright 2017 IBM Corp. with Reserved Font Name "Plex".
+The files are unmodified.
+
+sha256:
+  b47ebd72b5ce53b60f909033ff84d6fc12358cc147e2981f8c321ad3f36246b6  IBMPlexSans-Regular.ttf
+  c51119b25f4a296da2b66edf3201b9aa1735091ed7efc1fca0313346f3851a4d  IBMPlexSans-SemiBold.ttf
+  7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da  OFL.txt

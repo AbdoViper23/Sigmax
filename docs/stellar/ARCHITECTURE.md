@@ -2,13 +2,17 @@
 
 Abdelrahman Ahmed · November 2026 · SCF #46 Build Award submission
 
-> **Status: planned work.** Nothing in this document is deployed on Stellar yet. There is no Stellar
-> code in this repo, no Testnet deployment and no users. Everything below describes what the SCF #46
-> award will build. The Story and Flare code elsewhere in this repo are earlier prototypes, kept as
-> history (see [Prototype history](#prototype-history-and-what-carries-over)).
+> **Status: Tranche 1 MVP running on Testnet (2026-11-19).** The follower vault, the Signal Registry, the
+> Enclave Registry (in its Tranche 1 form), the vault factory, the software-mode enclave, the relayer and
+> the web app are in [`stellar/`](../../stellar/README.md), deployed on Testnet, and have executed
+> enclave-authorized entry and close swaps on Aquarius. Hardware attestation, the leader public record,
+> the Subscription contract and Mainnet are still planned work. Where the build refined this design,
+> [decisions.md](decisions.md) records how and why. The Story and Flare code elsewhere in this repo are
+> earlier prototypes, kept as history (see [Prototype history](#prototype-history-and-what-carries-over)).
 
 Related: [Stellar integrations](integrations.md) ·
-[ADR 0001: smart-account vaults and Aquarius first](adr/0001-smart-account-vaults-and-aquarius-first.md)
+[ADR 0001: smart-account vaults and Aquarius first](adr/0001-smart-account-vaults-and-aquarius-first.md) ·
+[Tranche 1 build decisions](decisions.md)
 
 ## Overview
 
@@ -49,7 +53,7 @@ flowchart TB
   SR -- events --> IX
 ```
 
-The enclave is the only component that sees plaintext. The relayer and relay are untrusted: they move ciphertext and signed intents, and every vault re-checks each intent on-chain.
+The enclave is the only component that sees plaintext. The relayer and relay are untrusted: they move ciphertext and signed intents, and every vault re-checks each intent on-chain. *Tranche 1 build:* the enclave already reads chain state from Stellar RPC itself, so the relayer cannot change a trade; it still sees each signed plan before the chain does ([decisions.md](decisions.md), D13; [ADR 0002](adr/0002-who-submits-the-swap.md)).
 
 ## Follower vault (Soroban smart account)
 
@@ -88,16 +92,18 @@ SwapIntent {
 4. The signal commitment exists in the Signal Registry, so every trade ties to a signal published before execution.
 5. The authorization contexts match the intent exactly. The vault walks the full context tree (vault → router or pool → token `transfer`) and rejects any context that is not the expected swap call with the expected arguments. A signed intent cannot be reused to authorize a transfer to any other address.
 
+*Tranche 1 build:* the enclave signs `SIGMAX/swap/v1 ‖ payload ‖ signal ‖ expires_at_ledger`, where `payload` is the Soroban authorization payload. The payload already commits to the network, the nonce and the invocation tree, so the vault reads vault, venue, assets and amounts from the authorization contexts rather than from copies in the signature. The nonce is Soroban's own address-credential nonce, which the host stores as a temporary entry until the signature expires. The vault also allows only one trade per signal ([decisions.md](decisions.md), D2 and D3).
+
 `min_amount_out` is passed to the pool call (the `out_min` argument of the Aquarius `swap` function), so the swap reverts on-chain if the price moved past the follower's slippage limit. Withdrawals, policy changes and signer changes require the owner signature only. The enclave key can never move funds out of the vault except through an approved swap, and swap output always returns to the vault.
 
-We will build on the [OpenZeppelin Stellar smart-account and policy contracts](https://docs.openzeppelin.com/stellar-contracts/accounts/smart-account) where they fit, rather than writing auth from scratch. Their model (signers, context rules, policies) maps onto the two signers above. The swap check itself will be a Sigmax policy that reads the call arguments of each context, because a threshold policy that does not inspect the context would grant the enclave key every function of an allowlisted contract. We will pin an audited release of the library and track its security advisories.
+We will build on the [OpenZeppelin Stellar smart-account and policy contracts](https://docs.openzeppelin.com/stellar-contracts/accounts/smart-account) where they fit, rather than writing auth from scratch. Their model (signers, context rules, policies) maps onto the two signers above. The swap check itself will be a Sigmax policy that reads the call arguments of each context, because a threshold policy that does not inspect the context would grant the enclave key every function of an allowlisted contract. We will pin an audited release of the library and track its security advisories. *Tranche 1 build:* the OZ contracts did not fit (one external signer, a custom argument check, and OZ 0.8 pins an older soroban-sdk), so the vault's `__check_auth` is purpose-built; owners act through `require_auth`, which also covers passkey wallets ([decisions.md](decisions.md), D1).
 
 ## Signal lifecycle
 
 A signal will travel from the leader's screen to every follower's swap in seven steps, and the plaintext will exist only in the leader's browser and inside the enclave.
 
 1. **Write.** The leader enters pair, side, size, entry, take profit and stop loss in the Sigmax web app.
-2. **Seal.** The browser encrypts the signal with ECIES to the enclave's attested public key. It also computes `commitment = hash(signal, salt)`.
+2. **Seal.** The browser encrypts the signal with ECIES to the enclave's attested public key. It also computes `commitment = hash(signal, salt)`. *Tranche 1 build:* the commitment is bound to the leader, `sha256("SIGMAX/commit/v1" ‖ leader address ‖ sha256(signal))`, and the leader also commits the hash of the ciphertext, so nobody else can register the same commitment and the relay can check what it was handed ([decisions.md](decisions.md), D20).
 3. **Commit.** The leader's wallet signs a call to the Signal Registry contract that stores the commitment, the leader ID and a timestamp. The ciphertext goes to the Sigmax relay. Neither reveals the trade.
 4. **Decrypt and size.** The enclave decrypts the signal and checks the commitment. For each follower vault it reads balance and policy from Stellar RPC, computes a trade size that fits the follower's limits, and gets a quote from the venue.
 5. **Authorize.** The enclave signs one `SwapIntent` per vault, with `min_amount_out` set from the quote and the follower's slippage limit.
@@ -140,7 +146,7 @@ The enclave is the one place a signal is readable, so its integrity is the produ
 
 **Keys survive restarts.** The Flare prototype's simulated enclave minted a fresh signing key on every start, so after each restart every vault rejected its signatures until the new key was registered again. With a 48-hour timelock on key changes, that would stop trading for two days after every restart. In Tranche 2 the enclave keys will be sealed with attestation-gated key release (Cloud KMS releases the sealed key only to the measured image), so a restart keeps the same key. A new key is registered only when the image changes, as a deliberate, timelocked rotation.
 
-**Enclave Registry contract (Soroban).** It will store the current enclave signing key and the attested image digest. Key rotation needs a 2-of-3 admin multisig and a timelock of at least 48 hours, and emits an event. Vaults read the registry in `__check_auth`, so a rotated or revoked key stops working for every vault at once. Mainnet launch requires a hardware-attested key. Software-mode keys are never registered on Mainnet. Who holds the admin keys is set out in [Governance](#governance).
+**Enclave Registry contract (Soroban).** *Tranche 1 build:* the registry is deployed with a single admin, signing and encryption keys, and a contract-enforced timelock on every change that widens trust (60 seconds on Testnet, 48 hours on Mainnet); revoking is immediate. Vaults bind to its final read interface now ([decisions.md](decisions.md), D5 and D20). It will store the current enclave signing key and the attested image digest. Key rotation needs a 2-of-3 admin multisig and a timelock of at least 48 hours, and emits an event. Vaults read the registry in `__check_auth`, so a rotated or revoked key stops working for every vault at once. Mainnet launch requires a hardware-attested key. Software-mode keys are never registered on Mainnet. Who holds the admin keys is set out in [Governance](#governance).
 
 **Availability.** If the enclave is down, no new trades happen, but no funds are at risk. Owners can always withdraw with their own signature.
 

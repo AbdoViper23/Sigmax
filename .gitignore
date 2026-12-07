@@ -13,6 +13,8 @@ broadcast/
 coverage/
 *.log
 .DS_Store
+# Local database files of the prototype API. No tracked source lives under /api.
+/api/
 # Foundry-installed contract deps only — NOT a blanket lib/ (that silently ignored apps/web/src/lib)
 packages/contracts/lib/
 docs/business
@@ -36,3 +38,9 @@ fce-sigmax/typescript/dist/
 fce-sigmax/out/
 fce-sigmax/cache/
 fce-sigmax/broadcast/
+
+# Relay read-API data file (event history the indexer keeps past the RPC window)
+stellar/agent/.data/
+
+# TanStack Router dev cache
+stellar/web/.tanstack/
