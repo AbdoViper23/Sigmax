@@ -7,7 +7,8 @@
  *   POST /signals              { commitment, ciphertext } -> 202 job
  *   GET  /signals              recent jobs
  *   GET  /signals/:commitment  one job with per-vault results
- *   GET  /leaders, /leaders/:address, /vaults?owner=, /vaults/:vault/activity, /index/status
+ *   GET  /leaders, /leaders/:address, /vaults?owner=, /vaults/:vault/activity,
+ *        /vaults/:vault/summary, /index/status
  *                              read-only chain data (see `read-api.ts`), when a read API is given
  *
  * `POST /signals` needs no credentials, so it is limited three ways: a token bucket per remote

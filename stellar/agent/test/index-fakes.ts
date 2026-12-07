@@ -27,7 +27,7 @@ const map = (fields: Record<string, xdr.ScVal>) =>
 /** Event id as the RPC builds it: TOID of (ledger, tx, op) and the event index, fixed width. */
 export const eventId = (ledger: number, n = 0) => `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-${String(n).padStart(10, "0")}`;
 
-const at = (ledger: number) => new Date(1_796_000_000_000 + ledger * 5_000).toISOString();
+export const at = (ledger: number) => new Date(1_796_000_000_000 + ledger * 5_000).toISOString();
 
 export function signalEvent(o: { ledger: number; n?: number; leader: string; commitment: string; seq: number; contract?: string }): RawEvent {
   return {
@@ -84,10 +84,34 @@ export function swapEvent(o: {
   };
 }
 
+/** A vault's `Deposited` (`kind: "deposit"`) or `Withdrawn` event. */
+export function transferEvent(o: {
+  ledger: number;
+  n?: number;
+  vault: string;
+  kind: "deposit" | "withdraw";
+  token?: string;
+  account: string;
+  amount: bigint;
+  tx?: string;
+}): RawEvent {
+  const deposit = o.kind === "deposit";
+  return {
+    id: eventId(o.ledger, o.n),
+    ledger: o.ledger,
+    ledgerClosedAt: at(o.ledger),
+    contractId: o.vault,
+    txHash: o.tx ?? `${o.kind}-${o.vault.slice(0, 6)}-${o.ledger}-${o.n ?? 0}`,
+    topic: [b64(sym(deposit ? "deposited" : "withdrawn")), b64(addr(o.token ?? USDC))],
+    value: b64(map({ [deposit ? "from" : "to"]: addr(o.account), amount: nativeToScVal(o.amount, { type: "i128" }) })),
+  };
+}
+
+/** As the RPC matches: every segment, and the same number of segments as the event's topic. */
 const matches = (e: RawEvent, filters: EventFilter[]) =>
   filters.some((f) => {
     if (f.contractIds && !f.contractIds.includes(e.contractId)) return false;
-    if (f.topics && !f.topics.some((t) => t.every((seg, i) => seg === "*" || seg === e.topic?.[i]))) return false;
+    if (f.topics && !f.topics.some((t) => t.length === (e.topic?.length ?? 0) && t.every((seg, i) => seg === "*" || seg === e.topic?.[i]))) return false;
     return true;
   });
 
@@ -115,6 +139,7 @@ export function fakeRpc(opts: { events?: RawEvent[]; oldest?: number; latest?: n
         .slice(0, req.limit);
     }),
     transaction: vi.fn(async (hash: string) => state.txs.get(hash) ?? { status: "missing" as const }),
+    ledgerTime: vi.fn(async (ledger: number) => (ledger >= state.oldest && ledger <= state.latest ? at(ledger) : null)),
   };
   return rpc satisfies IndexerRpc;
 }

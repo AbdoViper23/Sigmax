@@ -5,8 +5,9 @@
  *
  *   GET /leaders                  every leader with its stats
  *   GET /leaders/:address         one leader's stats, recent signals and recent copied trades
- *   GET /vaults?owner=G...        factory vaults the account owns now
+ *   GET /vaults?owner=G...        factory vaults the account owns now, with their net deposited in USD
  *   GET /vaults/:vault/activity   one vault's copied trades
+ *   GET /vaults/:vault/summary    one vault's deposits, withdrawals and net deposited
  *   GET /index/status             how far the indexer has read (always served)
  *
  * Until the indexer has read up to the chain's tip once and the snapshot has been read once, every
@@ -20,7 +21,19 @@
  * - `followers`: factory vaults whose current policy follows the leader;
  * - `delegatedUsd`: those vaults' balances at the Reflector price, 7-decimal USD as an integer
  *   string (divide by 10^7), as of the last snapshot;
- * - `copiedTrades`: `SwapAuthorized` events of factory vaults that name the leader.
+ * - `copiedTrades`: `SwapAuthorized` events of factory vaults that name the leader;
+ * - deposits and withdrawals: the vault's `Deposited` and `Withdrawn` events, published by its
+ *   `deposit` and `withdraw` calls only. A plain token transfer to the vault address (not through
+ *   `deposit`) publishes no vault event and is not counted, though it shows in the balances;
+ * - `netDeposited`: per token, deposited minus withdrawn in base units over the indexed history.
+ *   It is negative when more was withdrawn than deposited (gains taken out, or funds that came in
+ *   by plain transfer);
+ * - `netDepositedUsd`: `netDeposited` at the latest Reflector price of each token (not the price at
+ *   the time of each deposit), 7-decimal USD as an integer string, possibly negative; null when a
+ *   token with a non-zero net has no price;
+ * - `historyComplete`: true when the indexed deposits and withdrawals cover the vault's whole life:
+ *   its `VaultCreated` event is indexed at or after `transfersFrom` and no ledger after it was
+ *   skipped. Otherwise the figures count only what happened since `since`.
  */
 
 import { StrKey } from "@stellar/stellar-sdk";
@@ -83,6 +96,46 @@ export interface OwnedVault {
   leader: string | null;
   /** Close time of the ledger the vault was created in; null when outside the indexed history. */
   createdAt: string | null;
+  /** 7-decimal USD integer string, possibly negative; null when a token is unpriced. See `VaultSummary`. */
+  netDepositedUsd: string | null;
+  /** False when deposits or withdrawals may predate the indexed history. See `VaultSummary`. */
+  historyComplete: boolean;
+}
+
+export interface Deposit {
+  token: string;
+  /** Base units of `token`. */
+  amount: string;
+  from: string;
+  tx: string;
+  ledger: number;
+  at: string;
+}
+
+export interface Withdrawal {
+  token: string;
+  /** Base units of `token`. */
+  amount: string;
+  to: string;
+  tx: string;
+  ledger: number;
+  at: string;
+}
+
+export interface VaultSummary {
+  vault: string;
+  /** Newest first, at most `vaultTransfers`. */
+  deposits: Deposit[];
+  /** Newest first, at most `vaultTransfers`. */
+  withdrawals: Withdrawal[];
+  /** Token -> deposited minus withdrawn, base units, possibly negative; every token ever moved. */
+  netDeposited: Record<string, string>;
+  /** `netDeposited` at the latest oracle prices, 7-decimal USD integer string; null when a token with a non-zero net is unpriced. */
+  netDepositedUsd: string | null;
+  /** True when the indexed history covers the vault's whole life. */
+  historyComplete: boolean;
+  /** Close time of the first ledger whose deposits and withdrawals are indexed; null when unknown. */
+  since: string | null;
 }
 
 export interface ReadResult {
@@ -101,6 +154,8 @@ export interface ReadApiOptions {
   recentTrades?: number;
   /** Trades in a vault's activity (default 200). */
   vaultActivity?: number;
+  /** Deposits, and withdrawals, in a vault's summary (default 200 each). */
+  vaultTransfers?: number;
 }
 
 /** A vault as the read API sees it: the snapshot, or its `VaultCreated` event if newer than the snapshot. */
@@ -137,13 +192,14 @@ export class ReadApi {
         return { status: 200, body: this.vaultsOf(owner) };
       });
     }
-    m = /^\/vaults\/([^/]+)\/activity$/.exec(path);
+    m = /^\/vaults\/([^/]+)\/(activity|summary)$/.exec(path);
     if (m) {
       const vault = decodeURIComponent(m[1]!);
+      const summary = m[2] === "summary";
       return this.gate(() => {
         if (!StrKey.isValidContract(vault)) return bad("not a C... contract address");
         if (!this.isVault(vault)) return { status: 404, body: { error: "not a vault of this deployment's factory" } };
-        return { status: 200, body: this.activity(vault) };
+        return { status: 200, body: summary ? this.summary(vault) : this.activity(vault) };
       });
     }
     return undefined;
@@ -158,6 +214,9 @@ export class ReadApi {
       latestLedger: indexer.latestLedger,
       oldestRetainedLedger: indexer.oldestLedger,
       historyFromLedger: store.historyFrom,
+      transfersFromLedger: store.transfersFrom,
+      transfersFrom: store.transfersFromAt,
+      backfill: store.backfill,
       gaps: store.gaps,
       snapshotAt: snapshot.state.at === null ? null : new Date(snapshot.state.at).toISOString(),
       factoryVaults: snapshot.vaults.length,
@@ -189,10 +248,41 @@ export class ReadApi {
   }
 
   vaultsOf(owner: string): OwnedVault[] {
-    const created = new Map(this.o.store.vaults.map((v) => [v.vault, v.at]));
+    const created = new Map(this.o.store.vaults.map((v) => [v.vault, v]));
     return [...this.views().values()]
       .filter((v) => v.owner === owner)
-      .map((v) => ({ vault: v.vault, leader: v.leader, createdAt: created.get(v.vault) ?? null }));
+      .map((v) => ({
+        vault: v.vault,
+        leader: v.leader,
+        createdAt: created.get(v.vault)?.at ?? null,
+        netDepositedUsd: this.netUsd(v.vault),
+        historyComplete: this.historyComplete(created.get(v.vault)?.ledger),
+      }));
+  }
+
+  summary(vault: string): VaultSummary {
+    const { store } = this.o;
+    const limit = this.o.vaultTransfers ?? 200;
+    const mine = store.transfers.filter((t) => t.vault === vault);
+    const deposits = mine
+      .filter((t) => t.kind === "deposit")
+      .slice(-limit)
+      .reverse()
+      .map((t): Deposit => ({ token: t.token, amount: t.amount, from: t.account, tx: t.tx, ledger: t.ledger, at: t.at }));
+    const withdrawals = mine
+      .filter((t) => t.kind === "withdraw")
+      .slice(-limit)
+      .reverse()
+      .map((t): Withdrawal => ({ token: t.token, amount: t.amount, to: t.account, tx: t.tx, ledger: t.ledger, at: t.at }));
+    return {
+      vault,
+      deposits,
+      withdrawals,
+      netDeposited: { ...store.netOf(vault) },
+      netDepositedUsd: this.netUsd(vault),
+      historyComplete: this.historyComplete(store.vaults.find((v) => v.vault === vault)?.ledger),
+      since: store.transfersFromAt,
+    };
   }
 
   activity(vault: string): Trade[] {
@@ -208,6 +298,30 @@ export class ReadApi {
   /** Answer 503 until the indexer is ready. */
   private gate(f: () => ReadResult): () => ReadResult {
     return () => (this.o.indexer.ready ? f() : { status: 503, body: { error: "the relay is still reading the chain; try again shortly", ...this.status() } });
+  }
+
+  /** A vault's net deposited at the latest prices, or null when a token with a non-zero net is unpriced. */
+  private netUsd(vault: string): string | null {
+    let usd = 0n;
+    for (const [token, amount] of Object.entries(this.o.store.netOf(vault))) {
+      const net = BigInt(amount);
+      if (net === 0n) continue;
+      const value = this.o.snapshot.usdOf(token, net);
+      if (value === null) return null;
+      usd += value;
+    }
+    return usd.toString();
+  }
+
+  /**
+   * True when deposits and withdrawals are indexed for the vault's whole life: it was created (at
+   * `createdLedger`, undefined when its creation is not indexed) at or after the first ledger read
+   * for them, the back-fill is done, and no ledger since was skipped.
+   */
+  private historyComplete(createdLedger: number | undefined): boolean {
+    const { store } = this.o;
+    if (createdLedger === undefined || store.transfersFrom === null || store.backfill !== null) return false;
+    return createdLedger >= store.transfersFrom && !store.gaps.some((g) => g.toLedger > createdLedger);
   }
 
   private isVault(vault: string): boolean {

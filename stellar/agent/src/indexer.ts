@@ -3,13 +3,24 @@
  *
  * Events. Each ledger window is read in two steps. First the Signal Registry and the Vault Factory
  * by contract id (`signal_committed`, `vault_created`); a vault created in the window is added to
- * the factory index before the next step. Then `swap_authorized` from the factory's vaults, by
- * contract id: a filter takes at most 5 contract ids and a request at most 5 filters, so 25 vaults
- * per request. Scans scoped to contracts are cheap for the RPC (about 0.2 s for 10,000 ledgers on
- * Testnet). Past `maxVaultsByContract` vaults the indexer instead asks for `swap_authorized` from
- * any contract by topic, which the RPC finds much more expensive (seconds per window, and refused
- * as "request exceeded processing limit threshold" above a few thousand ledgers), and keeps only
- * events of factory vaults, so a look-alike event from another contract is dropped either way.
+ * the factory index before the next step. Then the factory vaults' own events, by contract id:
+ * `swap_authorized`, `deposited` and `withdrawn` (one topic filter each, in the same request). A
+ * filter takes at most 5 contract ids and a request at most 5 filters, so 25 vaults per request.
+ * Scans scoped to contracts are cheap for the RPC (about 0.2 s for 10,000 ledgers on Testnet). Past
+ * `maxVaultsByContract` vaults the indexer instead asks for those events from any contract by
+ * topic, which the RPC finds much more expensive (seconds per window, and refused as "request
+ * exceeded processing limit threshold" above a few thousand ledgers), and keeps only events of
+ * factory vaults, so a look-alike event from another contract is dropped either way.
+ *
+ * Deposits and withdrawals are the vault's `Deposited` and `Withdrawn` events, published by its
+ * `deposit` and `withdraw` calls. A plain token transfer to the vault publishes no vault event and
+ * is not counted.
+ *
+ * Back-fill. A data file migrated from schema 1 had read its ledgers without deposits and
+ * withdrawals. Before the main cursor moves on, the indexer reads those ledgers once more for
+ * `deposited` and `withdrawn` alone, from the file's first ledger or the oldest the RPC still keeps,
+ * whichever is later, in the same windows and request budget. It is not caught up until that is
+ * done, so the read API never serves a net deposited from half a history.
  *
  * Paging. The indexer reads explicit ledger windows `[nextLedger, end)`, so the RPC never scans
  * more than one window per request. A window starts at 10,000 ledgers; when the RPC refuses one as
@@ -38,7 +49,7 @@ import { rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { Deployment } from "@sigmax/stellar-client";
 
 import { mapLimit } from "./concurrency.js";
-import type { IndexStore, RunCounts } from "./index-store.js";
+import type { IndexStore, RunCounts, StoredTransfer } from "./index-store.js";
 import type { Relay } from "./relay.js";
 import type { VaultSnapshot } from "./vault-snapshot.js";
 
@@ -70,6 +81,8 @@ export interface IndexerRpc {
    * otherwise whether it succeeded and its return value.
    */
   transaction(hash: string): Promise<{ status: "missing" } | { status: "success" | "failed"; returnValue?: xdr.ScVal }>;
+  /** Close time of `ledger`, ISO-8601, or null when the RPC does not keep it. */
+  ledgerTime(ledger: number): Promise<string | null>;
 }
 
 /** `IndexerRpc` over a Stellar RPC server. */
@@ -93,6 +106,12 @@ export function rpcIndexerSource(server: rpc.Server): IndexerRpc {
       if (tx.status === rpc.Api.GetTransactionStatus.NOT_FOUND) return { status: "missing" };
       if (tx.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: "success", returnValue: tx.returnValue };
       return { status: "failed" };
+    },
+    async ledgerTime(ledger) {
+      const res = await server._getLedgers({ startLedger: ledger, pagination: { limit: 1 } });
+      const l = res.ledgers[0];
+      if (!l || l.sequence !== ledger) return null;
+      return new Date(Number(l.ledgerCloseTime) * 1000).toISOString();
     },
   };
 }
@@ -137,9 +156,37 @@ const MAX_PAGE_LIMIT = 10_000;
 
 const sym = (name: string) => xdr.ScVal.scvSymbol(name).toXDR("base64");
 const SWAP_AUTHORIZED = sym("swap_authorized");
+const DEPOSITED = sym("deposited");
+const WITHDRAWN = sym("withdrawn");
 const VAULT_CREATED = sym("vault_created");
+/** Topic filters for deposits and withdrawals: the event name and the token. */
+const TRANSFER_TOPICS = [
+  [DEPOSITED, "*"],
+  [WITHDRAWN, "*"],
+];
+/** Topic filters for every vault event the indexer keeps: the RPC matches the segment count exactly. */
+const VAULT_TOPICS = [[SWAP_AUTHORIZED, "*", "*"], ...TRANSFER_TOPICS];
+const VAULT_EVENTS = new Set([SWAP_AUTHORIZED, DEPOSITED, WITHDRAWN]);
 const decode = (b64: string): unknown => scValToNative(xdr.ScVal.fromXDR(b64, "base64"));
 const hex = (v: unknown) => Buffer.from(v as Uint8Array).toString("hex");
+const byId = (a: RawEvent, b: RawEvent) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** A decoded `Deposited` or `Withdrawn` event as stored. */
+function transferOf(e: RawEvent, name: "deposited" | "withdrawn", value: Record<string, unknown>): StoredTransfer {
+  const deposit = name === "deposited";
+  return {
+    id: e.id,
+    vault: e.contractId,
+    kind: deposit ? "deposit" : "withdraw",
+    token: String(decode(e.topic![1]!)),
+    account: String(deposit ? value.from : value.to),
+    amount: BigInt(value.amount as bigint).toString(),
+    ledger: e.ledger,
+    at: e.ledgerClosedAt,
+    tx: e.txHash,
+  };
+}
+
 const messageOf = (e: unknown) =>
   e instanceof Error ? e.message : typeof e === "object" && e !== null && "message" in e ? String((e as { message: unknown }).message) : String(e);
 
@@ -150,7 +197,8 @@ function isTooBig(e: unknown): boolean {
 }
 
 export class Indexer {
-  private readonly filters: EventFilter[];
+  /** The Signal Registry and the Vault Factory, by contract id. */
+  private readonly own: EventFilter;
   private window: number;
   /** Largest window since the RPC last refused one as too expensive. */
   private ceiling: number;
@@ -185,10 +233,7 @@ export class Indexer {
     private readonly relay?: Pick<Relay, "list">,
     opts: IndexerOptions = {},
   ) {
-    this.filters = [
-      { type: "contract", contractIds: [deployment.contracts.signalRegistry, deployment.contracts.vaultFactory] },
-      { type: "contract", topics: [[SWAP_AUTHORIZED, "*", "*"]] },
-    ];
+    this.own = { type: "contract", contractIds: [deployment.contracts.signalRegistry, deployment.contracts.vaultFactory] };
     this.opts = {
       pollIntervalMs: opts.pollIntervalMs ?? 5_000,
       snapshotIntervalMs: opts.snapshotIntervalMs ?? 120_000,
@@ -287,48 +332,93 @@ export class Indexer {
         next = saved;
       }
 
-      let requests = 0;
-      while (next <= latest && requests < this.opts.maxRequestsPerTick && !this.stopped) {
-        const end = Math.min(next + this.window, latest + 1);
-        let events: RawEvent[];
-        try {
-          events = await this.readWindow(next, end, () => requests++);
-        } catch (e) {
-          if (!isTooBig(e) || this.window <= this.opts.minWindow) throw e;
-          this.window = Math.max(this.opts.minWindow, Math.floor(this.window / 2));
-          this.ceiling = this.window;
-          this.streak = 0;
-          continue;
-        }
-        await this.ingest(events);
-        next = end;
-        if (++this.streak >= 20) {
-          this.ceiling = Math.min(this.opts.maxWindow, this.ceiling * 2);
-          this.streak = 0;
-        }
-        this.window = Math.min(this.ceiling, this.window * 2);
-        this.store.advance(next);
-        // A long catch-up saves as it goes, so a restart does not read the same windows again.
-        if (Date.now() - this.savedAt >= SAVE_EVERY_MS) await this.save();
+      const budget = { requests: 0 };
+      const backfill = this.store.backfill;
+      if (backfill) {
+        const start = Math.max(this.store.historyFrom ?? backfill.until, floor);
+        if (backfill.next === null) this.log(`indexer: back-filling deposits and withdrawals of ledgers ${start} to ${backfill.until - 1}`);
+        this.store.startBackfill(start);
+        await this.readWindows(this.store.backfill?.next ?? backfill.until, backfill.until, budget, async (from, end) => {
+          await this.ingestBackfill(await this.readVaults(from, end, TRANSFER_TOPICS, () => budget.requests++));
+          this.store.advanceBackfill(end);
+        });
+        if (!this.store.backfill) this.log(`indexer: back-fill done, ${this.store.transfers.length} deposits and withdrawals`);
       }
-      if (next > latest && !this.caughtUp) {
+      await this.lookUpTransfersFrom();
+
+      if (!this.store.backfill) {
+        next = await this.readWindows(next, latest + 1, budget, async (from, end) => {
+          await this.ingest(await this.readWindow(from, end, () => budget.requests++));
+          this.store.advance(end);
+        });
+      }
+      if (next > latest && !this.store.backfill && !this.caughtUp) {
         this.caughtUp = true;
-        this.log(`indexer: caught up at ledger ${latest}: ${this.store.signals.length} signals, ${this.store.swaps.length} swaps`);
+        this.log(
+          `indexer: caught up at ledger ${latest}: ${this.store.signals.length} signals, ${this.store.swaps.length} swaps, ` +
+            `${this.store.transfers.length} deposits and withdrawals`,
+        );
       }
       await this.fills();
       this.keepRuns();
-      return next <= latest && !this.stopped;
+      return (next <= latest || this.store.backfill !== null) && !this.stopped;
     } finally {
       await this.save();
     }
   }
 
   /**
+   * Read `[from, until)` window by window with `read`, within the tick's request budget, halving
+   * the window when the RPC finds a request too expensive. Returns the first ledger not read.
+   */
+  private async readWindows(
+    from: number,
+    until: number,
+    budget: { requests: number },
+    read: (start: number, end: number) => Promise<void>,
+  ): Promise<number> {
+    let next = from;
+    while (next < until && budget.requests < this.opts.maxRequestsPerTick && !this.stopped) {
+      const end = Math.min(next + this.window, until);
+      try {
+        await read(next, end);
+      } catch (e) {
+        if (!isTooBig(e) || this.window <= this.opts.minWindow) throw e;
+        this.window = Math.max(this.opts.minWindow, Math.floor(this.window / 2));
+        this.ceiling = this.window;
+        this.streak = 0;
+        continue;
+      }
+      next = end;
+      if (++this.streak >= 20) {
+        this.ceiling = Math.min(this.opts.maxWindow, this.ceiling * 2);
+        this.streak = 0;
+      }
+      this.window = Math.min(this.ceiling, this.window * 2);
+      // A long catch-up saves as it goes, so a restart does not read the same windows again.
+      if (Date.now() - this.savedAt >= SAVE_EVERY_MS) await this.save();
+    }
+    return next;
+  }
+
+  /** Look up the close time of the first ledger with deposits and withdrawals, once; failures wait for the next poll. */
+  private async lookUpTransfersFrom(): Promise<void> {
+    const from = this.store.transfersFrom;
+    if (from === null || this.store.transfersFromAt !== null || this.oldestLedger === null || from < this.oldestLedger) return;
+    try {
+      const at = await this.rpc.ledgerTime(from);
+      if (at) this.store.setTransfersFromAt(at);
+    } catch (e) {
+      this.log(`indexer: close time of ledger ${from} not read: ${messageOf(e)}`);
+    }
+  }
+
+  /**
    * Every event of the window `[start, end)`, in id order: registry and factory first, then the
-   * swaps of the factory's vaults, including vaults the window itself created.
+   * swaps, deposits and withdrawals of the factory's vaults, including vaults the window created.
    */
   private async readWindow(start: number, end: number, count: () => void): Promise<RawEvent[]> {
-    const own = await this.readAll(start, end, [this.filters[0]!], count);
+    const own = await this.readAll(start, end, [this.own], count);
     // A vault created in this window is known from the factory's own event, even when the
     // factory index read below comes from an RPC node that has not seen it yet.
     let createdNow = false;
@@ -341,21 +431,32 @@ export class Indexer {
         // `ingest` logs the event that does not decode.
       }
     }
-    if (createdNow || this.snapshot.vaults.length === 0) await this.snapshot.syncIndex();
+    if (createdNow) await this.snapshot.syncIndex();
+    const swaps = await this.readVaults(start, end, VAULT_TOPICS, count);
+    return [...own, ...swaps].sort(byId);
+  }
+
+  /**
+   * The events matching `topics` that the factory's vaults published in `[start, end)`, in id
+   * order: by contract id 25 vaults a request, or by topic from any contract past
+   * `maxVaultsByContract` vaults (the caller keeps only factory vaults' events).
+   */
+  private async readVaults(start: number, end: number, topics: string[][], count: () => void): Promise<RawEvent[]> {
+    if (this.snapshot.vaults.length === 0) await this.snapshot.syncIndex();
     const vaults = [...new Set([...this.snapshot.vaults, ...this.created])];
-    const swaps: RawEvent[] = [];
+    const out: RawEvent[] = [];
     if (vaults.length > this.opts.maxVaultsByContract) {
-      swaps.push(...(await this.readAll(start, end, [this.filters[1]!], count)));
+      out.push(...(await this.readAll(start, end, [{ type: "contract", topics }], count)));
     } else {
       for (let i = 0; i < vaults.length; i += 25) {
         const filters: EventFilter[] = [];
         for (let j = i; j < Math.min(i + 25, vaults.length); j += 5) {
-          filters.push({ type: "contract", contractIds: vaults.slice(j, Math.min(j + 5, i + 25)), topics: [[SWAP_AUTHORIZED, "*", "*"]] });
+          filters.push({ type: "contract", contractIds: vaults.slice(j, Math.min(j + 5, i + 25)), topics });
         }
-        swaps.push(...(await this.readAll(start, end, filters, count)));
+        out.push(...(await this.readAll(start, end, filters, count)));
       }
     }
-    return [...own, ...swaps].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return out.sort(byId);
   }
 
   /** All events matching `filters` in `[start, end)`, page by page. */
@@ -392,9 +493,7 @@ export class Indexer {
   private async ingest(events: RawEvent[]): Promise<void> {
     const fresh = events.filter((e) => !this.store.seen(e.id));
     if (fresh.length === 0) return;
-    const swaps = fresh.filter((e) => e.topic?.[0] === SWAP_AUTHORIZED);
-    // Read by topic, a swap may come from a vault the index has not read yet: read it once more.
-    if (swaps.some((e) => !this.isVault(e.contractId))) await this.snapshot.syncIndex();
+    await this.syncForUnknownVaults(fresh);
 
     const { signalRegistry, vaultFactory } = this.contracts;
     for (const e of fresh) {
@@ -427,12 +526,33 @@ export class Indexer {
             amountOut: null,
             fillPending: true,
           });
+        } else if ((name === "deposited" || name === "withdrawn") && this.isVault(e.contractId)) {
+          this.store.addTransfer(transferOf(e, name, value));
         }
       } catch (err) {
         this.log(`indexer: event ${e.id} skipped, it does not decode: ${messageOf(err)}`);
       }
       this.store.passed(e.id);
     }
+  }
+
+  /** Store the deposits and withdrawals a back-fill window read; the store drops any it has. */
+  private async ingestBackfill(events: RawEvent[]): Promise<void> {
+    await this.syncForUnknownVaults(events);
+    for (const e of events) {
+      try {
+        const name = e.topic?.[0] ? decode(e.topic[0]) : undefined;
+        if ((name !== "deposited" && name !== "withdrawn") || !this.isVault(e.contractId)) continue;
+        this.store.addTransfer(transferOf(e, name, decode(e.value) as Record<string, unknown>), true);
+      } catch (err) {
+        this.log(`indexer: event ${e.id} skipped, it does not decode: ${messageOf(err)}`);
+      }
+    }
+  }
+
+  /** Read by topic, a vault event may come from a vault the index has not read yet: read it once more. */
+  private async syncForUnknownVaults(events: RawEvent[]): Promise<void> {
+    if (events.some((e) => VAULT_EVENTS.has(e.topic?.[0] ?? "") && !this.isVault(e.contractId))) await this.snapshot.syncIndex();
   }
 
   /** A vault of the factory: in its index, or named by one of its `VaultCreated` events. */
@@ -443,7 +563,7 @@ export class Indexer {
   }
 
   private get contracts() {
-    return { signalRegistry: this.filters[0]!.contractIds![0]!, vaultFactory: this.filters[0]!.contractIds![1]! };
+    return { signalRegistry: this.own.contractIds![0]!, vaultFactory: this.own.contractIds![1]! };
   }
 
   /** Look up the output of swaps whose transaction has not been read yet, a few at a time. */

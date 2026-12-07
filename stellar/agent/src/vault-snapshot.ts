@@ -31,6 +31,15 @@ export interface VaultEntry {
   unpriced: string[];
 }
 
+/** A token's oracle price as of the last refresh. */
+export interface TokenPrice {
+  /** USD per whole token, `oracleDecimals` decimals. */
+  price: bigint;
+  oracleDecimals: number;
+  /** The token's own decimals. */
+  decimals: number;
+}
+
 export interface SnapshotState {
   /** When the last full refresh finished (ms since the epoch), or null before the first. */
   at: number | null;
@@ -38,6 +47,11 @@ export interface SnapshotState {
   entries: Map<string, VaultEntry>;
   /** Registry `leader_count` per leader, as of the last refresh. */
   leaderCounts: Map<string, number>;
+  /**
+   * Token -> latest oracle price, for every policy asset the oracle priced. A token no vault's
+   * policy names any more keeps the price it had when one last did.
+   */
+  prices: Map<string, TokenPrice>;
 }
 
 export type SnapshotChain = Pick<Chain, "deployment" | "vaultCount" | "vaultPage" | "vaultPolicy" | "read" | "tokenBalance" | "oracleState">;
@@ -53,7 +67,7 @@ export class VaultSnapshot {
   private readonly index: string[] = [];
   private readonly indexed = new Set<string>();
   private indexing: Promise<void> = Promise.resolve();
-  private current: SnapshotState = { at: null, entries: new Map(), leaderCounts: new Map() };
+  private current: SnapshotState = { at: null, entries: new Map(), leaderCounts: new Map(), prices: new Map() };
   private readonly concurrency: number;
   private readonly log: (line: string) => void;
   /** Increases on every change of `state`, so readers can cache what they computed. */
@@ -78,6 +92,13 @@ export class VaultSnapshot {
 
   isFactoryVault(contract: string): boolean {
     return this.indexed.has(contract);
+  }
+
+  /** `amount` base units of `token` at the latest oracle price, 7-decimal USD; null when unpriced. */
+  usdOf(token: string, amount: bigint): bigint | null {
+    const p = this.current.prices.get(token);
+    if (!p) return null;
+    return (amount * p.price * 10n ** USD_DECIMALS) / 10n ** BigInt(p.decimals + p.oracleDecimals);
   }
 
   /** Read the factory entries not seen yet (one `vault_count` read when there are none). */
@@ -114,6 +135,12 @@ export class VaultSnapshot {
     for (const r of reads) if (!("kept" in r)) for (const a of r.assets) symbols.set(a.token, { symbol: a.symbol, decimals: a.decimals });
     const oracle = await this.chain.oracleState([...new Set([...symbols.values()].map((s) => s.symbol))]);
 
+    const prices = new Map(this.current.prices);
+    for (const [token, s] of symbols) {
+      const price = oracle.prices[s.symbol]?.price;
+      if (price !== undefined) prices.set(token, { price, oracleDecimals: oracle.decimals, decimals: s.decimals });
+    }
+
     const entries = new Map<string, VaultEntry>();
     for (const r of reads) {
       if ("kept" in r) {
@@ -142,7 +169,7 @@ export class VaultSnapshot {
       if (n !== undefined) leaderCounts.set(leader, n);
     });
 
-    this.current = { at: Date.now(), entries, leaderCounts };
+    this.current = { at: Date.now(), entries, leaderCounts, prices };
     this.version++;
   }
 

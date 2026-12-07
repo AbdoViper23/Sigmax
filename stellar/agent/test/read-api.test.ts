@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 
+
 import { createApi, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
 import { Indexer } from "../src/indexer.js";
-import { ReadApi, type LeaderDetail, type LeaderSummary, type OwnedVault, type Trade } from "../src/read-api.js";
+import { ReadApi, type LeaderDetail, type LeaderSummary, type OwnedVault, type Trade, type VaultSummary } from "../src/read-api.js";
+import type { RawEvent } from "../src/indexer.js";
 import type { SignalJob } from "../src/relay.js";
 import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER, USDC, XLM } from "./fakes.js";
 import {
+  at,
   fakeRpc,
   newSnapshot,
   newStore,
   signalEvent,
   snapshotChain,
   swapEvent,
+  transferEvent,
   vaultEvent,
   type ChainVault,
   type FakeSnapshotChain,
@@ -28,8 +32,12 @@ const SIG_C = "cc".repeat(32);
 const WEB = "http://localhost:5174";
 
 const USD = 10_000_000n;
+/** A token the oracle has no price for. */
+const ODD = contractId(60);
 
-function world(opts: { vaults?: Record<string, ChainVault>; counts?: Record<string, number>; jobs?: SignalJob[] } = {}) {
+function world(
+  opts: { vaults?: Record<string, ChainVault>; counts?: Record<string, number>; jobs?: SignalJob[]; extra?: RawEvent[]; createdBefore?: string[] } = {},
+) {
   const vaults = opts.vaults ?? {
     // 100 USDC and 40 XLM ($10): $110.
     [V1]: { owner: ALICE, leader: LEADER, usdc: 100n * USD, xlm: 40n * USD },
@@ -38,15 +46,19 @@ function world(opts: { vaults?: Record<string, ChainVault>; counts?: Record<stri
     [V3]: { owner: ALICE, leader: OTHER_LEADER, usdc: 7n * USD },
   };
   const events = [
-    vaultEvent({ ledger: 200, owner: ALICE, leader: LEADER, vault: V1, index: 0 }),
-    vaultEvent({ ledger: 201, owner: BOB, leader: LEADER, vault: V2, index: 1 }),
-    vaultEvent({ ledger: 202, owner: ALICE, leader: OTHER_LEADER, vault: V3, index: 2 }),
+    // `createdBefore`: vaults created before the indexed history, so their creation is not indexed.
+    ...[
+      vaultEvent({ ledger: 200, owner: ALICE, leader: LEADER, vault: V1, index: 0 }),
+      vaultEvent({ ledger: 201, owner: BOB, leader: LEADER, vault: V2, index: 1 }),
+      vaultEvent({ ledger: 202, owner: ALICE, leader: OTHER_LEADER, vault: V3, index: 2 }),
+    ].filter((_, i) => !opts.createdBefore?.includes([V1, V2, V3][i]!)),
     signalEvent({ ledger: 300, leader: LEADER, commitment: SIG_A, seq: 1 }),
     swapEvent({ ledger: 302, vault: V1, signal: SIG_A, leader: LEADER, tx: "t1" }),
     swapEvent({ ledger: 302, n: 1, vault: V2, signal: SIG_A, leader: LEADER, tx: "t2" }),
     signalEvent({ ledger: 400, leader: LEADER, commitment: SIG_B, seq: 2 }),
     swapEvent({ ledger: 401, vault: V1, signal: SIG_B, leader: LEADER, tx: "t3" }),
     signalEvent({ ledger: 500, leader: LONER, commitment: SIG_C, seq: 1 }),
+    ...(opts.extra ?? []),
   ];
   const rpc = fakeRpc({ events });
   rpc.state.txs.set("t1", { status: "success", returnValue: undefined });
@@ -175,7 +187,7 @@ describe("read API", () => {
     const leaders = w.read.leaders();
     expect(leaders.find((l) => l.address === LEADER)).toMatchObject({ followers: 1, delegatedUsd: String(110n * USD), copiedTrades: 3 });
     expect(leaders.find((l) => l.address === OTHER_LEADER)).toMatchObject({ followers: 2, delegatedUsd: String(57n * USD), copiedTrades: 0 });
-    expect((await api(w.read)("/vaults?owner=" + BOB)).body).toEqual([{ vault: V2, leader: OTHER_LEADER, createdAt: expect.any(String) }]);
+    expect((await api(w.read)("/vaults?owner=" + BOB)).body).toEqual([{ vault: V2, leader: OTHER_LEADER, createdAt: expect.any(String), netDepositedUsd: "0", historyComplete: true }]);
   });
 
   it("lists an owner's vaults, including one created since the last snapshot, and follows a handover", async () => {
@@ -183,8 +195,8 @@ describe("read API", () => {
     await w.sync();
     const get = api(w.read);
     expect((await get(`/vaults?owner=${ALICE}`)).body as OwnedVault[]).toEqual([
-      { vault: V1, leader: LEADER, createdAt: new Date(1_796_000_000_000 + 200 * 5_000).toISOString() },
-      { vault: V3, leader: OTHER_LEADER, createdAt: new Date(1_796_000_000_000 + 202 * 5_000).toISOString() },
+      { vault: V1, leader: LEADER, createdAt: new Date(1_796_000_000_000 + 200 * 5_000).toISOString(), netDepositedUsd: "0", historyComplete: true },
+      { vault: V3, leader: OTHER_LEADER, createdAt: new Date(1_796_000_000_000 + 202 * 5_000).toISOString(), netDepositedUsd: "0", historyComplete: true },
     ]);
 
     // A new vault: its creation event is indexed before the next snapshot reads it.
@@ -193,8 +205,8 @@ describe("read API", () => {
     w.rpc.state.events.push(vaultEvent({ ledger: 1_050, owner: BOB, leader: LONER, vault: LATE, index: 3 }));
     while (await w.indexer.tick());
     expect((await get(`/vaults?owner=${BOB}`)).body).toEqual([
-      { vault: V2, leader: LEADER, createdAt: expect.any(String) },
-      { vault: LATE, leader: LONER, createdAt: expect.any(String) },
+      { vault: V2, leader: LEADER, createdAt: expect.any(String), netDepositedUsd: "0", historyComplete: true },
+      { vault: LATE, leader: LONER, createdAt: expect.any(String), netDepositedUsd: "0", historyComplete: true },
     ]);
     expect(w.read.leaders().find((l) => l.address === LONER)).toMatchObject({ followers: 1, delegatedUsd: "0" });
 
@@ -214,8 +226,8 @@ describe("read API", () => {
     w.vaults[V3]!.broken = true;
     await w.sync();
     expect(w.read.vaultsOf(ALICE)).toEqual([
-      { vault: V1, leader: LEADER, createdAt: expect.any(String) },
-      { vault: V3, leader: null, createdAt: expect.any(String) },
+      { vault: V1, leader: LEADER, createdAt: expect.any(String), netDepositedUsd: "0", historyComplete: true },
+      { vault: V3, leader: null, createdAt: expect.any(String), netDepositedUsd: "0", historyComplete: true },
     ]);
     expect(w.read.leaders().find((l) => l.address === OTHER_LEADER)).toBeUndefined();
   });
@@ -233,6 +245,92 @@ describe("read API", () => {
     expect((await get(`/vaults/${V3}/activity`)).body).toEqual([]);
     expect((await get(`/vaults/${contractId(77)}/activity`)).status).toBe(404);
     expect((await get(`/vaults/${ALICE}/activity`)).status).toBe(400);
+  });
+
+  it("summarizes a vault's deposits and withdrawals, with net deposited per token and in USD at the latest prices", async () => {
+    const w = world({
+      extra: [
+        transferEvent({ ledger: 210, vault: V1, kind: "deposit", account: ALICE, amount: 100n * USD, tx: "d1" }),
+        transferEvent({ ledger: 211, vault: V1, kind: "deposit", token: XLM, account: ALICE, amount: 40n * USD, tx: "d2" }),
+        transferEvent({ ledger: 450, vault: V1, kind: "withdraw", account: BOB, amount: 30n * USD, tx: "w1" }),
+        // V2 was funded by plain transfer, then withdrawn from: the net is negative.
+        transferEvent({ ledger: 460, vault: V2, kind: "withdraw", account: BOB, amount: 5n * USD, tx: "w2" }),
+        // V3 got a token the oracle does not price.
+        transferEvent({ ledger: 470, vault: V3, kind: "deposit", account: ALICE, amount: 7n * USD, tx: "d3" }),
+        transferEvent({ ledger: 471, vault: V3, kind: "deposit", token: ODD, account: ALICE, amount: 3n, tx: "d4" }),
+      ],
+    });
+    await w.sync();
+    const get = api(w.read);
+
+    const res = await get(`/vaults/${V1}/summary`);
+    expect(res.status).toBe(200);
+    expect(res.body as VaultSummary).toEqual({
+      vault: V1,
+      deposits: [
+        { token: XLM, amount: String(40n * USD), from: ALICE, tx: "d2", ledger: 211, at: at(211) },
+        { token: USDC, amount: String(100n * USD), from: ALICE, tx: "d1", ledger: 210, at: at(210) },
+      ],
+      withdrawals: [{ token: USDC, amount: String(30n * USD), to: BOB, tx: "w1", ledger: 450, at: at(450) }],
+      netDeposited: { [USDC]: String(70n * USD), [XLM]: String(40n * USD) },
+      // 70 USDC at $1 and 40 XLM at $0.25.
+      netDepositedUsd: String(80n * USD),
+      historyComplete: true,
+      since: at(112),
+    });
+    expect((await get(`/vaults/${V2}/summary`)).body).toMatchObject({ netDeposited: { [USDC]: String(-5n * USD) }, netDepositedUsd: String(-5n * USD) });
+    expect((await get(`/vaults/${V3}/summary`)).body).toMatchObject({ netDeposited: { [USDC]: String(7n * USD), [ODD]: "3" }, netDepositedUsd: null });
+
+    expect(((await get(`/vaults?owner=${ALICE}`)).body as OwnedVault[]).map((v) => [v.vault, v.netDepositedUsd, v.historyComplete])).toEqual([
+      [V1, String(80n * USD), true],
+      [V3, null, true],
+    ]);
+    expect(((await get(`/vaults?owner=${BOB}`)).body as OwnedVault[]).map((v) => v.netDepositedUsd)).toEqual([String(-5n * USD)]);
+
+    // Prices move: the USD figure follows the latest refresh.
+    w.chain.oracleState.mockResolvedValueOnce({ decimals: 14, prices: { USDC: { price: 10n ** 14n, timestamp: 1n }, XLM: { price: 5n * 10n ** 13n, timestamp: 1n } } });
+    await w.snapshot.refresh();
+    expect(w.read.summary(V1).netDepositedUsd).toBe(String(90n * USD));
+
+    expect((await get(`/vaults/${contractId(77)}/summary`)).status).toBe(404);
+    expect((await get(`/vaults/${ALICE}/summary`)).status).toBe(400);
+  });
+
+  it("counts deposit and withdraw calls only: a vault funded by plain transfers has a zero net", async () => {
+    const w = world();
+    await w.sync();
+    // V3 holds 7 USDC that came in by plain transfer: its balance counts, its net deposited does not.
+    expect(w.read.leaders().find((l) => l.address === OTHER_LEADER)).toMatchObject({ delegatedUsd: String(7n * USD) });
+    expect((await api(w.read)(`/vaults/${V3}/summary`)).body).toEqual({
+      vault: V3,
+      deposits: [],
+      withdrawals: [],
+      netDeposited: {},
+      netDepositedUsd: "0",
+      historyComplete: true,
+      since: at(112),
+    });
+  });
+
+  it("says when a vault's history is incomplete: created before the indexed history, or before skipped ledgers", async () => {
+    const w = world({ createdBefore: [V1], extra: [transferEvent({ ledger: 220, vault: V1, kind: "deposit", account: ALICE, amount: 2n * USD })] });
+    await w.sync();
+    const get = api(w.read);
+    // V1 is a factory vault the snapshot knows, but its creation predates the indexed ledgers.
+    expect((await get(`/vaults/${V1}/summary`)).body).toMatchObject({ netDeposited: { [USDC]: String(2n * USD) }, historyComplete: false, since: at(112) });
+    expect(((await get(`/vaults?owner=${ALICE}`)).body as OwnedVault[]).map((v) => [v.vault, v.createdAt, v.historyComplete])).toEqual([
+      [V1, null, false],
+      [V3, at(202), true],
+    ]);
+
+    // The relay was down longer than the RPC keeps events: vaults created before the gap are incomplete.
+    w.vaults[LATE] = { owner: BOB, leader: LONER };
+    w.rpc.state.oldest = 2_000;
+    w.rpc.state.latest = 2_100;
+    w.rpc.state.events.push(vaultEvent({ ledger: 2_050, owner: BOB, leader: LONER, vault: LATE, index: 3 }));
+    while (await w.indexer.tick());
+    expect(w.read.summary(V2).historyComplete).toBe(false);
+    expect(w.read.summary(LATE).historyComplete).toBe(true);
   });
 
   it("serves empty lists when nothing happened on-chain yet", async () => {

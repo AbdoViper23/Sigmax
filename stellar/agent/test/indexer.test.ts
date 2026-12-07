@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nativeToScVal } from "@stellar/stellar-sdk";
+import { writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Indexer, type IndexerOptions } from "../src/indexer.js";
+import { ReadApi } from "../src/read-api.js";
 import type { SignalJob } from "../src/relay.js";
-import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER } from "./fakes.js";
+import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER, USDC, XLM } from "./fakes.js";
 import {
+  at,
   eventId,
   fakeRpc,
   newSnapshot,
@@ -16,6 +19,7 @@ import {
   signalEvent,
   snapshotChain,
   swapEvent,
+  transferEvent,
   vaultEvent,
   type FakeRpc,
   type FakeSnapshotChain,
@@ -100,7 +104,7 @@ describe("indexer", () => {
     rpc.state.events.push(swapEvent({ ledger: 1_100, vault: V1, signal: SIG_B, leader: LEADER }));
     rpc.events.mockClear();
     const second = setup(rpc, chain, { file });
-    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps; next ledger 1001/);
+    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals; next ledger 1001$/);
     await catchUp(second.indexer);
 
     // One window: registry and factory, then the vaults' swaps.
@@ -243,7 +247,10 @@ describe("indexer", () => {
     await catchUp(indexer);
 
     const swapCalls = rpc.events.mock.calls.filter((c) => c[0].filters.some((f) => f.topics));
-    expect(swapCalls[0]![0].filters).toEqual([{ type: "contract", topics: [[expect.any(String), "*", "*"]] }]);
+    // Swaps, deposits and withdrawals, by topic from any contract, in one filter.
+    expect(swapCalls[0]![0].filters).toEqual([
+      { type: "contract", topics: [[expect.any(String), "*", "*"], [expect.any(String), "*"], [expect.any(String), "*"]] },
+    ]);
     expect(store.swaps.map((s) => s.vault)).toEqual([V1, V2]);
   });
 
@@ -311,6 +318,163 @@ describe("indexer", () => {
     expect(JSON.parse(await readFile(join(dir, "index.json"), "utf-8")).nextLedger).toBe(1_001);
   });
 
+  it("stores the vaults' deposits and withdrawals with their swaps, in the same requests, and keeps the net per token", async () => {
+    const events = [
+      ...history(),
+      transferEvent({ ledger: 210, vault: V1, kind: "deposit", account: OWNER, amount: 1_000n }),
+      transferEvent({ ledger: 211, vault: V1, kind: "deposit", token: XLM, account: OWNER, amount: 400n }),
+      transferEvent({ ledger: 305, vault: V1, kind: "withdraw", account: OTHER_LEADER, amount: 300n }),
+      transferEvent({ ledger: 306, vault: V2, kind: "withdraw", account: OWNER, amount: 50n }),
+      // A look-alike deposit from a contract that is not a factory vault.
+      transferEvent({ ledger: 307, vault: ROGUE, kind: "deposit", account: OWNER, amount: 9_999n }),
+    ];
+    const rpc = fakeRpc({ events });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const { store, indexer } = setup(rpc, chain);
+    await catchUp(indexer);
+
+    expect(store.transfers.map((t) => [t.vault, t.kind, t.token, t.account, t.amount, t.ledger])).toEqual([
+      [V1, "deposit", USDC, OWNER, "1000", 210],
+      [V1, "deposit", XLM, OWNER, "400", 211],
+      [V1, "withdraw", USDC, OTHER_LEADER, "300", 305],
+      [V2, "withdraw", USDC, OWNER, "50", 306],
+    ]);
+    expect(store.transfers[0]).toMatchObject({ at: at(210), tx: `deposit-${V1.slice(0, 6)}-210-0` });
+    expect(store.netOf(V1)).toEqual({ [USDC]: "700", [XLM]: "400" });
+    // Withdrawn without a deposit on record (funded by plain transfer): negative.
+    expect(store.netOf(V2)).toEqual({ [USDC]: "-50" });
+    expect(store.netOf(ROGUE)).toEqual({});
+    expect(store.swaps).toHaveLength(2);
+    // Still one request per window for the registry and factory and one for the vaults.
+    expect(rpc.events.mock.calls).toHaveLength(2);
+    expect(store.transfersFrom).toBe(112);
+    expect(store.transfersFromAt).toBe(at(112));
+  });
+
+  it("stores a deposit the RPC returns twice, or reads again after a restart, only once", async () => {
+    const file = join(dir, "index.json");
+    const dup = transferEvent({ ledger: 301, vault: V1, kind: "deposit", account: OWNER, amount: 1_000n });
+    const rpc = fakeRpc({ events: [...history(), dup] });
+    rpc.events.mockImplementation(async (req) => {
+      const page = rpc.state.events
+        .filter((e) => e.ledger >= req.startLedger && e.ledger < req.endLedger && (!req.filters[0]!.contractIds || req.filters.some((f) => f.contractIds!.includes(e.contractId))))
+        .filter((e) => req.filters.some((f) => !f.topics || f.topics.some((t) => t.length === e.topic!.length && t.every((seg, i) => seg === "*" || seg === e.topic![i]))))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      // The deposit comes back twice in the same page.
+      return page.flatMap((e) => (e.id === dup.id ? [e, e] : [e]));
+    });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const first = setup(rpc, chain, { file });
+    await catchUp(first.indexer);
+    await first.indexer.stop();
+    expect(first.store.transfers).toHaveLength(1);
+    expect(first.store.netOf(V1)).toEqual({ [USDC]: "1000" });
+
+    // After a restart the store refuses the same event again, from the main cursor or the back-fill.
+    const second = setup(rpc, chain, { file });
+    await second.store.load();
+    expect(second.store.addTransfer({ ...first.store.transfers[0]! })).toBe(false);
+    expect(second.store.addTransfer({ ...first.store.transfers[0]! }, true)).toBe(false);
+    rpc.state.latest = 1_100;
+    await catchUp(second.indexer);
+    expect(second.store.transfers).toHaveLength(1);
+    expect(second.store.netOf(V1)).toEqual({ [USDC]: "1000" });
+  });
+
+  it("migrates a schema 1 data file: keeps its history and back-fills deposits and withdrawals before serving", async () => {
+    const file = join(dir, "index.json");
+    const transfers = [
+      // Before the oldest ledger the RPC still keeps when the new version starts: lost.
+      transferEvent({ ledger: 140, vault: V1, kind: "deposit", account: OWNER, amount: 7n }),
+      transferEvent({ ledger: 250, vault: V1, kind: "deposit", account: OWNER, amount: 1_000n }),
+      transferEvent({ ledger: 650, vault: V1, kind: "withdraw", account: OWNER, amount: 400n }),
+      transferEvent({ ledger: 900, vault: V2, kind: "deposit", token: XLM, account: OWNER, amount: 30n }),
+    ];
+    const V3 = contractId(13);
+    // V3 is created inside the schema 1 history, but before the ledgers the back-fill can still read.
+    const early = vaultEvent({ ledger: 130, owner: OWNER, leader: LEADER, vault: V3, index: 2 });
+    const rpc = fakeRpc({ events: [...history(), early, ...transfers] });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER }, [V3]: { owner: OWNER, leader: LEADER } });
+
+    // A schema 1 file, as the previous version wrote it after reading ledgers 112 to 1,000.
+    const old = setup(rpc, chain, { file });
+    await catchUp(old.indexer);
+    await old.indexer.stop();
+    const v2 = JSON.parse(await readFile(file, "utf-8")) as Record<string, unknown>;
+    const { transfers: _t, netByVault: _n, transfersFrom: _f, transfersFromAt: _a, backfill: _b, ...v1 } = v2;
+    await writeFile(file, JSON.stringify({ ...v1, schema: 1, lastEventId: eventId(304) }));
+
+    rpc.state.oldest = 150;
+    rpc.state.latest = 1_100;
+    rpc.state.events.push(transferEvent({ ledger: 1_050, vault: V2, kind: "withdraw", token: XLM, account: OWNER, amount: 10n }));
+    rpc.events.mockClear();
+    const next = setup(rpc, chain, { file, maxWindow: 300, maxRequestsPerTick: 1 });
+    expect(await next.store.load()).toMatch(/loaded 1 signals, 3 vaults, 2 swaps, 0 deposits and withdrawals; next ledger 1001; migrated from schema 1/);
+    await next.snapshot.refresh();
+
+    // The first tick reads one back-fill window and is not caught up: the read API keeps answering 503.
+    expect(await next.indexer.tick()).toBe(true);
+    expect(next.store.backfill).toMatchObject({ next: 462, until: 1_001 });
+    expect(next.indexer.caughtUp).toBe(false);
+    expect(next.indexer.ready).toBe(false);
+    expect(rpc.events.mock.calls[0]![0]).toMatchObject({ startLedger: 162, endLedger: 462 });
+    // Deposits and withdrawals only, and only from the factory's vaults.
+    expect(rpc.events.mock.calls[0]![0].filters).toEqual([{ type: "contract", contractIds: [V1, V2, V3], topics: [[expect.any(String), "*"], [expect.any(String), "*"]] }]);
+
+    // A restart in the middle resumes the back-fill where it stopped.
+    await next.indexer.stop();
+    const resumed = setup(rpc, chain, { file, maxWindow: 300 });
+    expect(await resumed.store.load()).toMatch(/1 deposits and withdrawals; next ledger 1001$/);
+    expect(resumed.store.backfill).toMatchObject({ next: 462, until: 1_001 });
+    await resumed.snapshot.refresh();
+    await catchUp(resumed.indexer);
+
+    expect(resumed.indexer.ready).toBe(true);
+    expect(resumed.store.backfill).toBeNull();
+    expect(resumed.store.transfers.map((t) => [t.vault, t.kind, t.amount, t.ledger])).toEqual([
+      [V1, "deposit", "1000", 250],
+      [V1, "withdraw", "400", 650],
+      [V2, "deposit", "30", 900],
+      [V2, "withdraw", "10", 1_050],
+    ]);
+    expect(resumed.store.netOf(V1)).toEqual({ [USDC]: "600" });
+    expect(resumed.store.netOf(V2)).toEqual({ [XLM]: "20" });
+    // The schema 1 history is kept whole, and the main cursor moved on from where it was.
+    expect(resumed.store.signals).toHaveLength(1);
+    expect(resumed.store.vaults.map((v) => v.ledger)).toEqual([130, 200, 201]);
+    expect(resumed.store.swaps).toHaveLength(2);
+    expect(resumed.store.swapsOf(LEADER)).toBe(2);
+    expect(resumed.store.historyFrom).toBe(112);
+    expect(resumed.store.nextLedger).toBe(1_101);
+    // Deposits and withdrawals are known from the back-fill's first ledger on.
+    expect(resumed.store.transfersFrom).toBe(162);
+    expect(resumed.store.transfersFromAt).toBe(at(162));
+    const read = new ReadApi({ store: resumed.store, snapshot: resumed.snapshot, indexer: resumed.indexer });
+    expect(read.summary(V1)).toMatchObject({ netDeposited: { [USDC]: "600" }, historyComplete: true, since: at(162) });
+    expect(read.summary(V3)).toMatchObject({ netDeposited: {}, historyComplete: false, since: at(162) });
+
+    await resumed.indexer.stop();
+    const saved = JSON.parse(await readFile(file, "utf-8")) as { schema: number; backfill: unknown; transfers: unknown[] };
+    expect(saved).toMatchObject({ schema: 2, backfill: null });
+    expect(saved.transfers).toHaveLength(4);
+  });
+
+  it("migrates a schema 1 file that never read a ledger without a back-fill", async () => {
+    const file = join(dir, "index.json");
+    const { STAMP } = await import("./index-fakes.js");
+    await writeFile(
+      file,
+      JSON.stringify({ schema: 1, ...STAMP, historyFrom: null, nextLedger: null, lastEventId: null, signals: [], vaults: [], swaps: [], swapsByLeader: {}, signalsByLeader: {}, runs: {}, gaps: [] }),
+    );
+    const rpc = fakeRpc({ events: [transferEvent({ ledger: 500, vault: V1, kind: "deposit", account: OWNER, amount: 5n })] });
+    const { store, indexer } = setup(rpc, snapshotChain({ [V1]: { owner: OWNER, leader: LEADER } }), { file });
+    expect(await store.load()).toMatch(/migrated/);
+    expect(store.backfill).toBeNull();
+    await catchUp(indexer);
+    expect(store.transfers).toHaveLength(1);
+    expect(store.transfersFrom).toBe(112);
+  });
+
   it("keeps only the newest events when a list is full, without losing the totals", async () => {
     const events = Array.from({ length: 6 }, (_, i) => swapEvent({ ledger: 400 + i, vault: V1, signal: SIG_A, leader: LEADER }));
     const rpc = fakeRpc({ events });
@@ -322,5 +486,11 @@ describe("indexer", () => {
 
     expect(store.swaps.map((s) => s.ledger)).toEqual([402, 403, 404, 405]);
     expect(store.swapsOf(LEADER)).toBe(6);
+
+    const deposits = Array.from({ length: 5 }, (_, i) => transferEvent({ ledger: 400 + i, vault: V1, kind: "deposit", account: OWNER, amount: 10n }));
+    const kept = newStore(undefined, { maxTransfers: 2 });
+    await catchUp(new Indexer(DEPLOYMENT, fakeRpc({ events: deposits }), kept, newSnapshot(chain), undefined, { log: () => {} }));
+    expect(kept.transfers.map((t) => t.ledger)).toEqual([403, 404]);
+    expect(kept.netOf(V1)).toEqual({ [USDC]: "50" });
   });
 });

@@ -1,6 +1,7 @@
 /**
- * The read API's event history: signals committed, vaults created and swaps authorized, as the
- * indexer decoded them from `getEvents`, plus the indexer's position in the ledger.
+ * The read API's event history: signals committed, vaults created, swaps authorized and the
+ * vaults' deposits and withdrawals, as the indexer decoded them from `getEvents`, plus the indexer's
+ * position in the ledger.
  *
  * Stellar RPC keeps about seven days of events, so the store is written to a JSON file and loaded
  * at start: history outlives the RPC's window and the relay's restarts. A write goes to a temporary
@@ -9,15 +10,21 @@
  * a file written for another deployment is ignored and replaced.
  *
  * Memory is bounded: each list keeps its newest `max*` items. Counters that the read API reports
- * as totals (trades per leader) are kept apart from the lists, so trimming old items changes the
- * lists only, never those totals.
+ * as totals (trades per leader, net deposited per vault and token) are kept apart from the lists,
+ * so trimming old items changes the lists only, never those totals.
+ *
+ * Schema 2 added deposits and withdrawals. A schema 1 file for the same deployment is kept whole
+ * and migrated: its signals, vaults, swaps and position stay, and the ledgers it had already read
+ * are read once more for deposits and withdrawals only (the back-fill), from the oldest ledger the
+ * RPC still keeps or the file's first ledger, whichever is later. `transfersFrom` is the first
+ * ledger whose deposits and withdrawals are indexed; it can be later than `historyFrom`.
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-/** Bumped when the file's shape changes; a file of another version is ignored. */
-export const STORE_SCHEMA = 1;
+/** Bumped when the file's shape changes. A schema 1 file is migrated; a file of any other version is ignored. */
+export const STORE_SCHEMA = 2;
 
 export interface StoredSignal {
   /** `getEvents` id: TOID and event index, fixed width, ascending in ledger order. */
@@ -70,6 +77,33 @@ export interface StoredSwap {
   tx: string;
 }
 
+/** A vault's `Deposited` or `Withdrawn` event: a `deposit` or `withdraw` call, never a plain transfer. */
+export interface StoredTransfer {
+  id: string;
+  vault: string;
+  kind: "deposit" | "withdraw";
+  token: string;
+  /** `from` of a deposit, `to` of a withdrawal. */
+  account: string;
+  /** Base units of `token`, positive. */
+  amount: string;
+  ledger: number;
+  at: string;
+  tx: string;
+}
+
+/**
+ * Ledgers read again for deposits and withdrawals after a schema 1 file was migrated. `next` is
+ * null until the indexer has asked the RPC how far back it keeps events.
+ */
+export interface Backfill {
+  next: number | null;
+  /** First ledger the main cursor read with deposits and withdrawals included. */
+  until: number;
+  /** Id of the last back-filled event looked at. */
+  lastId: string | null;
+}
+
 /** A stretch of ledgers the indexer never read (the relay was down longer than the RPC's window). */
 export interface Gap {
   fromLedger: number;
@@ -100,6 +134,14 @@ interface StoreFile extends StoreStamp {
   signals: StoredSignal[];
   vaults: StoredVault[];
   swaps: StoredSwap[];
+  transfers: StoredTransfer[];
+  /** Vault -> token -> deposited minus withdrawn, base units, trimmed transfers included. */
+  netByVault: Record<string, Record<string, string>>;
+  /** First ledger whose deposits and withdrawals are indexed, or null before any was read. */
+  transfersFrom: number | null;
+  /** Close time of `transfersFrom`, ISO-8601, once looked up. */
+  transfersFromAt: string | null;
+  backfill: Backfill | null;
   /** Swaps ever stored per leader, trimmed ones included. */
   swapsByLeader: Record<string, number>;
   /** Signals ever stored per leader, trimmed ones included. */
@@ -112,6 +154,7 @@ export interface StoreLimits {
   maxSignals?: number;
   maxVaults?: number;
   maxSwaps?: number;
+  maxTransfers?: number;
 }
 
 const MAX_GAPS = 50;
@@ -127,6 +170,7 @@ export class IndexStore {
   private readonly maxSignals: number;
   private readonly maxVaults: number;
   private readonly maxSwaps: number;
+  private readonly maxTransfers: number;
 
   constructor(
     private readonly stamp: StoreStamp,
@@ -137,6 +181,7 @@ export class IndexStore {
     this.maxSignals = limits.maxSignals ?? 10_000;
     this.maxVaults = limits.maxVaults ?? 10_000;
     this.maxSwaps = limits.maxSwaps ?? 25_000;
+    this.maxTransfers = limits.maxTransfers ?? 25_000;
   }
 
   /**
@@ -159,17 +204,36 @@ export class IndexStore {
       return "data file is not JSON; starting fresh";
     }
     if (
-      parsed.schema !== STORE_SCHEMA ||
+      (parsed.schema !== STORE_SCHEMA && parsed.schema !== 1) ||
       parsed.network !== this.stamp.network ||
       parsed.signalRegistry !== this.stamp.signalRegistry ||
       parsed.vaultFactory !== this.stamp.vaultFactory
     ) {
       return "data file is for another deployment or schema; starting fresh";
     }
+    let migrated = "";
+    if (parsed.schema === 1) {
+      // Schema 1 had no deposits or withdrawals: keep everything, and read the ledgers it had read
+      // once more for those alone. Where the back-fill starts is settled at the first poll.
+      parsed = {
+        ...parsed,
+        schema: STORE_SCHEMA,
+        transfers: [],
+        netByVault: {},
+        transfersFrom: null,
+        transfersFromAt: null,
+        backfill: parsed.nextLedger === null ? null : { next: null, until: parsed.nextLedger, lastId: null },
+      };
+      migrated = "; migrated from schema 1, deposits and withdrawals to be back-filled";
+    }
     this.data = { ...empty(this.stamp), ...parsed };
-    this.ids = new Set([...this.data.signals, ...this.data.vaults, ...this.data.swaps].map((e) => e.id));
+    this.ids = new Set([...this.data.signals, ...this.data.vaults, ...this.data.swaps, ...this.data.transfers].map((e) => e.id));
     this.version++;
-    return `loaded ${this.data.signals.length} signals, ${this.data.vaults.length} vaults, ${this.data.swaps.length} swaps; next ledger ${this.data.nextLedger}`;
+    if (migrated) this.dirty = true;
+    return (
+      `loaded ${this.data.signals.length} signals, ${this.data.vaults.length} vaults, ${this.data.swaps.length} swaps, ` +
+      `${this.data.transfers.length} deposits and withdrawals; next ledger ${this.data.nextLedger}${migrated}`
+    );
   }
 
   /** Write the file if anything changed since the last write. Writes never overlap. */
@@ -224,6 +288,54 @@ export class IndexStore {
   begin(ledger: number): void {
     this.data.nextLedger = ledger;
     this.data.historyFrom = ledger;
+    this.data.transfersFrom = ledger;
+    this.data.transfersFromAt = null;
+    this.data.backfill = null;
+    this.touch();
+  }
+
+  get transfersFrom(): number | null {
+    return this.data.transfersFrom;
+  }
+
+  get transfersFromAt(): string | null {
+    return this.data.transfersFromAt;
+  }
+
+  setTransfersFromAt(at: string): void {
+    this.data.transfersFromAt = at;
+    this.touch();
+  }
+
+  /** The back-fill still to read after a migration, or null when there is none. */
+  get backfill(): Readonly<Backfill> | null {
+    return this.data.backfill;
+  }
+
+  /**
+   * Make sure the back-fill reads from `ledger` at the earliest: where it starts the first time,
+   * and later only when the RPC no longer keeps the ledgers it was about to read. Either way
+   * deposits and withdrawals count as indexed from there on (a vault created earlier is no longer
+   * complete). Ends the back-fill when there is nothing left to read.
+   */
+  startBackfill(ledger: number): void {
+    const b = this.data.backfill;
+    if (!b) return;
+    const from = Math.min(Math.max(ledger, b.next ?? ledger), b.until);
+    if (from === b.next) return;
+    b.next = from;
+    this.data.transfersFrom = from;
+    this.data.transfersFromAt = null;
+    if (from >= b.until) this.data.backfill = null;
+    this.touch();
+  }
+
+  /** Every back-fill ledger before `ledger` has been read. */
+  advanceBackfill(ledger: number): void {
+    const b = this.data.backfill;
+    if (!b) return;
+    b.next = ledger;
+    if (ledger >= b.until) this.data.backfill = null;
     this.touch();
   }
 
@@ -276,6 +388,34 @@ export class IndexStore {
     return true;
   }
 
+  /**
+   * Store a deposit or withdrawal and update the vault's net. Read by the main cursor it is a
+   * duplicate at or below `lastEventId`; read by the back-fill (`backfill`), whose events all lie
+   * below it, it is a duplicate when its id was stored or the back-fill already passed it. A
+   * back-filled event is put in id order.
+   */
+  addTransfer(t: StoredTransfer, backfill = false): boolean {
+    if (backfill) {
+      const b = this.data.backfill;
+      if (this.ids.has(t.id) || (b?.lastId != null && t.id <= b.lastId)) return false;
+      if (b) b.lastId = t.id;
+      let i = this.data.transfers.length;
+      while (i > 0 && this.data.transfers[i - 1]!.id > t.id) i--;
+      this.data.transfers.splice(i, 0, t);
+      this.ids.add(t.id);
+      this.touch();
+    } else {
+      if (this.seen(t.id)) return false;
+      this.data.transfers.push(t);
+      this.added(t.id);
+    }
+    const net = (this.data.netByVault[t.vault] ??= {});
+    const delta = t.kind === "deposit" ? BigInt(t.amount) : -BigInt(t.amount);
+    net[t.token] = (BigInt(net[t.token] ?? "0") + delta).toString();
+    this.trim(this.data.transfers, this.maxTransfers);
+    return true;
+  }
+
   /** Swaps whose transaction has not been looked up yet, oldest first. */
   pendingFills(limit: number): StoredSwap[] {
     return this.data.swaps.filter((s) => s.fillPending).slice(0, limit);
@@ -317,6 +457,15 @@ export class IndexStore {
 
   get swaps(): readonly StoredSwap[] {
     return this.data.swaps;
+  }
+
+  get transfers(): readonly StoredTransfer[] {
+    return this.data.transfers;
+  }
+
+  /** A vault's deposited minus withdrawn per token, base units; empty when it has neither. */
+  netOf(vault: string): Readonly<Record<string, string>> {
+    return this.data.netByVault[vault] ?? {};
   }
 
   run(commitment: string): RunCounts | undefined {
@@ -363,6 +512,11 @@ function empty(stamp: StoreStamp): StoreFile {
     signals: [],
     vaults: [],
     swaps: [],
+    transfers: [],
+    netByVault: {},
+    transfersFrom: null,
+    transfersFromAt: null,
+    backfill: null,
     swapsByLeader: {},
     signalsByLeader: {},
     runs: {},
