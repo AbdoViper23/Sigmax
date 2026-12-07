@@ -49,6 +49,8 @@ export interface FinishedTradesTableProps {
   label?: string;
   /** One sentence under the heading. */
   description?: ReactNode;
+  /** An info button beside the heading (a `Hint`), for an explanation too long to show. */
+  hint?: ReactNode;
   /** Shown instead of the table when there is no finished trade. Default: a compact `NoFinishedTrades`. */
   empty?: ReactNode;
   /** Rows shown before "Show N more", per layout (`wide`: the table; `narrow`: the stacked list). Default all. */
@@ -88,6 +90,7 @@ export function FinishedTradesTable({
   headingLevel = 2,
   label = "Finished trades",
   description,
+  hint,
   empty,
   initial,
   limit = POSITIONS_LIMIT,
@@ -112,6 +115,12 @@ export function FinishedTradesTable({
   const wideCut = initial?.wide !== undefined && initial.wide < count;
   const narrowCut = initial?.narrow !== undefined && initial.narrow < count;
 
+  const title = (
+    <H id={`${testId}-title`} className={headingLevel === 2 ? "text-xl font-semibold tracking-tight" : "text-base font-semibold"} data-testid={`${testId}-heading`}>
+      {headingText}
+    </H>
+  );
+
   return (
     <section
       aria-labelledby={headingText !== null ? `${testId}-title` : undefined}
@@ -121,11 +130,15 @@ export function FinishedTradesTable({
     >
       {(headingText !== null || description) && (
         <div className="flex flex-col gap-1">
-          {headingText !== null && (
-            <H id={`${testId}-title`} className={headingLevel === 2 ? "text-xl font-semibold tracking-tight" : "text-base font-semibold"} data-testid={`${testId}-heading`}>
-              {headingText}
-            </H>
-          )}
+          {headingText !== null &&
+            (hint ? (
+              <div className="flex items-center gap-1">
+                {title}
+                {hint}
+              </div>
+            ) : (
+              title
+            ))}
           {description && <div className="max-w-[65ch] text-sm text-muted-foreground">{description}</div>}
         </div>
       )}
@@ -260,7 +273,7 @@ function EndedByFollowers({ positions, renderSignal }: { positions: LeaderPositi
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-2" data-testid="ended-by-followers" data-count={positions.length}>
       <CollapsibleTrigger
-        render={<Button variant="ghost" size="sm" className="-ml-2.5 self-start text-sm font-normal text-muted-foreground" data-testid="ended-by-followers-toggle" />}
+        render={<Button variant="ghost" size="sm" className="-ml-2.5 h-auto min-h-8 max-w-full self-start text-left text-sm font-normal whitespace-normal text-muted-foreground" data-testid="ended-by-followers-toggle" />}
       >
         {endedByFollowersLine(positions.length)}
         <ChevronDownIcon data-icon="inline-end" aria-hidden="true" className={cn("transition-transform", open && "rotate-180")} />

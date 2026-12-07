@@ -1,3 +1,4 @@
+import { Link, useLocation } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { MoreButton } from "@/components/sigmax/TradeTable";
@@ -16,31 +17,25 @@ const FIRST = { narrow: 3, wide: 10 } as const;
 /** The id of a signal's row, for links that jump to it ("see Signal 7"). */
 export const signalRowId = (seq: number) => `signal-${seq}`;
 
-const JUMP_EVENT = "sigmax:jump-to-signal";
-
 /**
- * Bring a signal's row into view from anywhere on the page (for example a finished trade's
- * "Signals 41 → 44"): the list opens if the row is folded, scrolls to it, focuses it and marks it
- * for a moment.
+ * A link from a finished trade to its signal's row on the profile's Signals tab: the URL carries
+ * `tab=signals` and the row's id as its hash, and `SignalList` brings the row into view and focus.
+ * `children` default "Signal N".
  */
-export function jumpToSignal(seq: number) {
-  window.dispatchEvent(new CustomEvent<number>(JUMP_EVENT, { detail: seq }));
-}
-
-/** A link to a signal's row on this page; `children` default "Signal N". */
-export function SignalJumpLink({ seq, children, className }: { seq: number; children?: ReactNode; className?: string }) {
+export function SignalJumpLink({ address, seq, children, className }: { address: string; seq: number; children?: ReactNode; className?: string }) {
   return (
-    <a
-      href={`#${signalRowId(seq)}`}
-      onClick={(e) => {
-        e.preventDefault();
-        jumpToSignal(seq);
-      }}
+    <Link
+      to="/leaders/$address"
+      params={{ address }}
+      search={{ tab: "signals" }}
+      hash={signalRowId(seq)}
+      resetScroll={false}
+      hashScrollIntoView={false}
       className={cn("font-medium text-foreground underline underline-offset-4", className)}
       data-testid="signal-jump-link"
     >
       {children ?? `Signal ${seq}`}
-    </a>
+    </Link>
   );
 }
 
@@ -65,17 +60,14 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
   const all = total === undefined || total <= signals.length;
 
   const [marked, setMarked] = useState<number | null>(null);
+  /** The row to bring into view once the list has rendered it unfolded. */
+  const [target, setTarget] = useState<number | null>(null);
 
   /** Open the list if needed, then bring the signal's row into view, move focus to it and mark it. */
   const jump = useCallback((seq: number) => {
     setExpanded(true);
     setMarked(seq);
-    requestAnimationFrame(() => {
-      const row = listRef.current?.querySelector<HTMLElement>(`#${signalRowId(seq)}`);
-      const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      row?.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
-      row?.focus({ preventScroll: true });
-    });
+    setTarget(seq);
   }, []);
   const jumpTo = (seq: number) => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -83,13 +75,26 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
   };
 
   useEffect(() => {
-    const on = (e: Event) => {
-      const seq = (e as CustomEvent<unknown>).detail;
-      if (typeof seq === "number") jump(seq);
-    };
-    window.addEventListener(JUMP_EVENT, on);
-    return () => window.removeEventListener(JUMP_EVENT, on);
-  }, [jump]);
+    if (target === null || !expanded) return;
+    const row = listRef.current?.querySelector<HTMLElement>(`#${signalRowId(target)}`);
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    row?.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+    row?.focus({ preventScroll: true });
+    setTarget(null);
+  }, [target, expanded]);
+
+  // Arriving with one of its rows in the URL's hash (a finished trade's signal link, or a shared
+  // link): jump to it, on mount and whenever the hash names another of its rows.
+  // A refetch of the list does not jump again.
+  const hash = useLocation({ select: (l) => l.hash });
+  const handled = useRef<string | null>(null);
+  useEffect(() => {
+    if (hash === handled.current) return;
+    const seq = signals.find((s) => signalRowId(s.seq) === hash)?.seq;
+    if (seq === undefined) return;
+    handled.current = hash;
+    jump(seq);
+  }, [hash, signals, jump]);
 
   // The mark fades after a few seconds.
   useEffect(() => {

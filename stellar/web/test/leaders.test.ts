@@ -295,3 +295,12 @@ describe("trade signal labels", () => {
     expect(tradeSignalLabel({ signal: "f548", signalSeq: null })).toBeUndefined();
   });
 });
+
+describe("profile tabs", () => {
+  it("accepts only the four tab ids", () => {
+    expect(leaders.LEADER_TABS).toEqual(["trades", "signals", "trust", "costs"]);
+    expect(leaders.isLeaderTab("signals")).toBe(true);
+    expect(leaders.isLeaderTab("x")).toBe(false);
+    expect(leaders.isLeaderTab(undefined)).toBe(false);
+  });
+});

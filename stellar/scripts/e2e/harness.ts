@@ -87,7 +87,9 @@ export class Harness {
   /**
    * The 390 px check: the page must not scroll sideways, and no visible content may stick out of
    * the viewport (content clipped by an `overflow: hidden` ancestor does not scroll, so the first
-   * test alone misses it). Decorative layers (`aria-hidden`) are ignored.
+   * test alone misses it). Decorative layers (`aria-hidden`) are ignored, and so is content inside
+   * a strip that scrolls sideways on its own (`overflow-x: auto` or `scroll`, such as a tab list)
+   * while the strip itself fits the viewport.
    */
   async checkNoSideScroll(page: Page, where: string) {
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -96,6 +98,12 @@ export class Harness {
       const out = [];
       for (const el of document.querySelectorAll("main h1, main h2, main h3, main p, main a, main button, main li, main dd, main figure, main [data-slot]")) {
         if (el.closest("[aria-hidden=true]")) continue;
+        let scroller = el.parentElement;
+        while (scroller && !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) scroller = scroller.parentElement;
+        if (scroller && scroller !== document.documentElement && scroller !== document.body) {
+          const s = scroller.getBoundingClientRect();
+          if (s.left >= -1 && s.right <= window.innerWidth + 1) continue;
+        }
         const r = el.getBoundingClientRect();
         if (r.width === 0 || r.height === 0) continue;
         if (r.right > window.innerWidth + 1 || r.left < -1) out.push(el.tagName.toLowerCase() + (el.className && typeof el.className === "string" ? "." + el.className.split(" ")[0] : "") + " right=" + Math.round(r.right));
@@ -124,6 +132,18 @@ export class Harness {
       this.issues.push({ where, kind: "axe", detail: `${v.impact} ${v.id}: ${v.help} (${v.nodes.length} nodes: ${targets})` });
     }
   }
+}
+
+/**
+ * Open a leader profile's tab (`trades`, `signals`, `trust`, `costs`): click its trigger and wait
+ * until it is selected and its panel is shown.
+ */
+export async function openTab(page: Page, id: string, timeout = 30_000): Promise<void> {
+  const tab = page.locator(`[data-testid="tab-${id}"]`);
+  await tab.click({ timeout });
+  await page.waitForFunction((t) => document.querySelector(`[data-testid="tab-${t}"]`)?.getAttribute("aria-selected") === "true", id, { timeout });
+  const panel = await tab.getAttribute("aria-controls");
+  await (panel ? page.locator(`[id="${panel}"]`) : page.locator('[role="tabpanel"]')).first().waitFor({ state: "visible", timeout });
 }
 
 /**

@@ -17,7 +17,7 @@
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page } from "playwright-core";
 
-import { WIDTHS, type Harness, type Journey } from "../harness.js";
+import { openTab, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
 
 /** A vault from the README's verified Testnet run; any C... address renders the page. */
 const SAMPLE_VAULT = "CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72";
@@ -25,6 +25,9 @@ const SAMPLE_VAULT = "CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72";
 const SAMPLE_LEADER = "GBHR6NSBSR36O5ZT3QEE42YY5I26KIV24KEQJAIU75OYAO6BAKRSN5QO";
 
 const short = (s: string) => `${s.slice(0, 4)}…${s.slice(-4)}`;
+
+/** The relay the app reads (the profile checks pick a leader with finished trades from it). */
+const RELAY = (process.env.RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
 
 interface RouteCase {
   slug: string;
@@ -155,6 +158,7 @@ export const routesJourney: Journey = {
             // The sample leader has no verified domain: nothing is shown, never an "unverified" badge.
             await page.waitForTimeout(500);
             if (await page.locator('main [data-testid="verified-domain"]').count()) h.fail(where, "a verified domain is shown for a leader the relay did not verify");
+            await newLeaderChecks(h, page, where, width);
           }
           if (state === "wallet" && width === 1280 && r.slug === "landing") {
             const account = await page.locator('[data-testid="wallet-account"]').count();
@@ -184,6 +188,7 @@ export const routesJourney: Journey = {
       }
     }
     await darkPass(h);
+    await profileTabs(h);
     await focusNotObscured(h);
     await reflow320(h);
     await guestVaultPrivacy(h);
@@ -206,6 +211,135 @@ async function darkPass(h: Harness) {
     await h.checkA11y(page, where);
     await h.shot(page, `dark-1280-${r.slug}`);
   }
+  await ctx.close();
+}
+
+/** One "Copy this leader" in the DOM; on phones it is in the dock (it arrives once the dock is mounted, so wait for it). */
+async function copyLeaderOnce(h: Harness, page: Page, where: string, width: Width) {
+  const sel = width === 390 ? '[data-testid="bottom-dock"] [data-testid="copy-leader"]' : '[data-testid="copy-leader"]';
+  await page.locator(sel).waitFor({ timeout: 15_000 }).catch(() => h.fail(where, width === 390 ? "Copy this leader is not in the dock" : "no Copy this leader"));
+  const n = await page.locator('[data-testid="copy-leader"]').count();
+  if (n !== 1) h.fail(where, `${n} Copy this leader buttons in the DOM, expected 1`);
+}
+
+/** The sample leader has no signals: the new-leader state, no tabs and no chart, trust and costs stacked. */
+async function newLeaderChecks(h: Harness, page: Page, where: string, width: Width) {
+  await page.locator('[data-testid="leader-new"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "the sample leader does not read as a new leader"));
+  await copyLeaderOnce(h, page, where, width);
+  if (await page.locator('[data-testid="result-chart"]').count()) h.fail(where, "a running-total chart on a leader with no finished trade");
+  if (await page.locator('[role="tablist"]').count()) h.fail(where, "a new leader's profile has tabs");
+  for (const id of ["trust-panel", "fees"]) if ((await page.locator(`[data-testid="${id}"]`).count()) !== 1) h.fail(where, `a new leader's profile does not show ${id} once`);
+}
+
+/** The first leader in the relay's directory with at least two finished trades (a close signal ended them). */
+async function leaderWithFinishedTrades(): Promise<{ address: string; finished: number } | null> {
+  const list = (await (await fetch(`${RELAY}/leaders`)).json()) as { address: string }[];
+  for (const l of list) {
+    const d = (await (await fetch(`${RELAY}/leaders/${l.address}`)).json()) as { finishedTrades?: number };
+    if (typeof d.finishedTrades === "number" && d.finishedTrades >= 2) return { address: l.address, finished: d.finishedTrades };
+  }
+  return null;
+}
+
+/**
+ * A profile with finished trades, at 1280 and 390 px (light) and in the dark theme: one Copy this
+ * leader (in the dock on phones, also on a hard load straight onto the profile), the running-total
+ * chart, every tab opened (selected, its own content mounted alone, the URL says which, the
+ * default left out), a signal number in a finished trade opening the Signals tab with its row
+ * focused and marked, and no sideways scroll at 390 and 320 px (the tab strip scrolls inside itself).
+ */
+async function profileTabs(h: Harness) {
+  const pick = await leaderWithFinishedTrades().catch(() => null);
+  if (!pick) return h.fail("profile tabs", `no leader on the relay at ${RELAY} has two finished trades to check the profile with`);
+  const path = `/leaders/${pick.address}`;
+  /** Each tab's own content. */
+  const PANELS: Record<string, string> = { trades: "trade-list", signals: "signal-list", trust: "trust-panel", costs: "fees" };
+  const panelOf = (id: string) => PANELS[id]!;
+  for (const scheme of ["light", "dark"] as const) {
+    for (const width of WIDTHS) {
+      const ctx = await h.context(width, { wallet: false, colorScheme: scheme });
+      let where = `${scheme} ${width}px profile ${short(pick.address)}`;
+      const page = await h.page(ctx, () => where);
+      // A hard load straight onto the profile URL.
+      await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="tab-trades"]').waitFor({ timeout: DATA_TIMEOUT });
+      await copyLeaderOnce(h, page, where, width);
+      await page.locator('[data-testid="result-chart"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, `no running-total chart for a leader with ${pick.finished} finished trades`));
+      await settled(page).catch(() => undefined);
+      const label = (await page.locator('[data-testid="result-chart"] svg').getAttribute("aria-label").catch(() => null)) ?? "";
+      const charted = /of (\d+) finished trade/.exec(label)?.[1];
+      const counted = (await page.locator('[data-testid="finished-count"]').innerText().catch(() => "")).trim();
+      if (charted && /^\d+$/.test(counted) && charted !== counted) h.fail(where, `the chart sums ${charted} trades while the tab counts ${counted}`);
+      for (const id of ["results-note", "open-trades-note"]) if (!(await page.locator(`[data-testid="${id}"]`).isVisible())) h.fail(where, `${id} is not visible on Finished trades`);
+      if ((await page.locator('[data-testid="finished-trades"] [data-testid="hint"]').count()) !== 1) h.fail(where, "the finished trades heading has no hint");
+      if (width === 390) await h.checkNoSideScroll(page, where);
+      await h.checkA11y(page, where);
+      await h.shot(page, `${scheme}-${width}-profile-trades`);
+      if (scheme === "dark") {
+        await ctx.close();
+        continue;
+      }
+
+      // Every tab: selected, its content mounted alone, the URL names it (the default is left out).
+      for (const id of ["signals", "trust", "costs", "trades"]) {
+        where = `${scheme} ${width}px profile tab ${id}`;
+        await openTab(page, id).catch(() => h.fail(where, `the ${id} tab did not open`));
+        const tab = new URL(page.url()).searchParams.get("tab");
+        if (tab !== (id === "trades" ? null : id)) h.fail(where, `the URL's tab is ${tab ?? "absent"}`);
+        if (new URL(page.url()).hash) h.fail(where, `a tab change kept the hash ${new URL(page.url()).hash}`);
+        for (const other of ["trades", "signals", "trust", "costs"]) {
+          const n = await page.locator(`[data-testid="${panelOf(other)}"]`).count();
+          if (other === id && n !== 1) h.fail(where, `${panelOf(other)} is mounted ${n} times on its own tab`);
+          if (other !== id && n !== 0) h.fail(where, `${panelOf(other)} is mounted on the ${id} tab`);
+        }
+        if (id !== "trades") {
+          if (width === 390) await h.checkNoSideScroll(page, where);
+          await h.checkA11y(page, where);
+          await h.shot(page, `${scheme}-${width}-profile-${id}`);
+        }
+      }
+
+      // A signal number in a finished trade opens the Signals tab with that row focused and marked.
+      where = `${scheme} ${width}px profile signal link`;
+      const link = page.locator('[data-testid="finished-signals"]:visible [data-testid="signal-jump-link"]').first();
+      if (!(await link.count())) h.fail(where, "no finished trade links its signal");
+      else {
+        const seq = (await link.innerText()).trim();
+        await link.click();
+        await page.waitForFunction((id) => document.activeElement?.id === id, `signal-${seq}`, { timeout: 10_000 }).catch(() => h.fail(where, `Signal ${seq}'s row is not focused`));
+        if ((await page.locator('[data-testid="tab-signals"]').getAttribute("aria-selected")) !== "true") h.fail(where, "the Signals tab is not selected");
+        const url = new URL(page.url());
+        if (url.searchParams.get("tab") !== "signals" || url.hash !== `#signal-${seq}`) h.fail(where, `landed on ${url.search}${url.hash}`);
+        if ((await page.locator(`#signal-${seq}`).getAttribute("data-marked")) !== "true") h.fail(where, `Signal ${seq}'s row is not marked`);
+        if (!(await page.locator(`#signal-${seq}`).isVisible())) h.fail(where, `Signal ${seq}'s row is folded away`);
+        await h.shot(page, `${scheme}-${width}-profile-signal-jump`, { fullPage: false });
+      }
+
+      // A link straight to a tab opens it; an unknown tab falls back to Finished trades.
+      where = `${scheme} ${width}px profile deep link`;
+      await page.goto(`${h.baseUrl}${path}?tab=trust`, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="trust-panel"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "?tab=trust does not open What you trust"));
+      await copyLeaderOnce(h, page, where, width);
+      await page.goto(`${h.baseUrl}${path}?tab=nope`, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="tab-trades"][aria-selected="true"]').waitFor({ timeout: DATA_TIMEOUT }).catch(() => h.fail(where, "an unknown tab does not fall back to Finished trades"));
+      await ctx.close();
+    }
+  }
+
+  // WCAG 1.4.10 at 400% zoom: 320 px, the tab strip scrolls inside itself, never the page.
+  const ctx = await h.browser.newContext({ viewport: { width: 320, height: 640 }, reducedMotion: "reduce", deviceScaleFactor: 1 });
+  let where = `guest 320px profile ${short(pick.address)}`;
+  const page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}${path}`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="tab-trades"]').waitFor({ timeout: DATA_TIMEOUT });
+  await settled(page).catch(() => undefined);
+  await h.checkNoSideScroll(page, where);
+  for (const id of ["signals", "costs"]) {
+    where = `guest 320px profile tab ${id}`;
+    await openTab(page, id).catch(() => h.fail(where, `the ${id} tab did not open`));
+    await h.checkNoSideScroll(page, where);
+  }
+  await h.shot(page, "guest-320-profile-costs", { fullPage: false });
   await ctx.close();
 }
 

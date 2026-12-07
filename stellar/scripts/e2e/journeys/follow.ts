@@ -25,7 +25,7 @@ import { Keypair } from "@stellar/stellar-sdk";
 import type { Page } from "playwright-core";
 
 import { loadDeployment } from "../../lib.js";
-import { installWalletBridge, type Harness, type Journey, type Width } from "../harness.js";
+import { installWalletBridge, openTab, type Harness, type Journey, type Width } from "../harness.js";
 
 /** A leader with signals and copied trades on Testnet. */
 const LEADER = "GB4WD4GAGH2IX2MZI5MSTTI4AU5UPOMRZDTMWKYJMQ4LLY7LCHP6EEXD";
@@ -94,10 +94,10 @@ export const followJourney: Journey = {
     // 3. The leader's profile (opened by a click far from the address: the whole card is the link).
     await clickCentre(page, row.locator("dl"));
     await h.checkTitle(page, "follow profile", `Leader ${short(LEADER)} – Sigmax`);
-    await page.locator('[data-testid="signal-list"]').waitFor({ timeout: 60_000 });
+    await page.locator('[data-testid="tab-signals"]').waitFor({ timeout: 60_000 });
     await checkProfile(h, page, "follow profile");
     await both("leader");
-    await checkTrustFirstOnPhones(h, page);
+    await checkProfileOnPhones(h, page);
 
     // 4. Follow: limits with the Balanced preset.
     await page.locator('[data-testid="copy-leader"]').first().click();
@@ -325,11 +325,11 @@ async function emptyProfile(h: Harness, page: Page, both: (name: string) => Prom
   await page.goto(`${h.baseUrl}/leaders/${E2E_LEADER}`, { waitUntil: "domcontentloaded" });
   await h.checkTitle(page, "follow e2e leader profile", `Leader ${short(E2E_LEADER)} – Sigmax`);
   await page
-    .locator('[data-testid="leader-new"], [data-testid="signal-list"]')
+    .locator('[data-testid="leader-new"], [data-testid="tab-signals"]')
     .first()
     .waitFor({ timeout: 60_000 })
     .catch(() => h.fail("follow e2e leader profile", "the profile shows neither signals nor the new-leader state"));
-  if (await page.locator('[data-testid="signal-list"]').count()) await checkProfile(h, page, "follow e2e leader profile");
+  if (await page.locator('[data-testid="tab-signals"]').count()) await checkProfile(h, page, "follow e2e leader profile");
   await both("leader-e2e");
 
   const fresh = Keypair.random().publicKey();
@@ -375,7 +375,11 @@ async function clickCentre(page: Page, el: ReturnType<Page["locator"]>) {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
-/** The profile's must-haves: the visitor intro, honest 0-copy rows, "Latest N of M", the trust card with fees. */
+/**
+ * The profile's must-haves, tab by tab: the visitor intro; Finished trades (the default tab) with
+ * no open trade, the two notes and signal links that land on the Signals tab; Signals with honest
+ * 0-copy rows and "Latest N of M"; What you trust; Costs. Ends back on Finished trades.
+ */
 async function checkProfile(h: Harness, page: Page, where: string) {
   if (!(await page.locator('[data-testid="leader-intro"]').count())) {
     // Hidden only when the connected wallet already copies this leader.
@@ -384,26 +388,12 @@ async function checkProfile(h: Harness, page: Page, where: string) {
     const intro = await page.locator('[data-testid="leader-intro"]').innerText();
     if (!/links this exact address from their own X or Telegram/.test(intro)) h.fail(where, "the intro does not tell visitors to check the address");
   }
-  const list = await page.locator('[data-testid="signal-list"]').innerText();
-  if (/not known|skips not/i.test(list)) h.fail(where, "a signal row still says 'not known'");
-  // Decision 4: no public success rate anywhere on the profile.
-  if (/went through|success rate|\d+%/i.test(list)) h.fail(where, "the signal list still shows a success rate");
-  const signalsHeading = (await page.locator('[data-testid="signals-heading"]').innerText()).trim();
-  if (!/^(Latest \d[\d,]* of \d[\d,]* signals|\d[\d,]* signals?)$/.test(signalsHeading)) h.fail(where, `signals heading reads "${signalsHeading}"`);
-  const more = (await page.locator('[data-testid="signals-more"]:visible').innerText().catch(() => "")).trim();
-  if (signalsHeading.startsWith("Latest") && /Show all/.test(more)) h.fail(where, `"${more}" on a partial signal list ("${signalsHeading}")`);
-  // "Latest N of M": M is the same count as the "Signals committed" tile.
-  const ofTotal = /of (\d[\d,]*) signals/.exec(signalsHeading)?.[1]?.replace(/,/g, "");
-  const tile = (await page.locator('[data-testid="leader-stats"] dd').first().innerText()).replace(/,/g, "").trim();
-  if (ofTotal && ofTotal !== tile) h.fail(where, `"${signalsHeading}" while the tile says ${tile}`);
-  const zero = page.locator('[data-testid="signal-row"][data-copies="0"]');
-  if ((await zero.count()) > 0) {
-    if (!(await page.locator('[data-testid="zero-copies-note"]').count())) h.fail(where, "0-copy signals without the footnote");
-    // No empty bar track on a 0-copy row (a bar showing only skipped or failed vaults is fine).
-    const bars = await zero.locator(".rounded-full.bg-muted:not(:has(> div))").count();
-    if (bars) h.fail(where, `${bars} empty bar(s) on 0-copy signal rows`);
-  }
-  for (const label of ["Commitment", "Commit transaction"]) if (!list.includes(label)) h.fail(where, `signal rows lack "${label}"`);
+  // Decision 6: finished trades come first, as the default tab (left out of the URL).
+  const order = await page.locator('[role="tablist"] [data-testid^="tab-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
+  if (order.join(",") !== "tab-trades,tab-signals,tab-trust,tab-costs") h.fail(where, `the tabs read ${order.join(", ")}`);
+  if ((await page.locator('[data-testid="tab-trades"]').getAttribute("aria-selected")) !== "true") h.fail(where, "Finished trades is not the tab a profile opens on");
+  if (new URL(page.url()).searchParams.has("tab")) h.fail(where, `the default tab is in the URL: ${page.url()}`);
+
   // Finished trades only: no open trade on the public profile, and the note says why a viewer could still find them.
   await page.locator('[data-testid="finished-trades"], [data-testid="trade-list"] h2').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
   const heading = (await page.locator('[data-testid="finished-trades-heading"]').innerText().catch(() => "")).trim();
@@ -414,49 +404,77 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   if (await page.locator('[data-testid="trade-row"], [data-testid="trade-item"]').count()) h.fail(where, "the copied-trades list is still on the profile");
   const finishedTile = await page.locator('[data-testid="finished-count"]').innerText().catch(() => "");
   const rows = await page.locator('[data-testid="finished-row"]').count();
-  if (finishedTile && /^(\d|Latest)/.test(heading) && !heading.includes(finishedTile.replace("+", ""))) h.fail(where, `the Finished trades tile (${finishedTile}) and the heading ("${heading}") disagree`);
+  if (finishedTile && /^(\d|Latest)/.test(heading) && !heading.includes(finishedTile.replace("+", ""))) h.fail(where, `the Finished trades count (${finishedTile}) and the heading ("${heading}") disagree`);
   if (/^\d/.test(heading) && rows === 0 && (await page.locator('[data-testid="finished-item"]').count()) === 0) h.fail(where, "a finished trades count with no rows");
   if (/average return:|ranked #\d|win rate/i.test(await page.locator("main").innerText())) h.fail(where, "the profile shows an average return, a ranking or a win rate");
-  if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]:visible').innerText().catch(() => ""))) h.fail(where, "the trust panel does not state the fees");
-  // Decision 8: the trust card says a follower can exit any trade themselves.
-  if (!/exit any trade yourself at any time: withdraw it from the vault and sell it from your own wallet \(two signatures\)/.test((await page.locator('[data-testid="trust-panel"]:visible').innerText().catch(() => "")).replace(/\s+/g, " ")))
-    h.fail(where, "the trust card does not say how to exit a trade");
-  // Decision 6: finished trades come before the signal list.
-  const fin = await page.locator('[data-testid="trade-list"]').boundingBox();
-  const sig = await page.locator('[data-testid="signal-list"]').boundingBox();
-  if (!fin || !sig || fin.y > sig.y) h.fail(where, "finished trades are not above the signal list");
-  // Decision 9: each finished trade names its signals; the table shows on a desktop; results say the fee.
+  // The pool-fee note beside results stays visible.
+  const resultsNote = await page.locator('[data-testid="results-note"]:visible').innerText().catch(() => "");
+  if (!/after the pool's fees/.test(resultsNote)) h.fail(where, `the results note does not say results are after the pool's fees: "${resultsNote}"`);
+  // Decision 9: each finished trade names its signals; the table shows on a desktop; a signal number opens it on the Signals tab.
   const finishedShown = (await page.locator('[data-testid="finished-row"]:visible, [data-testid="finished-item"]:visible').count()) > 0;
   if (finishedShown) {
     if ((page.viewportSize()?.width ?? 0) >= 1280 && (await page.locator('[data-testid="finished-row"]:visible').count()) === 0) h.fail(where, "the finished trades table does not show at 1280 px");
     if ((await page.locator('[data-testid="finished-signals"]:visible').count()) === 0) h.fail(where, "finished trades do not name their signals");
-    if (!/Results include the pool's/.test(await page.locator('[data-testid="finished-trades"]').innerText().catch(() => ""))) h.fail(where, "finished trades do not say results include the pool fee");
+    if ((await page.locator('[data-testid="result-chart"]').count()) === 0 && finishedTile && Number(finishedTile.replace("+", "")) >= 2) h.fail(where, "no running-total chart beside two or more finished trades");
     const link = page.locator('[data-testid="finished-signals"]:visible [data-testid="signal-jump-link"]').first();
     if (await link.count()) {
       const seq = (await link.innerText()).trim();
       await link.click();
-      const target = page.locator(`#signal-${seq}`);
-      await page.waitForFunction((id) => document.activeElement?.id === id, `signal-${seq}`, { timeout: 5_000 }).catch(() => h.fail(where, `the Signal ${seq} link does not bring its row into focus`));
-      if ((await target.getAttribute("data-marked")) !== "true") h.fail(where, `the Signal ${seq} row is not marked after the jump`);
+      await page.waitForFunction((id) => document.activeElement?.id === id, `signal-${seq}`, { timeout: 10_000 }).catch(() => h.fail(where, `the Signal ${seq} link does not bring its row into focus`));
+      if ((await page.locator('[data-testid="tab-signals"]').getAttribute("aria-selected")) !== "true") h.fail(where, `the Signal ${seq} link does not open the Signals tab`);
+      if ((await page.locator(`#signal-${seq}`).getAttribute("data-marked")) !== "true") h.fail(where, `the Signal ${seq} row is not marked after the jump`);
       await page.evaluate(() => window.scrollTo(0, 0));
     }
-  } else {
-    const resultsNote = await page.locator('[data-testid="results-note"]').innerText().catch(() => "");
-    if (/below shows its result/.test(resultsNote)) h.fail(where, `"${resultsNote}" while no trade has finished`);
   }
+
+  // Signals.
+  await openTab(page, "signals");
+  const list = await page.locator('[data-testid="signal-list"]').innerText();
+  if (/not known|skips not/i.test(list)) h.fail(where, "a signal row still says 'not known'");
+  // Decision 4: no public success rate anywhere on the profile.
+  if (/went through|success rate|\d+%/i.test(list)) h.fail(where, "the signal list still shows a success rate");
+  const signalsHeading = (await page.locator('[data-testid="signals-heading"]').innerText()).trim();
+  if (!/^(Latest \d[\d,]* of \d[\d,]* signals|\d[\d,]* signals?)$/.test(signalsHeading)) h.fail(where, `signals heading reads "${signalsHeading}"`);
+  const more = (await page.locator('[data-testid="signals-more"]:visible').innerText().catch(() => "")).trim();
+  if (signalsHeading.startsWith("Latest") && /Show all/.test(more)) h.fail(where, `"${more}" on a partial signal list ("${signalsHeading}")`);
+  // "Latest N of M": M is the same count as the Signals tab's.
+  const ofTotal = /of (\d[\d,]*) signals/.exec(signalsHeading)?.[1]?.replace(/,/g, "");
+  const count = (await page.locator('[data-testid="signals-count"]').innerText()).replace(/,/g, "").trim();
+  if (ofTotal && ofTotal !== count) h.fail(where, `"${signalsHeading}" while the Signals tab says ${count}`);
+  const zero = page.locator('[data-testid="signal-row"][data-copies="0"]');
+  if ((await zero.count()) > 0) {
+    if (!(await page.locator('[data-testid="zero-copies-note"]').count())) h.fail(where, "0-copy signals without the footnote");
+    // No empty bar track on a 0-copy row (a bar showing only skipped or failed vaults is fine).
+    const bars = await zero.locator(".rounded-full.bg-muted:not(:has(> div))").count();
+    if (bars) h.fail(where, `${bars} empty bar(s) on 0-copy signal rows`);
+  }
+  for (const label of ["Commitment", "Commit transaction"]) if (!list.includes(label)) h.fail(where, `signal rows lack "${label}"`);
+
+  // What you trust. Decision 8: it says a follower can exit any trade themselves.
+  await openTab(page, "trust");
+  if (!/exit any trade yourself at any time: withdraw it from the vault and sell it from your own wallet \(two signatures\)/.test((await page.locator('[data-testid="trust-panel"]').innerText().catch(() => "")).replace(/\s+/g, " ")))
+    h.fail(where, "the trust card does not say how to exit a trade");
+
+  // Costs.
+  await openTab(page, "costs");
+  if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]').innerText().catch(() => ""))) h.fail(where, "the costs tab does not state the fees");
+
+  await openTab(page, "trades");
 }
 
-/** On a phone: stats, the Copy card, finished trades, the trust card, then the signal list (decision 6). */
-async function checkTrustFirstOnPhones(h: Harness, page: Page) {
+/** On a phone: Copy this leader in the dock (once), the stats above the tabs, at most 3 signal rows before "Show all". */
+async function checkProfileOnPhones(h: Harness, page: Page) {
+  const where = "follow profile 390px";
   await page.setViewportSize({ width: 390, height: HEIGHT[390] });
-  await page.waitForTimeout(300);
-  const trust = await page.locator('[data-testid="trust-panel"]:visible').boundingBox();
-  const signals = await page.locator('[data-testid="signal-list"]').boundingBox();
-  const finished = await page.locator('[data-testid="trade-list"]').boundingBox();
+  await page.locator('[data-testid="bottom-dock"] [data-testid="copy-leader"]').waitFor({ timeout: 10_000 }).catch(() => h.fail(where, "Copy this leader is not in the dock"));
+  if ((await page.locator('[data-testid="copy-leader"]').count()) !== 1) h.fail(where, `${await page.locator('[data-testid="copy-leader"]').count()} Copy this leader buttons in the DOM`);
   const stats = await page.locator('[data-testid="leader-stats"]').boundingBox();
-  if (!trust || !signals || trust.y > signals.y) h.fail("follow profile 390px", "the trust card is not above the signal list on phones");
-  if (!stats || !finished || !trust || !(stats.y < finished.y && finished.y < trust.y)) h.fail("follow profile 390px", "phones do not read stats, finished trades, then the trust card");
+  const tabs = await page.locator('[role="tablist"]').boundingBox();
+  if (!stats || !tabs || stats.y > tabs.y) h.fail(where, "the stats are not above the tabs on phones");
+  await h.checkNoSideScroll(page, where);
+  await openTab(page, "signals");
   const shownSignals = await page.locator('[data-testid="signal-row"]:visible').count();
-  if (shownSignals > 3) h.fail("follow profile 390px", `${shownSignals} signal rows shown before "Show all" (expected at most 3)`);
+  if (shownSignals > 3) h.fail(where, `${shownSignals} signal rows shown before "Show all" (expected at most 3)`);
+  await openTab(page, "trades");
   await page.setViewportSize({ width: 1280, height: HEIGHT[1280] });
 }

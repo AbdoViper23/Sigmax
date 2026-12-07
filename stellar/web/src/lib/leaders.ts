@@ -27,6 +27,11 @@ export const LEADER_SORTS: { value: LeaderSort; label: string }[] = [
 
 export const isLeaderSort = (v: unknown): v is LeaderSort => v === "followers" || v === "funds" || v === "recent";
 
+/** The leader profile's tabs, in order; the first is the default (left out of the URL). */
+export const LEADER_TABS = ["trades", "signals", "trust", "costs"] as const;
+export type LeaderTab = (typeof LEADER_TABS)[number];
+export const isLeaderTab = (v: unknown): v is LeaderTab => (LEADER_TABS as readonly unknown[]).includes(v);
+
 const time = (iso: string | null) => (iso ? Date.parse(iso) || 0 : 0);
 const cmpBig = (a: string, b: string) => {
   const x = BigInt(a);
