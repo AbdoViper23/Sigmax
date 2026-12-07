@@ -19,23 +19,21 @@ import { cn } from "@/lib/utils";
  * people on to the profile, `/leaders/<address>`. Copy it, hand it to the system share sheet where
  * there is one, or post it on X or Telegram through their plain share links (no script). The counts
  * are the studio's record (`useStudioRecord`), so they agree with it; while the index catches up
- * they say "Updating…", and the post text leaves them out. A domain whose stellar.toml check passed
- * shows in full (never shortened) on the card and goes into the post text as "<domain> (verified)",
- * as the relay's page puts it. Below, roughly how the link unfurls.
+ * the post text leaves them out. The counts themselves show once, in the studio's record, not
+ * here. A domain whose stellar.toml check passed shows in full (never shortened) on the card and
+ * goes into the post text as "<domain> (verified)", as the relay's page puts it. Below, roughly
+ * how the link unfurls. Titled by its container (`ShareDialog`).
  */
 export function ShareCard({
   address,
   counts,
-  finished = null,
-  updating = { signals: false, trades: false, finished: false },
+  updating = { signals: false, trades: false },
   className,
 }: {
   address: string;
   counts: ShareCounts | null;
-  /** Finished trades (trades a signal closed), as the public page counts them; null while not known. The link's `?v=` takes the relay's own count, from `counts`. */
-  finished?: number | null;
-  /** Which counts the index has not caught up with yet (`RecordView`; `finished`: a close's swaps). */
-  updating?: { signals: boolean; trades: boolean; finished?: boolean };
+  /** Which counts the index has not caught up with yet (`RecordView`). */
+  updating?: { signals: boolean; trades: boolean };
   className?: string;
 }) {
   const url = profileUrl(address);
@@ -68,28 +66,13 @@ export function ShareCard({
     }
   };
 
-  const stats = counts
-    ? [
-        { label: counts.signals === 1 ? "signal" : "signals", value: counts.signals, updating: updating.signals },
-        { label: counts.followers === 1 ? "vault following" : "vaults following", value: counts.followers, updating: false },
-        { label: counts.copiedTrades === 1 ? "copied trade" : "copied trades", value: counts.copiedTrades, updating: updating.trades },
-        ...(finished !== null ? [{ label: finished === 1 ? "finished trade" : "finished trades", value: finished, updating: !!updating.finished }] : []),
-      ]
-    : null;
-
   return (
-    <section aria-labelledby="share-title" className={cn("flex min-w-0 flex-col gap-4", className)} data-testid="share-card">
-      <div>
-        <h2 id="share-title" className="text-xl font-semibold tracking-tight">
-          Your link
-        </h2>
-        <p className="mt-1 text-sm text-muted-foreground">Your address is your profile. Anyone with the link can see your record and follow you.</p>
-        <p className="mt-2 text-sm font-medium" data-testid="share-guidance">
-          Put this link in your X or Telegram bio: that is how your audience knows this address is you.
-        </p>
-      </div>
+    <div className={cn("flex min-w-0 flex-col gap-4", className)} data-testid="share-card">
+      <p className="text-sm font-medium" data-testid="share-guidance">
+        Put this link in your X or Telegram bio: that is how your audience knows this address is you.
+      </p>
 
-      {/* The card itself: identity, real counts, the link. */}
+      {/* The card itself: identity and the link. */}
       <div className={cn(cardClass, "relative isolate overflow-hidden")}>
         <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(120%_80%_at_100%_0%,var(--accent)_0%,transparent_60%)]" />
         <div className="flex items-center gap-4">
@@ -112,26 +95,6 @@ export function ShareCard({
             )}
           </div>
         </div>
-
-        {stats && (
-          <dl className={cn("mt-5 grid gap-3", stats.length > 3 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3")} data-testid="share-stats">
-            {stats.map((s) => (
-              <div key={s.label} className="flex flex-col">
-                <dt className="order-2 text-xs text-muted-foreground">{s.label}</dt>
-                <dd className="order-1 text-xl font-semibold tabular-nums">
-                  {s.updating ? (
-                    <span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
-                      <Spinner className="size-3" aria-hidden="true" />
-                      Updating…
-                    </span>
-                  ) : (
-                    s.value.toLocaleString("en-US")
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
 
         <div className="mt-5 flex items-center gap-2 rounded-lg border bg-background py-1 pr-1 pl-3">
           <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" translate="no" title={url} data-testid="share-url">
@@ -178,7 +141,7 @@ export function ShareCard({
 
       <LinkPreview address={address} counts={counts} updating={lagging} verified={verified} />
       <DomainHelp address={address} verified={verified} />
-    </section>
+    </div>
   );
 }
 

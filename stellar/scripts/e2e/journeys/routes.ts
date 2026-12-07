@@ -17,7 +17,7 @@
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page } from "playwright-core";
 
-import { openTab, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
+import { openTab, ticketSubmitProblem, WIDTHS, type Harness, type Journey, type Width } from "../harness.js";
 
 /** A vault from the README's verified Testnet run; any C... address renders the page. */
 const SAMPLE_VAULT = "CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72";
@@ -193,6 +193,7 @@ export const routesJourney: Journey = {
     await reflow320(h);
     await guestVaultPrivacy(h);
     await wrongNetwork(h);
+    await studioLayout(h);
     await shareLinks(h);
     await verifiedDomain(h);
     await headerContrast(h);
@@ -394,6 +395,97 @@ async function sharePage(page: Page, url: string): Promise<{ status: number; bod
   }
 }
 
+/** The Share dialog is titled "Your link" and holds no counts of its own (they show once, in the record). */
+async function expectDialogTitle(h: Harness, page: Page, where: string) {
+  const title = (await page.getByRole("dialog").locator('[data-slot="dialog-title"]').innerText().catch(() => "")).trim();
+  if (title !== "Your link") h.fail(where, `the Share dialog is titled "${title}", expected "Your link"`);
+  if (await page.locator('[data-testid="share-stats"]').count()) h.fail(where, "the Share dialog repeats the record's counts");
+}
+
+/**
+ * The studio as a trading ticket. Guest at 1280: the inert preview in two columns, the form left of
+ * the link example. Connected (a wallet with no signals) at 1280: the ticket column left of the
+ * trades and record; Who sees what is a disclosure whose software-mode note stays visible when
+ * folded; at a window 600 px high the publish button can be scrolled into view inside the ticket
+ * column. At 390: one column, the ticket first (no open trades), no New signal, no sideways scroll.
+ */
+async function studioLayout(h: Harness) {
+  // Guest preview.
+  let ctx = await h.context(1280, { wallet: false });
+  let where = "guest 1280px /studio layout";
+  let page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
+  const form = page.locator('[data-testid="studio-preview"] [data-testid="publish-form-preview"]');
+  await form.waitFor({ timeout: 30_000 });
+  const formBox = await form.boundingBox();
+  const linkBox = await page.locator('[data-testid="studio-link-example"]').boundingBox();
+  if (!formBox || !linkBox || !(formBox.x + formBox.width <= linkBox.x) || Math.abs(formBox.y - linkBox.y) > 40) h.fail(where, "the guest preview is not two columns (the form left of the link example)");
+  if (formBox && (formBox.width < 300 || formBox.width > 360)) h.fail(where, `the guest ticket is ${Math.round(formBox.width)} px wide, expected the 22rem column`);
+  if ((await page.locator('[data-testid="studio-preview"] [data-testid="sealed-preview-toggle"]').getAttribute("aria-expanded")) !== "true") h.fail(where, "the guest preview's Who sees what is folded (it cannot be opened there)");
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const guestSubmit = page.locator('[data-testid="studio-preview"] [data-testid="publish-submit"]');
+  await guestSubmit.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(250);
+  const gb = await guestSubmit.boundingBox();
+  if (!gb || gb.y < 56 || gb.y + gb.height > 600) h.fail(where, "at 600 px high the guest preview's publish button cannot be scrolled into view");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await ctx.close();
+
+  // Connected, no signals yet.
+  ctx = await h.context(1280, { wallet: true });
+  where = "wallet 1280px /studio layout";
+  page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="publish-form"]').waitFor({ timeout: 30_000 });
+  await page.locator('[data-testid="leader-record"]').waitFor({ timeout: DATA_TIMEOUT });
+  await settled(page).catch(() => undefined);
+  const ticket = await page.locator('[data-testid="publish-area"]').boundingBox();
+  const right = await page.locator('[data-testid="leader-record"]').boundingBox();
+  if (!ticket || !right || !(ticket.x + ticket.width <= right.x)) h.fail(where, "the ticket is not the left column beside the record");
+  if (ticket && (ticket.width < 340 || ticket.width > 370)) h.fail(where, `the ticket column is ${Math.round(ticket.width)} px wide, expected 22rem`);
+  const publishingAs = (await page.locator('[data-testid="publishing-as"]').innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+  if (!/^Publishing as G[A-Z2-7]{3}…[A-Z2-7]{4}$/.test(publishingAs)) h.fail(where, `the ticket says "${publishingAs}", expected "Publishing as G…" with the explanation in a hint`);
+  if ((await page.locator('[data-testid="publishing-as"] [data-testid="hint"]').count()) !== 1) h.fail(where, "no hint beside Publishing as");
+  // Who sees what: open for a leader with no signals; folded, its software-mode note still shows.
+  const toggle = page.locator('[data-testid="sealed-preview-toggle"]');
+  if (!(await page.locator('[data-testid="sealed-preview"][data-collapsible]').count())) h.fail(where, "Who sees what is not a disclosure at 1280");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") h.fail(where, "Who sees what is folded for a leader with no signals");
+  await toggle.click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="sealed-preview-toggle"]')?.getAttribute("aria-expanded") === "false", undefined, { timeout: 5_000 }).catch(() => h.fail(where, "Who sees what did not fold"));
+  if (!(await page.locator('[data-testid="software-mode-note"]').isVisible())) h.fail(where, "the software-mode note is hidden when Who sees what is folded");
+  await page
+    .locator('[data-testid="sealed-preview"]')
+    .getByText(/^Take profit/)
+    .waitFor({ state: "hidden", timeout: 5_000 })
+    .catch(() => h.fail(where, "Who sees what shows its rows while folded"));
+  await h.shot(page, "wallet-1280-studio-preview-folded", { fullPage: false });
+  await toggle.click();
+  await page.locator('[data-testid="sealed-preview"]').getByText(/^Take profit/).waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "Who sees what does not show its rows once opened"));
+  const problem = await ticketSubmitProblem(page);
+  if (problem) h.fail(`${where} 600px high`, problem);
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await h.shot(page, "wallet-1280x600-studio-ticket", { fullPage: false });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await ctx.close();
+
+  ctx = await h.context(390, { wallet: true });
+  where = "wallet 390px /studio layout";
+  page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="publish-form"]').waitFor({ timeout: 30_000 });
+  await page.locator('[data-testid="leader-record"]').waitFor({ timeout: DATA_TIMEOUT });
+  const ticketFirst = await page.evaluate(() => {
+    const f = document.querySelector('[data-testid="publish-form"]');
+    const r = document.querySelector('[data-testid="leader-record"]');
+    return !!f && !!r && !!(f.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  if (!ticketFirst) h.fail(where, "with no open trades, the ticket does not come first");
+  await page.waitForTimeout(500);
+  if (await page.locator('[data-testid="new-signal"]').count()) h.fail(where, "New signal is offered with no open trades (the form is already first)");
+  await h.checkNoSideScroll(page, where);
+  await ctx.close();
+}
+
 /**
  * The studio's share card and the profile's Copy link hand out `<share origin>/l/<address>`, never
  * the SPA path; X and Telegram carry the same URL; that page answers with a meta refresh to this
@@ -406,8 +498,13 @@ async function shareLinks(h: Harness) {
   let where = "wallet 1280px /studio share";
   const page = await h.page(ctx, () => where);
   await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
+  // The link lives in the Share dialog only.
+  await page.locator('[data-testid="share-open"]').waitFor({ timeout: 30_000 });
+  if (await page.locator('[data-testid="share-card"]').count()) h.fail(where, "the share card is on the page before Share is opened");
+  await page.locator('[data-testid="share-open"]').click();
   const shown = page.locator('[data-testid="share-url"]');
   await shown.waitFor({ timeout: 30_000 });
+  await expectDialogTitle(h, page, where);
   const url = (await shown.innerText()).trim();
   console.log(`  share link: ${url}`);
   if (!new RegExp(`^https?://[^/]+/l/${address}$`).test(url)) h.fail(where, `the share link is "${url}", expected <share origin>/l/${address}`);
@@ -433,8 +530,10 @@ async function shareLinks(h: Harness) {
   await page.waitForTimeout(250);
   await h.checkNoSideScroll(page, `${where} 390px`);
   await h.checkA11y(page, `${where} 390px`);
-  await h.shot(page, "wallet-390-studio-share");
+  await h.shot(page, "wallet-390-studio-share", { fullPage: false });
   await page.setViewportSize({ width: 1280, height: 900 });
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="share-card"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => h.fail(where, "the Share dialog did not close on Escape"));
 
   where = "share page";
   const share = await sharePage(page, url);
@@ -517,6 +616,10 @@ async function headerContrast(h: Harness) {
     await target.waitFor({ timeout: 30_000 });
     await page.waitForTimeout(500);
     if (c.close) await page.locator('[data-testid="kind-close"]').click();
+    // Room to scroll: the studio's ticket can be the page's tallest part, so the page alone may end
+    // before its button reaches the nav.
+    await page.evaluate(() => document.querySelector<HTMLElement>("main")?.style.setProperty("padding-bottom", "100vh"));
+    await page.waitForTimeout(200);
     const box = await target.boundingBox();
     // The nav link that the button passes under (they must overlap sideways).
     const links = await page.getByRole("navigation", { name: "Main" }).getByRole("link").all();

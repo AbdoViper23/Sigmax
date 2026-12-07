@@ -48,7 +48,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page, Request } from "playwright-core";
 
 import { fundWithFriendbot, loadDeployment } from "../../lib.js";
-import { installWalletBridge, type Harness, type Journey, type Width } from "../harness.js";
+import { expandSection, installWalletBridge, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
 
 /** The relay the app reads (its index is asked directly for the leaders' signal counts). */
 const RELAY = (process.env.RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
@@ -233,6 +233,9 @@ async function mockedStudio(h: Harness) {
   await page.locator('[data-testid="kind-close"]').click();
   if (await page.locator('[data-testid="holding-count"]').count()) h.fail(where, "the close form counts holders without the leader's session (the relay serves holdings to the leader only)");
   await page.locator('[data-testid="kind-entry"]').click();
+  // At a window 600 px high, the publish button can be scrolled into view inside the ticket column.
+  const ticketProblem = await ticketSubmitProblem(page);
+  if (ticketProblem) h.fail(`${where} 1280x600`, ticketProblem);
   await both(h, page, where, "leader-mocked-locked");
 
   // One unlock: two signatures in a row (the session, then the notebook key), real relay.
@@ -282,12 +285,36 @@ async function mockedStudio(h: Harness) {
   if ((await page.locator('[data-testid="sealed-preview-toggle"]').getAttribute("aria-expanded")) !== "false") h.fail(where, "on a phone, Who sees what is open for a leader with signals");
   await h.checkNoSideScroll(page, where);
   await h.shot(page, "leader-mocked-phone-trades-first-390");
+  // The trades come first, so the dock offers New signal: it brings the form into view with its first control in focus.
+  await page.locator('[data-testid="bottom-dock"] [data-testid="new-signal"]').waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "New signal is not in the dock while the trades come first"));
+  if ((await page.locator('[data-testid="new-signal"]').count()) !== 1) h.fail(where, "New signal is not mounted exactly once");
+  await page.locator('[data-testid="new-signal"]').click();
+  await page.waitForTimeout(600);
+  const fromNew = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+  if (fromNew !== "kind-entry") h.fail(where, `New signal put focus on ${fromNew}, expected the form's first control`);
+  await expectInView(h, page, where, '[data-testid="publish-form"] [data-testid="kind-entry"]', "the form's first control after New signal");
+  // Partial close on a phone: still the form, scrolled to, with the share in focus (above the dock).
+  await page.locator('[data-testid="partial-close"]').click();
+  await page.waitForTimeout(600);
+  const partialPhone = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+  if (partialPhone !== "close-pct") h.fail(where, `on a phone, Partial close put focus on ${partialPhone}, expected close-pct`);
+  await expectInView(h, page, where, '[data-testid="close-pct"]', "the share after Partial close");
+  await page.locator('[data-testid="kind-entry"]').click();
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(300);
-  if (await page.locator('[data-testid="sealed-preview"][data-collapsible]').count()) h.fail(where, "on a wide screen, Who sees what is still a disclosure");
+  // Wide: Who sees what is a folded disclosure for a leader with signals; its software-mode note shows anyway.
+  where = "leader mocked who sees what";
+  if (!(await page.locator('[data-testid="sealed-preview"][data-collapsible]').count())) h.fail(where, "on a wide screen, Who sees what is not a disclosure");
+  if ((await page.locator('[data-testid="sealed-preview-toggle"]').getAttribute("aria-expanded")) !== "false") h.fail(where, "on a wide screen, Who sees what is open for a leader with signals");
+  if (!(await page.locator('[data-testid="software-mode-note"]').isVisible())) h.fail(where, "the software-mode note is hidden while Who sees what is folded");
+  if (await page.locator('[data-testid="new-signal"]').count()) h.fail(where, "New signal shows on a wide screen, where the ticket is always beside the trades");
+  await expandSection(page, "sealed-preview");
+  await expectText(h, page, where, '[data-testid="sealed-preview"]', /Trade Buy XLM with USDC.*Size 10%.*Take profit \(recorded only\) Not set/);
+  await page.locator('[data-testid="sealed-preview-toggle"]').click();
 
   // Partial close: the publish form, as a partial close of XLM, with its share in focus.
   where = "leader mocked partial";
+  await card.scrollIntoViewIfNeeded();
   await page.locator('[data-testid="partial-close"]').click();
   await page.waitForTimeout(400);
   if ((await page.locator('[data-testid="kind-close"]').getAttribute("aria-pressed")) !== "true") h.fail(where, "Partial close did not switch the form to a close");
@@ -372,7 +399,6 @@ async function mockedStudio(h: Harness) {
 
   // The record: "Latest 26 of 251", 10 rows wide, 3 on phones, "Show N more"; the close's details on its row.
   where = "leader mocked studio";
-  await page.locator('[data-testid="share-domain"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the verified domain is not on the share card"));
   await page.locator('[data-testid="recent-signals"] [data-testid="signal-note"]').first().waitFor({ timeout: 15_000 }).catch(() => undefined);
   const listed = (await page.locator('[data-testid="signals-window"]').innerText().catch(() => "")).trim();
   if (listed !== "Latest 26 of 251") h.fail(where, `the record says "${listed}", expected "Latest 26 of 251"`);
@@ -380,9 +406,13 @@ async function mockedStudio(h: Harness) {
   await expectText(h, page, where, '[data-testid="record-more"]', /^Show 16 more$/);
   await expectText(h, page, where, '[data-testid="recent-signals"] > li:first-child [data-testid="signal-note"]', /Sell 100% of XLM for USDC/);
   await expectText(h, page, where, '[data-testid="stat-finished"]', /^Finished trades\s*2$/);
-  await expectText(h, page, where, '[data-testid="share-stats"]', /finished trades\s*2|2\s*finished trades/);
+  // The counts show once, in the record (not repeated in the Share dialog).
+  await expectText(h, page, where, '[data-testid="record-stats"]', /Signals\s*251.*Vaults following\s*2.*Finished trades\s*2/);
 
   // The domain in full, on the card and in the post text; the preview at the relay's version.
+  await page.locator('[data-testid="share-open"]').click();
+  await page.locator('[data-testid="share-domain"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the verified domain is not on the share card"));
+  if (await page.locator('[data-testid="share-stats"]').count()) h.fail(where, "the Share dialog repeats the record's counts");
   await expectText(h, page, where, '[data-testid="share-domain"]', new RegExp(`${MOCK_DOMAIN.replace(/\./g, "\\.")} \\(verified\\)`));
   const x = new URL((await page.locator('[data-testid="share-x"]').getAttribute("href")) ?? "https://x.invalid");
   if (!x.searchParams.get("text")?.includes(`as ${MOCK_DOMAIN} (verified)`)) h.fail(where, `the post text does not name the verified domain: "${x.searchParams.get("text")}"`);
@@ -390,15 +420,19 @@ async function mockedStudio(h: Harness) {
   const finishedNow = positionsOf(address, Date.now(), state).closed.filter((p) => p.endedBy !== "followers").length;
   const version = `251-2-${copiedCount(state)}-${finishedNow}`;
   if (!src?.endsWith(`/l/${address}/og.png?v=${version}`)) h.fail(where, `the preview image is "${src}", expected the relay's /l/<address>/og.png?v=${version}`);
+  await both(h, page, `${where} share`, "leader-mocked-share");
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="share-card"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => h.fail(where, "the Share dialog did not close"));
   await both(h, page, where, "leader-mocked-studio");
 
-  // Phones: "Your link" before "Your record", 3 rows, then all 26.
+  // Phones: the record's counts follow the ticket, then the recent signals: 3 rows, then all 26.
   where = "leader mocked phone";
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(250);
-  const linkTop = await page.locator('[data-testid="share-card"]').evaluate((e) => e.getBoundingClientRect().top);
-  const recordTop = await page.locator('[data-testid="leader-record"]').evaluate((e) => e.getBoundingClientRect().top);
-  if (!(linkTop < recordTop)) h.fail(where, "on a phone, Your link does not come before Your record");
+  const order = await page.evaluate(() =>
+    ["publish-area", "record-stats", "leader-record"].map((id) => document.querySelector(`[data-testid="${id}"]`)).every((e, i, all) => !!e && (i === 0 || !!(all[i - 1]!.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))),
+  );
+  if (!order) h.fail(where, "on a phone, the order is not ticket, then the record's counts, then the recent signals");
   await expectVisibleRows(h, page, where, 3);
   await expectText(h, page, where, '[data-testid="record-more"]', /^Show 23 more$/);
   await page.locator('[data-testid="record-more"]').click();
@@ -557,6 +591,9 @@ async function mockedStudio(h: Harness) {
   // A signal sent from another device: the studio, left open, reads its record again by itself, so
   // the link preview moves to the relay's new version without a reload.
   where = "leader mocked signal elsewhere";
+  // The preview lives in the Share dialog: left open while the record is read again.
+  await page2.locator('[data-testid="share-open"]').click();
+  await page2.locator('[data-testid="link-preview-image"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the Share dialog shows no preview image"));
   const previewSrc = () => page2.locator('[data-testid="link-preview-image"]').getAttribute("src");
   const before = new URL((await previewSrc()) ?? "http://x.invalid/").searchParams.get("v") ?? "";
   const [n, ...rest] = before.split("-");
@@ -570,6 +607,7 @@ async function mockedStudio(h: Harness) {
     .catch(async () => h.fail(where, `the preview image stays at "${await previewSrc()}" 45 s after the relay counted a signal from another device, expected ?v=${after}`));
   if (!(await page2.evaluate(() => (window as unknown as { __noReload?: number }).__noReload === 1))) h.fail(where, "the page reloaded");
   state.elsewhere = 0;
+  await page2.keyboard.press("Escape");
   await ctx2.close();
   // The next browser starts from the open trade again.
   state.ownerExited = false;
@@ -917,8 +955,8 @@ async function liveStudio(h: Harness) {
 
   // 6. The share link: copy it, check the clipboard; the preview carries the relay's version.
   where = "leader share";
-  const card = page.locator('[data-testid="share-card"]');
-  await card.scrollIntoViewIfNeeded();
+  await page.locator('[data-testid="share-open"]').click();
+  await page.locator('[data-testid="share-card"]').waitFor({ timeout: 10_000 });
   await page.locator('[data-testid="share-copy"]').click();
   // The share link is the relay's per-leader page, `<share origin>/l/<address>`, not the SPA path.
   const expected = (await page.locator('[data-testid="share-url"]').innerText()).trim();
@@ -933,6 +971,7 @@ async function liveStudio(h: Harness) {
   if (!preview.ok) h.fail(where, `the preview image "${preview.src}" does not carry the relay's ?v=${preview.relay} (its /l/ page's og:image) after 60 s`);
   else console.log(`  ${where}: the preview image carries the relay's ?v=${preview.relay}`);
   await both(h, page, where, "leader-share");
+  await page.keyboard.press("Escape");
   await ctx2.close();
 
   // 7. The transparency page, after every live check has answered.
@@ -980,6 +1019,16 @@ async function both(h: Harness, page: Page, where: string, name: string) {
   await h.shot(page, `${name}-390`);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(250);
+}
+
+/** `selector` is on screen at the current viewport: below the sticky header and above the phone dock. */
+async function expectInView(h: Harness, page: Page, where: string, selector: string, what: string) {
+  const box = await page.locator(selector).first().boundingBox();
+  const limits = await page.evaluate(() => ({
+    top: document.querySelector("body header")?.getBoundingClientRect().bottom ?? 0,
+    bottom: document.querySelector('[data-testid="bottom-dock"]')?.getBoundingClientRect().top ?? window.innerHeight,
+  }));
+  if (!box || box.y < limits.top || box.y + box.height > limits.bottom) h.fail(where, `${what} is not in view (top ${box ? Math.round(box.y) : "?"}, visible ${Math.round(limits.top)} to ${Math.round(limits.bottom)})`);
 }
 
 async function expectText(h: Harness, page: Page, where: string, selector: string, re: RegExp) {

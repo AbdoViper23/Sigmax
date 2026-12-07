@@ -1,22 +1,25 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowUpRightIcon, EyeIcon } from "lucide-react";
+import { ArrowUpRightIcon, EyeIcon, SendIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
 import { ExternalLink } from "@/components/sigmax/ExternalLink";
+import { Hint } from "@/components/sigmax/Hint";
+import { PageAction } from "@/components/sigmax/PageAction";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
 import { CloseDialog, type CloseRequest } from "@/components/studio/CloseDialog";
-import { LeaderRecord } from "@/components/studio/LeaderRecord";
+import { RecentSignals, RecordStats } from "@/components/studio/LeaderRecord";
 import { initialPublishInput, PublishForm } from "@/components/studio/PublishForm";
 import { NotebookBar, NoteSaveStatus } from "@/components/studio/PrivateNotes";
 import { PublishProgress, RUN_HEADING_ID } from "@/components/studio/PublishProgress";
 import { SealedPreview } from "@/components/studio/SealedPreview";
-import { ShareCard } from "@/components/studio/ShareCard";
+import { ShareDialog } from "@/components/studio/ShareDialog";
 import { OpenTrades, TradeHistory, TradesNotYet } from "@/components/studio/YourTrades";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
@@ -57,22 +60,38 @@ function StudioPage() {
   const wallet = useWallet();
   return (
     <Page>
-      <PageHeader
-        title="Studio"
-        description="Publish a sealed signal, watch each follower's vault copy it, close your open trades, and share your link so people can follow you."
-        media={wallet.address ? <AddressAvatar address={wallet.address} size={44} className="mt-1 hidden rounded-xl sm:block" /> : undefined}
-        actions={
-          wallet.address ? (
-            <ButtonLink to="/leaders/$address" params={{ address: wallet.address }} variant="outline" data-testid="view-profile">
+      {/* Keyed by the account: another account starts from its own history, with no run of the last one. */}
+      {wallet.address ? (
+        <Studio key={wallet.address} address={wallet.address} />
+      ) : (
+        <>
+          <StudioHeader />
+          <GuestStudio />
+        </>
+      )}
+    </Page>
+  );
+}
+
+/** The page's header; a connected leader also gets Share (their link, in a dialog) and their public page. */
+function StudioHeader({ address, share }: { address?: string; share?: ReactNode }) {
+  return (
+    <PageHeader
+      title="Studio"
+      description="Publish a sealed signal, watch each follower's vault copy it, close your open trades, and share your link so people can follow you."
+      media={address ? <AddressAvatar address={address} size={44} className="mt-1 hidden rounded-xl sm:block" /> : undefined}
+      actions={
+        address ? (
+          <>
+            {share}
+            <ButtonLink to="/leaders/$address" params={{ address }} variant="outline" data-testid="view-profile">
               Your public page
               <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
             </ButtonLink>
-          ) : undefined
-        }
-      />
-      {/* Keyed by the account: another account starts from its own history, with no run of the last one. */}
-      {wallet.address ? <Studio key={wallet.address} address={wallet.address} /> : <GuestStudio />}
-    </Page>
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -108,26 +127,28 @@ function GuestStudio() {
           </Badge>
         </div>
         <p className="max-w-[65ch] text-sm text-muted-foreground">
-          The publish form, beside it exactly who sees what, and the link you share. Once connected, you also see your open trades and each signal&apos;s
+          The publish form, exactly who sees what, and the link you share. Once connected, you also see your open trades and each signal&apos;s
           full details, after two wallet signatures that move no funds. Only you see those.
         </p>
         {/* Inert: a picture of the studio, not a second form (nothing in it can be focused or sent). */}
-        <div inert className="grid grid-cols-1 items-start gap-6 select-none lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-          <div className={cardClass}>
-            <PublishForm
-              value={initialPublishInput()}
-              onChange={noop}
-              onPublish={noop}
-              busy={false}
-              disabled
-              disabledReason="Connect your wallet to publish."
-              preview
-            />
+        {/* The same two columns as the studio: the ticket (form, then who sees what), and beside it the link. */}
+        <div inert className="grid grid-cols-1 items-start gap-6 select-none lg:grid-cols-[22rem_minmax(0,1fr)]" data-testid="studio-preview-columns">
+          <div className="flex min-w-0 flex-col gap-4">
+            <div className={cardClass}>
+              <PublishForm
+                value={initialPublishInput()}
+                onChange={noop}
+                onPublish={noop}
+                busy={false}
+                disabled
+                disabledReason="Connect your wallet to publish."
+                preview
+              />
+            </div>
+            {/* Open: a folded disclosure could not be opened here. */}
+            <SealedPreview value={initialPublishInput()} defaultOpen />
           </div>
-          <div className="flex flex-col gap-6">
-            <SealedPreview value={initialPublishInput()} />
-            <LinkExample />
-          </div>
+          <LinkExample />
         </div>
       </section>
     </div>
@@ -226,7 +247,6 @@ function Studio({ address }: { address: string }) {
 
   const finishedQuery = useLeaderPositions(address, "closed");
   const finishedNow = finishedCount(leader.data, finishedQuery.data?.positions, POSITIONS_LIMIT);
-  const finished = finishedNow?.count ?? null;
   // Only the leader sees the private details, and only while the private view is unlocked: Lock (or a
   // new tab with no session) hides those kept in this browser too.
   const shownNotes = session.status === "unlocked" ? notebook.notes : NO_NOTES;
@@ -311,6 +331,17 @@ function Studio({ address }: { address: string }) {
     [reset],
   );
 
+  /** "New signal" (phones, when the trades come first): the form, with its first control in focus (after a publish, "Publish another signal"). */
+  const newSignal = useCallback(() => {
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    formRef.current?.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+    requestAnimationFrame(() =>
+      formRef.current
+        ?.querySelector<HTMLElement>('[data-testid="kind-entry"]:not(:disabled), [data-testid="publish-unlock"]')
+        ?.focus({ preventScroll: true }),
+    );
+  }, []);
+
   const blocked = !wallet.networkOk
     ? "Switch your wallet to Testnet to publish."
     : keys.data && !keys.data.encryptionKey
@@ -344,8 +375,31 @@ function Studio({ address }: { address: string }) {
   if (!tradesFirstSeen && openPositions.length > 0) setTradesFirstSeen(true);
   const tradesFirst = !wide && tradesFirstSeen;
 
-  const publishArea = (
-    <div key="publish" className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]" data-testid="publish-area">
+  const publishingAs = (
+    <p className="flex items-center gap-0.5 text-xs text-muted-foreground" data-testid="publishing-as">
+      <span>
+        Publishing as{" "}
+        <span className="font-mono" translate="no" title={address}>
+          {shortAddress(address)}
+        </span>
+      </span>
+      <Hint label="what this browser keeps">
+        <p>
+          This browser keeps the commitments you sent and which vaults copied each. Each signal&apos;s full details (pair, size, prices) go to your
+          private notebook, encrypted here with a key only your wallet can make; if you decline that signature, they stay in this browser only.
+        </p>
+      </Hint>
+    </p>
+  );
+
+  // The ticket: from 1024 px the left column, held in view while the trades scroll (its own
+  // scroll when it is taller than the window); below, one column in the order the leader needs.
+  const ticket = (
+    <div
+      key="ticket"
+      className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-20 lg:col-start-1 lg:row-span-4 lg:row-start-1 lg:-mx-1 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto lg:px-1 lg:pb-1 lg:[scrollbar-width:thin]"
+      data-testid="publish-area"
+    >
       <div ref={formRef} className={cn(cardClass, "scroll-mt-20")}>
         <PublishForm
           value={form}
@@ -357,34 +411,31 @@ function Studio({ address }: { address: string }) {
           disabledReason={blocked}
           locked={run.step === "settled" && fromForm}
           onStartAnother={startAnother}
+          aside={publishingAs}
         />
       </div>
-      <div className="flex flex-col gap-4 lg:sticky lg:top-20">
-        {fromForm ? (
-          runPanel
-        ) : (
-          <SealedPreview
-            key={leader.data ? "ready" : "loading"}
-            value={form}
-            collapsible={wide ? undefined : { defaultOpen: firstTime }}
-          />
-        )}
-        <p className="px-1 text-xs text-muted-foreground">
-          Publishing as{" "}
-          <span className="font-mono" translate="no" title={address}>
-            {shortAddress(address)}
-          </span>
-          . This browser keeps the commitments you sent and which vaults copied each. Each signal&apos;s full details (pair, size, prices) go to your
-          private notebook, encrypted here with a key only your wallet can make; if you decline that signature, they stay in this browser only.
-        </p>
-      </div>
+      {fromForm ? runPanel : <SealedPreview key={leader.data ? "ready" : "loading"} value={form} defaultOpen={firstTime} />}
     </div>
   );
 
+  const finishedText = finishedNow === null ? null : finishedNow.capped ? `${finishedNow.count.toLocaleString("en-US")}+` : finishedNow.count.toLocaleString("en-US");
+  const stats = (
+    <RecordStats
+      key="stats"
+      leader={leader}
+      view={view}
+      finished={finishedText}
+      finishedUpdating={waiting && indexWait?.kind === "close"}
+      className="lg:col-start-2"
+    />
+  );
+
   const tradesArea: ReactNode = firstTime ? (
-    <TradesNotYet key="trades" />
+    <div key="trades" className="min-w-0 lg:col-start-2">
+      <TradesNotYet />
+    </div>
   ) : (
-    <div key="trades" className="flex flex-col gap-10" data-testid="trades-area">
+    <div key="trades" className="flex min-w-0 flex-col gap-10 lg:col-start-2" data-testid="trades-area">
       <OpenTrades
         address={address}
         session={session}
@@ -403,28 +454,33 @@ function Studio({ address }: { address: string }) {
     </div>
   );
 
-  return (
-    <div className="flex flex-col gap-12">
-      {tradesFirst ? [tradesArea, publishArea] : [publishArea, tradesArea]}
+  const recent = (
+    <RecentSignals
+      key="recent"
+      leader={leader}
+      view={view}
+      notes={shownNotes}
+      notebook={<NotebookBar notebook={notebook} view={privateView.state} />}
+      className="lg:col-start-2"
+    />
+  );
 
-      {/* "Your link" comes first: on phones it sits above the long record; on wide screens it is the right column. */}
-      <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-6">
-        <ShareCard
-          address={address}
-          counts={counts}
-          finished={finished}
-          updating={{ signals: !!view?.signalsUpdating, trades: !!view?.tradesUpdating, finished: waiting && indexWait?.kind === "close" }}
-          className="lg:sticky lg:top-20 lg:col-start-2 lg:row-start-1"
-        />
-        <LeaderRecord
-          leader={leader}
-          view={view}
-          notes={shownNotes}
-          notebook={<NotebookBar notebook={notebook} view={privateView.state} />}
-          finished={finishedNow === null ? null : finishedNow.capped ? `${finishedNow.count.toLocaleString("en-US")}+` : finishedNow.count.toLocaleString("en-US")}
-          finishedUpdating={waiting && indexWait?.kind === "close"}
-          className="lg:col-start-1 lg:row-start-1"
-        />
+  return (
+    <>
+      <StudioHeader address={address} share={<ShareDialog address={address} counts={counts} updating={{ signals: !!view?.signalsUpdating, trades: !!view?.tradesUpdating }} />} />
+      <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[auto_auto_auto_1fr] lg:gap-x-8 lg:gap-y-12">
+        {tradesFirst && (
+          // Phones: in the dock; 768 to 1023 px: here, above the trades.
+          <div key="new" className="flex empty:hidden">
+            <PageAction>
+              <Button onClick={newSignal} data-testid="new-signal">
+                <SendIcon data-icon="inline-start" aria-hidden="true" />
+                New signal
+              </Button>
+            </PageAction>
+          </div>
+        )}
+        {tradesFirst ? [tradesArea, ticket, stats, recent] : [ticket, stats, tradesArea, recent]}
       </div>
 
       <CloseDialog
@@ -436,6 +492,6 @@ function Studio({ address }: { address: string }) {
         }}
         resultHeadingId={RUN_HEADING_ID}
       />
-    </div>
+    </>
   );
 }

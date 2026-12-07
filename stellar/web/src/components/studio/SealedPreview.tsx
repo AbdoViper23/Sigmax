@@ -12,25 +12,14 @@ import { cardClass } from "@/components/ui/card";
  * sealed to the enclave, and the two hashes the chain stores at commit. Sealed values are drawn as
  * bars, not fake ciphertext, so nothing here looks like data it is not.
  *
- * `collapsible` (the studio on phones): a disclosure whose summary says the gist in one line,
- * open at first only when `defaultOpen` (a leader who has not sent a signal yet).
+ * A disclosure at every width: its summary says the gist in one line, open at first only when
+ * `defaultOpen` (a leader who has not sent a signal yet). The software-mode note stays visible
+ * when it is folded.
  */
-export function SealedPreview({ value, className, collapsible }: { value: PublishInput; className?: string; collapsible?: { defaultOpen: boolean } }) {
-  if (collapsible) return <CollapsiblePreview value={value} className={className} defaultOpen={collapsible.defaultOpen} />;
-  return (
-    <figure className={cn(cardClass, "flex flex-col gap-4", className)} aria-labelledby="sealed-preview-title" data-testid="sealed-preview">
-      <figcaption id="sealed-preview-title" className="font-semibold">
-        Who sees what
-      </figcaption>
-      <PreviewBody value={value} />
-    </figure>
-  );
-}
-
-function CollapsiblePreview({ value, className, defaultOpen }: { value: PublishInput; className?: string; defaultOpen: boolean }) {
+export function SealedPreview({ value, defaultOpen, className }: { value: PublishInput; defaultOpen: boolean; className?: string }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className={cn(cardClass, "flex flex-col gap-4 p-0", className)} data-testid="sealed-preview" data-collapsible="">
+    <Collapsible open={open} onOpenChange={setOpen} className={cn(cardClass, "flex flex-col gap-0 p-0", className)} data-testid="sealed-preview" data-collapsible="">
       <CollapsibleTrigger
         className="flex w-full items-start gap-2 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:p-5"
         data-testid="sealed-preview-toggle"
@@ -39,11 +28,17 @@ function CollapsiblePreview({ value, className, defaultOpen }: { value: PublishI
           <span className="font-semibold">Who sees what</span>
           <span className="text-sm text-muted-foreground">Trade public once vaults trade; size and prices sealed.</span>
         </span>
-        <ChevronDownIcon className={cn("mt-1 size-4 shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
+        <ChevronDownIcon className={cn("mt-1 size-4 shrink-0 transition-transform motion-reduce:transition-none", open && "rotate-180")} aria-hidden="true" />
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-4 px-4 pb-4 sm:px-5 sm:pb-5">
+      <CollapsibleContent className="flex flex-col gap-4 px-4 pb-4 sm:px-5">
         <PreviewBody value={value} />
       </CollapsibleContent>
+      <p className="px-4 pb-4 text-xs text-muted-foreground sm:px-5 sm:pb-5" data-testid="software-mode-note">
+        Today the enclave runs in software mode: its operator could read signals. Hardware attestation removes this in a later release.{" "}
+        <Link to="/network" hash="enclave" className="font-medium text-foreground underline underline-offset-4">
+          Check the enclave
+        </Link>
+      </p>
     </Collapsible>
   );
 }
@@ -79,12 +74,6 @@ function PreviewBody({ value }: { value: PublishInput }) {
             </Row>
           </>
         )}
-        <p className="text-xs text-muted-foreground" data-testid="software-mode-note">
-          Today the enclave runs in software mode: its operator could read signals. Hardware attestation removes this in a later release.{" "}
-          <Link to="/network" hash="enclave" className="font-medium text-foreground underline underline-offset-4">
-            Check the enclave
-          </Link>
-        </p>
       </Section>
 
       <Section icon={ScrollTextIcon} title="Stored by the Signal Registry" tone="plain">

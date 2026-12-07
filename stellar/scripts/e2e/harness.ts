@@ -146,6 +146,32 @@ export async function openTab(page: Page, id: string, timeout = 30_000): Promise
 }
 
 /**
+ * The studio's ticket at 1280 x 600: scroll the publish button into view (the ticket column scrolls
+ * inside itself when taller than the window) and say what is wrong, or null when the button is on
+ * screen, inside the column's visible part, and not covered (the sticky header included). The
+ * viewport is left at 1280 x 900.
+ */
+export async function ticketSubmitProblem(page: Page): Promise<string | null> {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(250);
+  const submit = page.locator('[data-testid="publish-area"] [data-testid="publish-submit"]');
+  await submit.scrollIntoViewIfNeeded({ timeout: 5_000 }).catch(() => undefined);
+  await page.waitForTimeout(250);
+  const problem = await submit.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const col = el.closest('[data-testid="publish-area"]')!.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) return `the button is off screen (top ${Math.round(r.top)}, bottom ${Math.round(r.bottom)})`;
+    if (r.top < col.top - 1 || r.bottom > col.bottom + 1) return "the button is outside the ticket column's visible part";
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return at && el.contains(at) ? null : `the button is covered by ${at?.tagName ?? "nothing"}`;
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(250);
+  return problem;
+}
+
+/**
  * Unfold a collapsible section (the vault page's Signals not copied and Ownership): click its
  * `${id}-toggle` when the section is folded, then wait until it is open. Does nothing when open.
  */

@@ -3,6 +3,7 @@ import { HourglassIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Usd } from "@/components/sigmax/Amount";
+import { Hint } from "@/components/sigmax/Hint";
 import { ErrorState, LoadingState } from "@/components/sigmax/states";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { Badge } from "@/components/ui/badge";
@@ -23,18 +24,20 @@ import { NoteLine } from "./PrivateNotes";
 /** Rows shown before "Show all": phones (below 768 px) and wider screens, as on the profile. */
 const FIRST = { narrow: 3, wide: 10 } as const;
 
+/** The record's counts are worth showing: read, and the leader has sent something. */
+function hasRecord(leader: UseQueryResult<LeaderDetail>, view: RecordView | null): leader is UseQueryResult<LeaderDetail> & { data: LeaderDetail } {
+  return leader.isSuccess && !(leader.data.signals === 0 && (view?.rows ?? []).length === 0);
+}
+
 /**
- * The leader's record as the chain shows it, through the relay's index, merged with what this
- * browser saw (`recordView`): four counts, then recent signals with what is proven about each.
- * A count the index has not caught up with says "Updating…" instead of a stale number, so it
- * never contradicts the result shown above it. The list shows 3 rows on phones and 10 on wider
- * screens until "Show all", and says "Latest N of M" whenever the relay lists fewer than all.
+ * The leader's record in counts, as the chain shows it through the relay's index, merged with
+ * what this browser saw (`recordView`). A count the index has not caught up with says "Updating…"
+ * instead of a stale number, so it never contradicts the result shown beside it. Nothing while
+ * the record loads, fails, or is empty: `RecentSignals` says so, once.
  */
-export function LeaderRecord({
+export function RecordStats({
   leader,
   view,
-  notes,
-  notebook,
   finished = null,
   finishedUpdating = false,
   className,
@@ -45,6 +48,58 @@ export function LeaderRecord({
   finished?: string | null;
   /** A close's swaps are not indexed yet: the finished count may be about to change. */
   finishedUpdating?: boolean;
+  className?: string;
+}) {
+  if (!hasRecord(leader, view)) return null;
+  const data = leader.data;
+  return (
+    <section aria-labelledby="record-title" className={cn("flex min-w-0 flex-col gap-3", className)} data-testid="record-stats">
+      <div className="flex items-center gap-1">
+        <h2 id="record-title" className="text-xl font-semibold tracking-tight">
+          Your record
+        </h2>
+        <Hint label="Your record">
+          <p>
+            Funds following is what those vaults hold now, at the Reflector price. {RESULTS_NOT_SHOWN}
+          </p>
+        </Hint>
+      </div>
+      <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border", finished !== null ? "sm:grid-cols-5" : "sm:grid-cols-4")} data-testid="leader-stats">
+        <Stat label="Signals" updating={view?.signalsUpdating} testId="stat-signals">
+          {data.signals.toLocaleString("en-US")}
+        </Stat>
+        <Stat label="Vaults following">{data.followers.toLocaleString("en-US")}</Stat>
+        <Stat label="Funds following">
+          <Usd value={data.delegatedUsd} />
+        </Stat>
+        <Stat label="Copied trades" updating={view?.tradesUpdating} testId="stat-trades">
+          {data.copiedTrades.toLocaleString("en-US")}
+        </Stat>
+        {finished !== null && (
+          <Stat label="Finished trades" updating={finishedUpdating} testId="stat-finished" className="max-sm:col-span-2">
+            {finished}
+          </Stat>
+        )}
+      </dl>
+    </section>
+  );
+}
+
+/**
+ * The leader's recent signals with what is proven about each, and the notebook's bar above them.
+ * Also where the record's states are said: loading, the relay still reading the chain, an error,
+ * or the first-signal steps. The list shows 3 rows on phones and 10 on wider screens until "Show
+ * all", and says "Latest N of M" whenever the relay lists fewer than all.
+ */
+export function RecentSignals({
+  leader,
+  view,
+  notes,
+  notebook,
+  className,
+}: {
+  leader: UseQueryResult<LeaderDetail>;
+  view: RecordView | null;
   /** The leader's private signal details by commitment, shown under each signal (studio only). */
   notes?: ReadonlyMap<string, SignalNote>;
   /** Where those details stand, above the list (the notebook's state and its unlock button). */
@@ -76,7 +131,7 @@ export function LeaderRecord({
 
   const data = leader.data;
   const rows = view?.rows ?? [];
-  if (data.signals === 0 && rows.length === 0) return <RecordShell className={className}><FirstSignalSteps /></RecordShell>;
+  if (!hasRecord(leader, view)) return <RecordShell className={className}><FirstSignalSteps /></RecordShell>;
   const fromChainOnly = rows.some((r) => r.copies?.source === "chain");
   const scale = signalScale(rows.flatMap((r) => (r.copies ? [asSignal(r, r.copies)] : [])));
   // Rows include signals sent from here that the index has not counted yet.
@@ -87,85 +142,63 @@ export function LeaderRecord({
   const more = (hidden: number) => (partial ? `Show ${hidden} more` : `Show all ${plural(total, "signal")}`);
 
   return (
-    <RecordShell className={className}>
-      <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border", finished !== null ? "sm:grid-cols-5" : "sm:grid-cols-4")} data-testid="leader-stats">
-        <Stat label="Signals" updating={view?.signalsUpdating} testId="stat-signals">
-          {data.signals.toLocaleString("en-US")}
-        </Stat>
-        <Stat label="Vaults following">{data.followers.toLocaleString("en-US")}</Stat>
-        <Stat label="Funds following">
-          <Usd value={data.delegatedUsd} />
-        </Stat>
-        <Stat label="Copied trades" updating={view?.tradesUpdating} testId="stat-trades">
-          {data.copiedTrades.toLocaleString("en-US")}
-        </Stat>
-        {finished !== null && (
-          <Stat label="Finished trades" updating={finishedUpdating} testId="stat-finished" className="max-sm:col-span-2">
-            {finished}
-          </Stat>
+    <section aria-labelledby="recent-signals-title" className={cn("flex min-w-0 flex-col gap-3", className)} data-testid="leader-record">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <h2 className="text-xl font-semibold tracking-tight" id="recent-signals-title">
+          Recent signals
+        </h2>
+        {partial && (
+          <p className="text-sm text-muted-foreground tabular-nums" data-testid="signals-window">
+            Latest {rows.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+          </p>
         )}
-      </dl>
-      <p className="max-w-[65ch] text-sm text-muted-foreground">
-        Funds following is what those vaults hold now, at the Reflector price. {RESULTS_NOT_SHOWN}
-      </p>
-
-      <div className="flex flex-col gap-2">
-        {notebook}
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <h3 className="font-semibold" id="recent-signals-title">
-            Recent signals
-          </h3>
-          {partial && (
-            <p className="text-sm text-muted-foreground tabular-nums" data-testid="signals-window">
-              Latest {rows.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
-            </p>
-          )}
-        </div>
-        <ol className="flex flex-col divide-y rounded-xl border bg-card" aria-labelledby="recent-signals-title" data-testid="recent-signals">
-          {rows.map((r, i) => {
-            const hide = cn(!expanded && i >= FIRST.narrow && "max-md:hidden", !expanded && i >= FIRST.wide && "md:hidden");
-            const note = notes?.get(r.commitment);
-            return r.indexed && r.seq !== undefined && r.tx && r.copies ? (
-              <SignalRow
-                key={r.commitment}
-                signal={asSignal(r, r.copies)}
-                scale={scale}
-                kind={r.kind ?? note?.kind}
-                status={note ? <NoteLine note={note} /> : undefined}
-                className={hide}
-              />
-            ) : (
-              <PendingRow key={r.commitment} r={r} note={note} className={hide} />
-            );
-          })}
-        </ol>
-        {(hiddenNarrow > 0 || hiddenWide > 0) && (
-          <Button
-            variant="outline"
-            className={cn("self-start", hiddenWide === 0 && "md:hidden")}
-            onClick={() => setExpanded((e) => !e)}
-            aria-expanded={expanded}
-            data-testid="record-more"
-          >
-            {expanded ? (
-              "Show fewer"
-            ) : (
-              <>
-                <span className="md:hidden">{more(hiddenNarrow)}</span>
-                <span className="max-md:hidden">{more(hiddenWide)}</span>
-              </>
-            )}
-          </Button>
-        )}
-        <p className="max-w-[65ch] text-xs text-muted-foreground">
-          {fromChainOnly && "Skipped and failed copies, with each vault's reason, are known only for signals Sigmax copied since its index began. "}
-          Entry or close, and each signal&apos;s details, are known from this browser and your private notebook; the chain stores only hashes.
-        </p>
       </div>
-    </RecordShell>
+      {notebook}
+      <ol className="flex flex-col divide-y rounded-xl border bg-card" aria-labelledby="recent-signals-title" data-testid="recent-signals">
+        {rows.map((r, i) => {
+          const hide = cn(!expanded && i >= FIRST.narrow && "max-md:hidden", !expanded && i >= FIRST.wide && "md:hidden");
+          const note = notes?.get(r.commitment);
+          return r.indexed && r.seq !== undefined && r.tx && r.copies ? (
+            <SignalRow
+              key={r.commitment}
+              signal={asSignal(r, r.copies)}
+              scale={scale}
+              kind={r.kind ?? note?.kind}
+              status={note ? <NoteLine note={note} /> : undefined}
+              className={hide}
+            />
+          ) : (
+            <PendingRow key={r.commitment} r={r} note={note} className={hide} />
+          );
+        })}
+      </ol>
+      {(hiddenNarrow > 0 || hiddenWide > 0) && (
+        <Button
+          variant="outline"
+          className={cn("self-start", hiddenWide === 0 && "md:hidden")}
+          onClick={() => setExpanded((e) => !e)}
+          aria-expanded={expanded}
+          data-testid="record-more"
+        >
+          {expanded ? (
+            "Show fewer"
+          ) : (
+            <>
+              <span className="md:hidden">{more(hiddenNarrow)}</span>
+              <span className="max-md:hidden">{more(hiddenWide)}</span>
+            </>
+          )}
+        </Button>
+      )}
+      <p className="max-w-[65ch] text-xs text-muted-foreground">
+        {fromChainOnly && "Skipped and failed copies, with each vault's reason, are known only for signals Sigmax copied since its index began. "}
+        Entry or close, and each signal&apos;s details, are known from this browser and your private notebook; the chain stores only hashes.
+      </p>
+    </section>
   );
 }
 
+/** The record's states before there are signals to list (loading, waiting for the relay, an error, the first-signal steps). */
 function RecordShell({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <section aria-labelledby="record-title" className={cn("flex min-w-0 flex-col gap-4", className)} data-testid="leader-record">

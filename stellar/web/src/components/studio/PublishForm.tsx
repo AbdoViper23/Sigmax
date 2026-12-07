@@ -1,5 +1,5 @@
 import { ChevronDownIcon, LockKeyholeIcon, RotateCcwIcon, SendIcon } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,6 +49,7 @@ export function PublishForm({
   locked = false,
   onStartAnother,
   preview = false,
+  aside,
 }: {
   value: PublishInput;
   onChange: (v: PublishInput) => void;
@@ -63,6 +64,8 @@ export function PublishForm({
   onStartAnother?: () => void;
   /** A read-only picture of the form (guest studio): its own test id, so it is never taken for the real one. */
   preview?: boolean;
+  /** Beside the title, outside the heading (for example who publishes). */
+  aside?: ReactNode;
 }) {
   const id = useId();
   const [tried, setTried] = useState(false);
@@ -90,9 +93,12 @@ export function PublishForm({
   return (
     <form onSubmit={submit} noValidate aria-labelledby={`${id}-title`} className="flex flex-col gap-6" data-testid={preview ? "publish-form-preview" : "publish-form"} data-locked={locked || undefined}>
       <div className="flex flex-col gap-1">
-        <h2 id={`${id}-title`} className="text-base font-semibold">
-          Publish a signal
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <h2 id={`${id}-title`} className="text-base font-semibold">
+            Publish a signal
+          </h2>
+          {aside}
+        </div>
         <p className="text-sm text-muted-foreground">Sealed in this browser, committed from your wallet, copied by every vault that follows you.</p>
       </div>
 

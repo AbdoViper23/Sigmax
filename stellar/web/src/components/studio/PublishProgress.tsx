@@ -1,8 +1,9 @@
 import { CircleAlertIcon, CircleCheckIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Address } from "@/components/sigmax/Address";
 import { Amount } from "@/components/sigmax/Amount";
+import { CipherText } from "@/components/sigmax/CipherText";
 import { TxLink } from "@/components/sigmax/TxLink";
 import { TxSteps, type TxStep } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -61,6 +62,7 @@ function publishSteps(run: PublishRun, outcome: RunOutcome | null, counts: Resul
       phase: PHASE[seal!],
       status: seal === "current" ? "Encrypting the signal in this browser to the enclave's key…" : seal === "done" ? "Sealed in this browser" : undefined,
       problem: seal === "failed" ? problem : undefined,
+      detail: run.step === "sealing" || run.step === "sending" ? <SealRows /> : undefined,
     },
     {
       id: "send",
@@ -93,6 +95,31 @@ function publishSteps(run: PublishRun, outcome: RunOutcome | null, counts: Resul
       problem: copy === "failed" ? problem : undefined,
     },
   ];
+}
+
+/** The rows the seal step draws, the same for every signal: labels only, never a value from the form. */
+const SEAL_ROWS = ["Size", "Take profit", "Stop loss"] as const;
+
+/**
+ * While a signal is sealed and uploaded: each sealed field as ciphertext that scrambles, then
+ * settles. Illustrative only: random hex of a fixed length, seeded at random, so nothing here
+ * says anything about the signal (not even how long a value is). Hidden from assistive
+ * technology: the step's status line says what happens.
+ */
+function SealRows() {
+  const [seed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
+  return (
+    <dl className="mt-2 flex flex-col gap-1 rounded-lg border border-primary/30 bg-accent/40 px-3 py-2 text-xs" aria-hidden="true" data-testid="seal-rows">
+      {SEAL_ROWS.map((label, i) => (
+        <div key={label} className="flex h-5 items-center justify-between gap-3">
+          <dt className="shrink-0 text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 truncate text-accent-foreground">
+            <CipherText length={16} seed={seed + i * 101} running />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 /** Id of a run's heading: focus moves there after a confirmed close (`CloseDialog`). */
@@ -426,44 +453,47 @@ function VaultResults({
       .slice(0, 10)
       .map((r) => r.vault),
   );
+  // Stacked by the panel's own width, not the screen's: beside the form it is narrow on any screen.
   return (
-    <table className="w-full text-sm" data-testid="vault-results">
-      <caption className="mb-2 text-left text-sm font-medium">Each vault that follows you</caption>
-      <thead className="max-sm:sr-only">
-        <tr className="border-b text-left text-xs text-muted-foreground">
-          <th scope="col" className="py-2 pr-3 font-medium">
-            Vault
-          </th>
-          <th scope="col" className="py-2 pr-3 font-medium">
-            Outcome
-          </th>
-          <th scope="col" className="py-2 font-medium">
-            Details
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {sorted.map((r) => (
-          <tr
-            key={r.vault}
-            className="border-b last:border-0 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-x-3 max-sm:gap-y-1 max-sm:py-2.5"
-            data-testid="vault-result"
-            data-status={r.status}
-          >
-            <td className="py-2.5 pr-3 align-top whitespace-nowrap max-sm:py-0">
-              <Address value={r.vault} copy={false} />
-            </td>
-            <td className="py-2.5 pr-3 align-top max-sm:justify-self-end max-sm:py-0 max-sm:pr-0">
-              <ResultBadge status={r.status} heldNone={isClose && r.status === "skipped" && r.reason === "no_balance"} />
-            </td>
-            <td className="py-2.5 align-top text-muted-foreground max-sm:col-span-2 max-sm:py-0">
-              <ResultDetail r={r} closeNote={closeNote} heldNone={isClose && r.status === "skipped" && r.reason === "no_balance" ? holdingSymbol : null} />
-              {holdingRows.has(r.vault) && <Holding vault={r.vault} symbol={holdingSymbol} isClose={isClose} />}
-            </td>
+    <div className="@container">
+      <table className="w-full text-sm" data-testid="vault-results">
+        <caption className="mb-2 text-left text-sm font-medium">Each vault that follows you</caption>
+        <thead className="@max-sm:sr-only">
+          <tr className="border-b text-left text-xs text-muted-foreground">
+            <th scope="col" className="py-2 pr-3 font-medium">
+              Vault
+            </th>
+            <th scope="col" className="py-2 pr-3 font-medium">
+              Outcome
+            </th>
+            <th scope="col" className="py-2 font-medium">
+              Details
+            </th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {sorted.map((r) => (
+            <tr
+              key={r.vault}
+              className="border-b last:border-0 @max-sm:grid @max-sm:grid-cols-[minmax(0,1fr)_auto] @max-sm:items-center @max-sm:gap-x-3 @max-sm:gap-y-1 @max-sm:py-2.5"
+              data-testid="vault-result"
+              data-status={r.status}
+            >
+              <td className="py-2.5 pr-3 align-top whitespace-nowrap @max-sm:py-0">
+                <Address value={r.vault} copy={false} />
+              </td>
+              <td className="py-2.5 pr-3 align-top @max-sm:justify-self-end @max-sm:py-0 @max-sm:pr-0">
+                <ResultBadge status={r.status} heldNone={isClose && r.status === "skipped" && r.reason === "no_balance"} />
+              </td>
+              <td className="py-2.5 align-top text-muted-foreground @max-sm:col-span-2 @max-sm:py-0">
+                <ResultDetail r={r} closeNote={closeNote} heldNone={isClose && r.status === "skipped" && r.reason === "no_balance" ? holdingSymbol : null} />
+                {holdingRows.has(r.vault) && <Holding vault={r.vault} symbol={holdingSymbol} isClose={isClose} />}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

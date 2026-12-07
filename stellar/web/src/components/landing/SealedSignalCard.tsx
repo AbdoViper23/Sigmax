@@ -1,6 +1,7 @@
 import { LockIcon, PauseIcon, PlayIcon, RotateCcwIcon, ShieldCheckIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
+import { CipherText } from "@/components/sigmax/CipherText";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -27,21 +28,6 @@ const ROWS = [
   { label: "Stop loss", value: "0.3725" },
 ] as const;
 
-const HEX = "0123456789abcdef";
-
-/** Same length as the plaintext, so a row never resizes. A small xorshift stream keyed on the seed. */
-function scramble(length: number, seed: number): string {
-  let x = (seed * 2654435761) >>> 0 || 1;
-  let out = "";
-  for (let i = 0; i < length; i++) {
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    out += HEX[(x >>> 0) % 16];
-  }
-  return out;
-}
-
 type Phase = "plain" | "scrambling" | "sealed";
 /** `running`: animating. `paused`: the visitor paused it. `done`: it finished its cycles, or motion is reduced. */
 type MotionStatus = "running" | "paused" | "done";
@@ -56,7 +42,6 @@ function phaseAt(elapsed: number): Phase {
 
 export interface HeroMotion {
   phase: Phase;
-  tick: number;
   status: MotionStatus;
   /** False while paused, finished, hidden or off-screen: the hero stops its own motion too. */
   moving: boolean;
@@ -68,7 +53,6 @@ export interface HeroMotion {
 
 export function useHeroMotion(): HeroMotion {
   const [phase, setPhase] = useState<Phase>("plain");
-  const [tick, setTick] = useState(0);
   const [status, setStatus] = useState<MotionStatus>("running");
   const [visible, setVisible] = useState(true);
   const elapsed = useRef(0);
@@ -119,7 +103,6 @@ export function useHeroMotion(): HeroMotion {
         setStatus("done");
         return;
       }
-      setTick((t) => t + 1);
       setPhase(phaseAt(elapsed.current % CYCLE_MS));
     }, STEP_MS);
     return () => window.clearInterval(id);
@@ -136,7 +119,7 @@ export function useHeroMotion(): HeroMotion {
     });
   }, []);
 
-  return { phase, tick, status, moving, toggle, ref };
+  return { phase, status, moving, toggle, ref };
 }
 
 const CONTROL = {
@@ -146,7 +129,7 @@ const CONTROL = {
 } as const;
 
 export function SealedSignalCard({ motion, className }: { motion: HeroMotion; className?: string }) {
-  const { phase, tick, status, moving } = motion;
+  const { phase, status, moving } = motion;
   const sealed = phase === "sealed";
   const control = CONTROL[status];
   const [reduced, setReduced] = useState(false);
@@ -205,7 +188,7 @@ export function SealedSignalCard({ motion, className }: { motion: HeroMotion; cl
                 )}
               >
                 {/* At rest the values read as hidden, not as data: dots, one per character. */}
-                {phase === "plain" ? row.value : phase === "scrambling" ? scramble(row.value.length, tick + i * 7) : "•".repeat(Math.min(row.value.length, 10))}
+                {phase === "plain" ? row.value : phase === "scrambling" ? <CipherText length={row.value.length} seed={i * 7 + 1} running={moving} /> : "•".repeat(Math.min(row.value.length, 10))}
               </dd>
             </div>
           ))}
@@ -219,8 +202,8 @@ export function SealedSignalCard({ motion, className }: { motion: HeroMotion; cl
 
       <div className="mt-4 flex flex-col gap-1.5 text-xs" aria-hidden="true">
         <div className="text-muted-foreground">What the Signal Registry stores</div>
-        <div className="truncate rounded-md border bg-background px-2.5 py-1.5 font-mono text-foreground/80">commitment {scramble(40, 7)}…</div>
-        <div className="truncate rounded-md border bg-background px-2.5 py-1.5 font-mono text-foreground/80">ciphertext hash {scramble(36, 3)}…</div>
+        <div className="truncate rounded-md border bg-background px-2.5 py-1.5 font-mono text-foreground/80">commitment <CipherText length={40} seed={7} running={false} />…</div>
+        <div className="truncate rounded-md border bg-background px-2.5 py-1.5 font-mono text-foreground/80">ciphertext hash <CipherText length={36} seed={3} running={false} />…</div>
       </div>
     </figure>
   );

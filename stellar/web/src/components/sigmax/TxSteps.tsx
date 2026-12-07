@@ -27,6 +27,8 @@ export interface TxStep {
   status?: string;
   /** "warning": the step finished, but not as hoped (an amber mark), e.g. a signal no vault copied. */
   tone?: "warning";
+  /** Shown under the status line (list layout); decorative content must hide itself from assistive technology. */
+  detail?: ReactNode;
 }
 
 /** The one status line per phase. The wallet is named one way everywhere: "your wallet". */
@@ -157,6 +159,7 @@ function ListLayout({ steps }: { steps: TxStep[] }) {
                   Transaction <TxLink hash={s.hash} />
                 </div>
               )}
+              {s.detail}
             </div>
           </li>
         );
