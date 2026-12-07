@@ -1,10 +1,10 @@
 import { CircleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { EmptyArt } from "@/components/sigmax/EmptyArt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { EmptyArt } from "@/components/sigmax/EmptyArt";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/format";
 import { cn } from "@/lib/utils";

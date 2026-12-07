@@ -95,7 +95,8 @@ export function NetworkStatusPill({ className, compact = false }: { className?: 
       <span className={cn("text-muted-foreground", hideClass)}>{status.label}</span>
       {/* The visible words start the accessible name; the sentence adds what they mean. */}
       <span className="sr-only">
-        {compact ? `. ${status.label}. ` : ". "}
+        {compact ? <span className={compact === "below-lg" ? "lg:hidden" : undefined}>. {status.label}</span> : null}
+        {". "}
         {status.detail} Open the network page.
       </span>
     </Link>

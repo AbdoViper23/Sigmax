@@ -26,25 +26,23 @@ import { noteConnectOrigin } from "./WalletNotice";
  *
  * Never a resting spinner: while the app checks whether the wallet already shares an address
  * (`restoring`), Connect is already offered and works. `compact` (the header) shortens it below
- * `sm`: "Connect", or the account's avatar alone. `inMenu` (the mobile menu's copy) gives it its own
- * test ids, so the header's stay unique.
+ * `sm`: "Connect", or the account's avatar alone.
  */
-export function WalletButton({ className, block = false, compact = false, inMenu = false }: { className?: string; block?: boolean; compact?: boolean; inMenu?: boolean }) {
+export function WalletButton({ className, compact = false }: { className?: string; compact?: boolean }) {
   const wallet = useWallet();
-  const id = (name: string) => (inMenu ? `menu-${name}` : name);
 
   if (!wallet.address) {
     const connecting = wallet.status === "connecting";
     return (
       <Button
         onClick={() => {
-          // The header's button (and its copy in the menu) gets the page-top notice; a button in the page explains beside itself.
-          noteConnectOrigin(compact || inMenu ? "header" : "page");
+          // The header's button gets the page-top notice; a button in the page explains beside itself.
+          noteConnectOrigin(compact ? "header" : "page");
           void wallet.connect();
         }}
         disabled={connecting}
-        className={cn(block && "w-full", className)}
-        data-testid={id(wallet.status === "restoring" ? "wallet-restoring" : "wallet-connect")}
+        className={className}
+        data-testid={wallet.status === "restoring" ? "wallet-restoring" : "wallet-connect"}
       >
         {connecting ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <WalletIcon data-icon="inline-start" aria-hidden="true" />}
         {connecting ? (
@@ -69,8 +67,8 @@ export function WalletButton({ className, block = false, compact = false, inMenu
         render={
           <Button
             variant="outline"
-            className={cn("font-mono", block && "w-full justify-start", compact && "max-sm:px-3", className)}
-            data-testid={id("wallet-account")}
+            className={cn("font-mono", compact && "max-sm:px-3", className)}
+            data-testid="wallet-account"
             aria-label={`Wallet ${shortAddress(address)}${wallet.networkOk ? "" : ", on the wrong network"}: account menu`}
           />
         }

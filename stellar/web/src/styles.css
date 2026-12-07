@@ -191,10 +191,10 @@
   /* On phones the dock sits at the bottom: focused controls stop above it (taller with an action). */
   @media (max-width: 47.99rem) {
     html {
-      scroll-padding-bottom: 4.5rem;
+      scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
     }
     html:has(#mobile-action-slot:not(:empty)) {
-      scroll-padding-bottom: 8.5rem;
+      scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom));
     }
   }
   body {
