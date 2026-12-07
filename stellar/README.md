@@ -12,7 +12,7 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 
 ## What is built
 
-707 automated tests: 106 contract, 117 enclave, 22 client, 271 agent, 191 web, plus a live Testnet read test (`cargo test -- --ignored live_`) and headless browser journeys (`pnpm e2e:web`).
+782 automated tests: 106 contract, 117 enclave, 22 client, 271 agent, 266 web, plus a live Testnet read test (`cargo test -- --ignored live_`) and headless browser journeys (`pnpm e2e:web`).
 
 | Part | Path | What it does | Tests |
 | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 | Enclave | `enclave` (Rust) | Decrypts sealed signals, checks them against their commitments, sizes each vault's trade, builds and signs the Soroban authorization. Reads all chain state from Stellar RPC itself, needs an API token, signs only for official vaults and pinned pools, refuses pools far from the oracle, plans one fair budget per signal. Never returns or logs the signal | 117 |
 | Client | `client` (TS) | Signal sealing, contract encoding, RPC reads, swap authorization, vault verification | 22 |
 | Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees, retries failed vaults, serves vaults in random order, optionally from parallel channel accounts). Also a read-only index of leaders, signals, vaults, copied trades and positions (open and finished trades), per-leader share pages, the SEP-1 domain check, wallet-signed sessions (SEP-53), each leader's encrypted notebook, and verified owner exits | 271 |
-| Web app | `web` (React) | Leaders directory and profiles with finished trades, follow flow, portfolio and vault controls with private open trades and Exit now, leader studio (seal and publish, private open trades with Close now, encrypted signal notes), network transparency page. See [Web app](#web-app) | 191, plus e2e journeys |
+| Web app | `web` (React) | Leaders directory and profiles with finished trades, follow flow, portfolio and vault controls with private open trades and Exit now, leader studio (seal and publish, private open trades with Close now, encrypted signal notes), network transparency page. See [Web app](#web-app) | 266, plus e2e journeys |
 | Scripts | `scripts` | Deploy, register the enclave, verify the deployment, align the Testnet pool, end-to-end demo, 50-vault load test, channel accounts, web smoke and e2e journeys | |
 
 Cross-checks that matter:
@@ -153,13 +153,24 @@ Content-Security-Policy in production builds. Your wallet signs every transactio
 | Page | Path | What it does |
 | --- | --- | --- |
 | Landing | `/` | What Sigmax does, how a signal is sealed, committed and copied, what you trust, live network checks |
-| Leaders | `/leaders` | Every leader with signals, vaults following, funds following, copied trades and last signal; search and sort |
-| Leader profile | `/leaders/<G-address>` | One leader's record: stats, finished trades with entry and exit prices and results from the chain (never open trades), each signal's outcome, the verified domain if any, share link |
+| Leaders | `/leaders` | One card per leader: signals, vaults following, funds following, copied trades and last signal; search and sort |
+| Leader profile | `/leaders/<G-address>` | One leader's record: stats, then four tabs (`?tab=trades` (default), `signals`, `trust`, `costs`): finished trades with a running-total chart, entry and exit prices and results from the chain (never open trades); each signal and whether a vault copied it; what you trust; fees. Verified domain if any, share link |
 | Follow | `/leaders/<G-address>/follow` | Pick a risk preset or set limits, review a worked example, create and fund your vault |
 | Portfolio | `/portfolio` | Your vaults, their balances and status, net deposited, open trades after you unlock |
 | Vault | `/portfolio/<C-address>` | Balances, finished trades, and for the owner after one signature: open trades with Exit now (withdraw, then sell from the wallet), signals not copied and why. Deposit and withdraw, pause, edit limits, renew the copying period, hand over ownership |
 | Studio | `/studio` | For leaders: seal and publish an entry or a close, see every vault's result; after one unlock, your open trades with Close now and your signal details from an encrypted notebook; finished trades, your record, your share link |
-| Network | `/network` | Enclave mode and keys, contract addresses and timelocks, pool against oracle price |
+| Network | `/network` | Live checks on top, then tabs that follow the URL hash: `#enclave`, `#contracts` (and `#governance`), `#market` (and `#indexer`), `#verify`, `#risks` |
+
+**Layout.** Light and dark themes: the app follows the system until you pick one with the header
+button, and remembers the choice (`sigmax.theme`); a small external script (`public/theme-init.js`)
+sets it before first paint, so the CSP needs no inline script. Below 768 px the navigation is a bar of
+four tabs at the bottom of the screen, and a page's main action (Copy this leader, Deposit and
+Withdraw, New signal) sits just above it. Each fact and each button appears once per page.
+
+**Running total.** The chart on a leader's Finished trades tab and a vault's History adds up the
+results of finished trades in the order they closed, in percentage points. Each trade counts equally,
+so it is a sum of results, not a return on a deposit; trades without a known result, and trades that
+ended because followers exited on their own, are left out. Sigmax ranks no one.
 
 ### Wallets
 
@@ -239,7 +250,9 @@ public on Stellar itself, so the web app says so rather than promising more.
 
 End-to-end journeys (`scripts/e2e-web.ts`, Playwright with axe) drive a development build through a
 test wallet bridge that exists only in development builds; the secret stays in Node. Each step is
-screenshotted at 1280 and 390 px.
+screenshotted at 1280 and 390 px. The routes journey also visits every page in the dark theme. Helpers in
+`scripts/e2e/harness.ts` open a profile tab (`openTab`) or a folded section (`expandSection`) before
+reading what is inside.
 
 ```bash
 # relay (any port) with CORS for the web port, and the web app pointed at it
