@@ -5,7 +5,9 @@ import { useCallback, useMemo, useState } from "react";
 import { LeaderDirectory } from "@/components/leaders/LeaderDirectory";
 import { IndexingState } from "@/components/leaders/IndexingState";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
+import { PageAction } from "@/components/sigmax/PageAction";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
+import { Section } from "@/components/sigmax/Section";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -48,11 +50,13 @@ function LeadersPage() {
     <Page>
       <PageHeader
         title="Leaders"
-        description="Every leader is a Stellar account that commits sealed signals on-chain. Pick one to see what their signals did, then copy them from a vault you own."
+        description="Pick a leader to see their signals and finished trades."
         actions={
-          <ButtonLink to="/studio" variant="outline">
-            Become a leader
-          </ButtonLink>
+          <PageAction>
+            <ButtonLink to="/studio" variant="outline">
+              Become a leader
+            </ButtonLink>
+          </PageAction>
         }
       />
 
@@ -145,14 +149,11 @@ const TERMS = [
   ["Copied trades", "Swaps follower vaults made on this leader's signals, each one a transaction you can open."],
 ] as const;
 
-/** What the numbers mean, and what is deliberately not shown. */
+/** What the numbers mean, and what is deliberately not shown. Folded: the cards read without it. */
 function Explainer() {
   return (
-    <section aria-labelledby="numbers-title" className="mt-4 border-t pt-8">
-      <h2 id="numbers-title" className="font-semibold">
-        Where these numbers come from
-      </h2>
-      <dl className="mt-4 grid gap-x-8 gap-y-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+    <Section id="numbers" title="Where these numbers come from" collapsible={{ defaultOpen: false }}>
+      <dl className="grid gap-x-8 gap-y-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
         {TERMS.map(([term, desc]) => (
           <div key={term}>
             <dt className="font-medium">{term}</dt>
@@ -160,9 +161,9 @@ function Explainer() {
           </div>
         ))}
       </dl>
-      <p className="mt-6 max-w-[70ch] text-sm text-muted-foreground">
-        Sigmax ranks no one and computes no average return. Open a leader to see each signal and their finished trades, each with its result from the pool&apos;s own fills.
+      <p className="max-w-[70ch] text-sm text-muted-foreground">
+        Sigmax ranks no one. Open a leader to see each signal and their finished trades, each with its result from the pool&apos;s own fills.
       </p>
-    </section>
+    </Section>
   );
 }

@@ -92,7 +92,7 @@ export const followJourney: Journey = {
     await checkStretchedRows(h, page);
 
     // 3. The leader's profile (opened by a click far from the address: the whole row is the link).
-    await clickCentre(page, row.locator("td").last());
+    await clickCentre(page, row.locator("dl"));
     await h.checkTitle(page, "follow profile", `Leader ${short(LEADER)} – Sigmax`);
     await page.locator('[data-testid="signal-list"]').waitFor({ timeout: 60_000 });
     await checkProfile(h, page, "follow profile");
@@ -351,12 +351,12 @@ async function emptyProfile(h: Harness, page: Page, both: (name: string) => Prom
  */
 async function checkStretchedRows(h: Harness, page: Page) {
   const where = "follow leaders rows";
-  const rows = page.locator('table [data-testid^="leader-G"]');
+  const rows = page.locator('ul [data-testid^="leader-G"]');
   const n = Math.min(await rows.count(), 3);
   for (let i = 0; i < n; i++) {
     const r = rows.nth(i);
     const address = (await r.getAttribute("data-testid"))!.slice("leader-".length);
-    await clickCentre(page, r.locator("td").nth(2));
+    await clickCentre(page, r.locator("dl"));
     await page.waitForURL(`**/leaders/${address}`, { timeout: 15_000 }).catch(() => h.fail(where, `row ${i + 1} did not open its own leader (at ${page.url()})`));
     await page.goBack();
     await rows.first().waitFor({ timeout: 30_000 });
