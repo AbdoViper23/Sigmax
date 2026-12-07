@@ -1,20 +1,20 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { EyeIcon, EyeOffIcon, KeyRoundIcon, LockKeyholeIcon, LogOutIcon } from "lucide-react";
+import { EyeIcon, EyeOffIcon, LockKeyholeIcon, LogOutIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { FinishedTradesTable, LeaderPositionCard, NoOpenTrades, PositionsBoundary } from "@/components/positions";
+import { FinishedTradesTable, NoOpenTrades, PositionsBoundary } from "@/components/positions";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { FEE_NOTES } from "@/lib/copy";
 import { deployment } from "@/lib/deployment";
-import { formatPercent, plural } from "@/lib/format";
+import { plural } from "@/lib/format";
 import { lockLeader, type SignalNote } from "@/lib/notebook";
-import { assetSymbol, fundingSymbol, pctNumber, poolFeeText, sharedFeeText, signalName, useLeaderPositions, type Holdings, type LeaderPosition } from "@/lib/positions";
+import { assetSymbol, fundingSymbol, sharedFeeText, splitFinished, useLeaderPositions, type Holdings, type LeaderPosition } from "@/lib/positions";
 import type { Session } from "@/lib/session";
-import type { IndexWait, PrivateViewState } from "@/lib/studio";
+import type { IndexWait, PrivateViewState, TradeClosing } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 
-import { NoteLine } from "./PrivateNotes";
+import { OpenTradeCard } from "./OpenTradeCard";
 
 type OpenTradesQuery = UseQueryResult<{ positions: LeaderPosition[]; holdings?: Holdings } | null>;
 
@@ -39,10 +39,11 @@ export function closablePair(p: LeaderPosition): { base: string; quote: string }
 /**
  * The leader's open trades, for the leader alone. Locked until "Unlock my private view" (two wallet
  * signatures in a row: the session, then the notebook key; neither moves funds); then one card per
- * open position with "Close now" (sell all of the asset in every follower vault, after the studio's
- * one confirmation dialog) and "Partial close" (the publish form, prefilled). A close started here
- * shows its progress above the cards (`closeRun`). While the index has not read a run's swaps
- * (`wait`), the list is read again every few seconds and says so.
+ * open position (`OpenTradeCard`) with "Close now" (sell all of the asset in every follower vault,
+ * after the studio's one confirmation dialog) and "Partial close" (the publish form, prefilled). A
+ * close started here shows its progress above the cards (`closeRun`), and its card reads "Closing"
+ * until the relay's index has read the sells (`closingOf`). While the index has not read an
+ * entry's swaps (`wait`), the list says so.
  */
 export function OpenTrades({
   address,
@@ -54,6 +55,7 @@ export function OpenTrades({
   commitmentOf,
   busy,
   closeRun,
+  closingOf,
   onCloseNow,
   onPartialClose,
 }: {
@@ -70,11 +72,18 @@ export function OpenTrades({
   busy: boolean;
   /** A close started here: its progress and result, shown above the cards. */
   closeRun?: ReactNode;
+  /** The close from this studio that is ending the trade in an asset, if any. */
+  closingOf: (symbol: string) => TradeClosing | null;
   /** "Close now" on a trade: ask for confirmation (`opener` gets focus back on cancel). */
   onCloseNow: (pair: { base: string; quote: string }, opener: HTMLElement) => void;
   onPartialClose: (pair: { base: string; quote: string }) => void;
 }) {
   const unlocked = view.state !== "locked";
+  const noteOf = (seq: number | null) => {
+    const c = commitmentOf(seq);
+    return c ? notes.get(c) : undefined;
+  };
+  const notesLocked = view.state === "on" ? null : { busy: view.busy, unlock: () => void view.unlock() };
   return (
     <section aria-labelledby="open-trades-title" className="flex min-w-0 flex-col gap-4" data-testid="open-trades" data-state={session.status} data-view={view.state}>
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
@@ -83,8 +92,8 @@ export function OpenTrades({
             Open trades
           </h2>
           <p className="max-w-[65ch] text-sm text-muted-foreground">
-            How each trade your followers&apos; vaults are in is doing, at the Reflector price. Only you see this list: copied swaps are public on-chain, but
-            Sigmax does not show your open trades to anyone else.
+            How each trade your followers&apos; vaults are in is doing, and what closing it now would realize at the pool. Only you see this list: copied
+            swaps are public on-chain, but Sigmax does not show your open trades to anyone else.
           </p>
         </div>
         {unlocked && <PrivateViewStatus address={address} view={view} />}
@@ -101,54 +110,54 @@ export function OpenTrades({
           errorTitle="Your open trades could not be loaded"
           unavailable={<NoOpenTrades who="your followers' vaults" compact />}
         >
-          {(data) => (
-            <div className="flex flex-col gap-4">
-              {wait && <IndexPending wait={wait} />}
-              {data.positions.length === 0 ? (
-                wait?.kind === "entry" ? null : <NoOpenTrades who="your followers' vaults" compact />
-              ) : (
-                <ul className="flex flex-col gap-4" data-testid="open-trade-list">
-                  {data.positions.map((p) => {
-                    const pair = closablePair(p);
-                    return (
-                      <li key={p.id} className="min-w-0">
-                        <LeaderPositionCard
-                          position={p}
-                          data-testid="open-trade"
-                          actions={
-                            pair ? (
-                              <>
-                                <Button
-                                  onClick={(e) => onCloseNow(pair, e.currentTarget)}
-                                  disabled={busy}
-                                  data-testid="close-now"
-                                  aria-label={`Close now: sell all ${pair.base}`}
-                                >
-                                  Close now
-                                </Button>
-                                <Button variant="outline" onClick={() => onPartialClose(pair)} disabled={busy} data-testid="partial-close">
-                                  Partial close
-                                </Button>
-                                {busy && <span className="text-sm text-muted-foreground">A signal is being published. Closes wait until it is done.</span>}
-                              </>
-                            ) : (
-                              <span className="text-sm text-muted-foreground">This asset is not one Sigmax trades, so it cannot be closed from here.</span>
-                            )
-                          }
-                          footer={
-                            <div className="flex flex-col gap-3">
-                              <ExitFeeNote position={p} />
-                              <TradeNotes position={p} notes={notes} commitmentOf={commitmentOf} view={view} />
-                            </div>
-                          }
-                        />
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          )}
+          {(data) => {
+            // A close's progress is said on its own card; the line above the list is for entries, or a close whose card is gone.
+            const waitCard = wait?.kind === "close" && data.positions.some((p) => assetSymbol(p) === wait.base && closingOf(wait.base));
+            return (
+              <div className="flex flex-col gap-4">
+                {wait && !waitCard && <IndexPending wait={wait} />}
+                {data.positions.length === 0 ? (
+                  wait ? null : <NoOpenTrades who="your followers' vaults" compact />
+                ) : (
+                  <ul className="flex flex-col gap-4" data-testid="open-trade-list">
+                    {data.positions.map((p) => {
+                      const pair = closablePair(p);
+                      return (
+                        <li key={p.id} className="min-w-0">
+                          <OpenTradeCard
+                            position={p}
+                            closing={closingOf(assetSymbol(p))}
+                            noteOf={noteOf}
+                            notesLocked={notesLocked}
+                            actions={
+                              pair ? (
+                                <>
+                                  <Button
+                                    onClick={(e) => onCloseNow(pair, e.currentTarget)}
+                                    disabled={busy}
+                                    data-testid="close-now"
+                                    aria-label={`Close now: sell all ${pair.base}`}
+                                  >
+                                    Close now
+                                  </Button>
+                                  <Button variant="outline" onClick={() => onPartialClose(pair)} disabled={busy} data-testid="partial-close">
+                                    Partial close
+                                  </Button>
+                                  {busy && <span className="text-sm text-muted-foreground">A signal is being published. Closes wait until it is done.</span>}
+                                </>
+                              ) : (
+                                <span className="text-sm text-muted-foreground">This asset is not one Sigmax trades, so it cannot be closed from here.</span>
+                              )
+                            }
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          }}
         </PositionsBoundary>
       )}
     </section>
@@ -212,72 +221,11 @@ function IndexPending({ wait }: { wait: IndexWait }) {
 }
 
 /**
- * Under an open trade: roughly what closing now would realize, after the pool's fee on the sell
- * (the card says the change is before it). Shown only when the relay reports the position's fee.
+ * The leader's finished trades: public, chain-proven entry and exit, realized result after the
+ * pool's fees. Trades that ended because every follower left on their own (newer relays mark them
+ * `endedBy: "followers"`) are not the leader's result: the table names them in one collapsed line
+ * under the list (`[data-testid="ended-by-followers"]`).
  */
-function ExitFeeNote({ position }: { position: LeaderPosition }) {
-  const fee = poolFeeText(position);
-  const bps = typeof position.poolFeeBps === "number" ? position.poolFeeBps : null;
-  const change = pctNumber(position.resultPct);
-  if (change === null || bps === null || !fee) return null;
-  const ifClosed = (1 + change / 100) * (1 - bps / 10_000) - 1;
-  return (
-    <p className="text-sm text-muted-foreground" data-testid="exit-fee-note">
-      If closed now: about <span className="font-medium text-foreground tabular-nums">{formatPercent(ifClosed)}</span> after the sell&apos;s {fee} pool fee.
-    </p>
-  );
-}
-
-/**
- * The private details of the signals in a trade, when the leader's notebook (or this browser) has
- * them; while the notebook is locked, the button that opens it.
- */
-function TradeNotes({
-  position,
-  notes,
-  commitmentOf,
-  view,
-}: {
-  position: LeaderPosition;
-  notes: ReadonlyMap<string, SignalNote>;
-  commitmentOf: (seq: number | null) => string | undefined;
-  view: PrivateView;
-}) {
-  const legs = [...position.entries, ...position.exits].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const known = legs.flatMap((leg) => {
-    const c = commitmentOf(leg.signalSeq);
-    const note = c ? notes.get(c) : undefined;
-    return note ? [{ seq: leg.signalSeq, note }] : [];
-  });
-  const locked = view.state !== "on";
-  if (!known.length && !locked) return null;
-  return (
-    <div className="flex flex-col gap-1.5 rounded-lg bg-accent/30 p-3" data-testid="trade-notes">
-      <h4 className="text-xs font-medium text-muted-foreground">Your signals in it (only you see this)</h4>
-      {known.length > 0 && (
-        <ul className="flex flex-col gap-1">
-          {known.map(({ seq, note }) => (
-            <li key={note.commitment} className={cn("flex flex-wrap gap-x-2")}>
-              <span className="text-sm font-medium tabular-nums">{signalName(seq)}:</span>
-              <NoteLine note={note} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {locked && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          <span>{known.length ? "Details of other signals are in your locked notebook." : "Each signal's size and prices are in your locked notebook."}</span>
-          <Button variant="outline" size="sm" onClick={() => void view.unlock()} disabled={view.busy} data-testid="trade-notes-unlock">
-            {view.busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <KeyRoundIcon data-icon="inline-start" aria-hidden="true" />}
-            {view.busy ? "Confirm in your wallet…" : "Show my signal details"}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** The leader's finished trades: public, chain-proven entry and exit, realized result after the pool's fees. */
 export function TradeHistory({ address }: { address: string }) {
   const query = useLeaderPositions(address, "closed");
   return (
@@ -287,20 +235,24 @@ export function TradeHistory({ address }: { address: string }) {
           History
         </h2>
         <p className="max-w-[65ch] text-sm text-muted-foreground">
-          Your finished trades: opened, then fully sold. Entry and exit prices come from the pool&apos;s fills on-chain. Your public page lists the same.
+          Your finished trades: opened, then sold by your close. Entry and exit prices come from the pool&apos;s fills on-chain. Your public page lists the
+          same.
         </p>
       </div>
       <PositionsBoundary query={query} loadingLabel="Reading your finished trades…" errorTitle="Your finished trades could not be loaded">
-        {(data) => (
-          <div className="flex flex-col gap-3">
-            {data.positions.length > 0 && (
-              <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="history-fee-note">
-                {FEE_NOTES.resultsLine(sharedFeeText(data.positions))}
-              </p>
-            )}
-            <FinishedTradesTable positions={data.positions} perspective="leader" heading={null} label="Your finished trades" initial={{ wide: 10, narrow: 3 }} />
-          </div>
-        )}
+        {(data) => {
+          const { bySignal } = splitFinished(data.positions);
+          return (
+            <div className="flex flex-col gap-3">
+              {bySignal.length > 0 && (
+                <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="history-fee-note">
+                  {FEE_NOTES.resultsLine(sharedFeeText(bySignal))}
+                </p>
+              )}
+              <FinishedTradesTable positions={data.positions} perspective="leader" heading={null} label="Your finished trades" initial={{ wide: 10, narrow: 3 }} />
+            </div>
+          );
+        }}
       </PositionsBoundary>
     </section>
   );

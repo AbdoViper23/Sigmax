@@ -21,11 +21,11 @@ import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { reasonText } from "./copy";
+import { REASON_TEXT, reasonText } from "./copy";
 import { chain, deployment, SHARE_ORIGIN } from "./deployment";
 import { errorMessage, plural } from "./format";
 import type { SignalNote, NotebookStatus } from "./notebook";
-import { fetchLeaderPositions, posk } from "./positions";
+import { fetchLeaderPositions, posk, splitFinished, type LeaderPosition } from "./positions";
 import { qk } from "./queries";
 import type { Session } from "./session";
 import { FINAL_JOB_STATUSES, relay, RelayError, type LeaderDetail, type LeaderSignal, type SignalJob, type VaultResult } from "./relay";
@@ -49,6 +49,8 @@ export interface SentSignal {
   copied?: string[];
   skipped?: number;
   failed?: number;
+  /** Of `skipped`: vaults that held none of the asset a close sold (`no_balance`): nothing to sell, not a miss. */
+  heldNone?: number;
 }
 
 const HISTORY_LIMIT = 50;
@@ -70,6 +72,8 @@ export function loadHistory(leader: string): SentSignal[] {
       row.copied = s.copied as string[];
       row.skipped = count(s.skipped) ?? 0;
       row.failed = count(s.failed) ?? 0;
+      const none = count(s.heldNone);
+      if (none) row.heldNone = Math.min(none, row.skipped);
     }
     return [row];
   });
@@ -84,8 +88,11 @@ function rememberSignal(leader: string, entry: SentSignal): SentSignal[] {
 /** Store a settled run's outcome on its history row. */
 function rememberOutcome(leader: string, commitment: string, results: VaultResult[]): SentSignal[] {
   const c = countResults(results);
+  const heldNone = results.filter((r) => r.status === "skipped" && r.reason === "no_balance").length;
   const next = loadHistory(leader).map((s) =>
-    s.commitment === commitment ? { ...s, copied: results.filter((r) => r.status === "submitted").map((r) => r.vault), skipped: c.skipped, failed: c.failed } : s,
+    s.commitment === commitment
+      ? { ...s, copied: results.filter((r) => r.status === "submitted").map((r) => r.vault), skipped: c.skipped, failed: c.failed, ...(heldNone ? { heldNone } : {}) }
+      : s,
   );
   saveList(storageKeys.signals(leader), next);
   return next;
@@ -226,12 +233,31 @@ export function invalidateLeader(queryClient: ReturnType<typeof useQueryClient>,
   void queryClient.invalidateQueries({ queryKey: posk.leader(address, "closed") });
 }
 
+/**
+ * Read the leader's record and finished trades again, not the open trades (for when a read of the
+ * open trades shows a change the studio did not make: a follower left, a trade ended).
+ */
+export function invalidateRecord(queryClient: ReturnType<typeof useQueryClient>, address: string) {
+  void queryClient.invalidateQueries({ queryKey: qk.leader(address) });
+  void queryClient.invalidateQueries({ queryKey: studioKeys.leader(address) });
+  void queryClient.invalidateQueries({ queryKey: posk.leader(address, "closed") });
+}
+
 /** How often the studio reads its open trades again while the relay's index catches up with a run. */
 export const INDEX_POLL_MS = 4_000;
 
 /**
+ * How often the studio reads its open trades again otherwise, while the private view is unlocked:
+ * a follower can exit on their own at any time (Exit now, a withdrawal), and the trade must leave
+ * the list without a reload.
+ */
+export const OPEN_TRADES_REFRESH_MS = 30_000;
+
+/**
  * The leader's open trades (the leader's own session: `run` adds the token and signs in again once
- * on a 401). Read again every few seconds while `polling` (a run's swaps are not indexed yet).
+ * on a 401). Read again every few seconds while `polling` (a run's swaps are not indexed yet), every
+ * `OPEN_TRADES_REFRESH_MS` otherwise, and when the window gets focus again (this query only; the
+ * app's default stays off).
  */
 export function useOpenTrades(address: string, run: <T>(fn: (token: string) => Promise<T>) => Promise<T>, enabled: boolean, polling: boolean) {
   return useQuery({
@@ -241,8 +267,22 @@ export function useOpenTrades(address: string, run: <T>(fn: (token: string) => P
     staleTime: 15_000,
     retry: (count, e) => e instanceof RelayError && e.status === 503 && count < 3,
     retryDelay: 5_000,
-    refetchInterval: polling ? INDEX_POLL_MS : false,
+    refetchInterval: enabled ? (polling ? INDEX_POLL_MS : OPEN_TRADES_REFRESH_MS) : false,
+    refetchOnWindowFocus: enabled,
   });
+}
+
+/**
+ * What changes when a follower leaves a trade (or a trade ends): which trades are open, and how
+ * many vaults are still in each. Compared between reads of the open trades, so the finished
+ * trades and the record are read again when it changes, not on every refresh.
+ */
+export function openTradesSignature(positions: readonly LeaderPosition[] | null | undefined): string | null {
+  if (!positions) return null;
+  return positions
+    .map((p) => `${p.id}:${p.vaultsOpen}:${p.holding ?? ""}:${p.exits.length}`)
+    .sort()
+    .join("|");
 }
 
 /**
@@ -258,6 +298,8 @@ export interface IndexWait {
   base: string;
   /** Vaults that traded in it. */
   copied: number;
+  /** A close of all of the asset (not a partial close): its trade is expected to end. */
+  full?: boolean;
   at: number;
 }
 
@@ -279,6 +321,114 @@ export function nextIndexWait(previous: IndexWait | null, startCount: number, ru
   return { ...run, count: base + run.copied };
 }
 
+// -- an open trade in the studio ---------------------------------------------------------------------
+
+/** The deployment's pool that holds both tokens, with their indices in it (a close sells there); null when none does. */
+export function closePool(asset: string, funding: string): { pool: string; inIdx: number; outIdx: number; feeBps: number | null } | null {
+  for (const v of deployment.venues) {
+    const inIdx = v.tokens.indexOf(asset);
+    const outIdx = v.tokens.indexOf(funding);
+    if (inIdx >= 0 && outIdx >= 0 && inIdx !== outIdx) return { pool: v.pool, inIdx, outIdx, feeBps: typeof v.feeBps === "number" ? v.feeBps : null };
+  }
+  return null;
+}
+
+const big = (v: string | null | undefined): bigint | null => {
+  if (typeof v !== "string" || !/^\d+$/.test(v)) return null;
+  return BigInt(v);
+};
+
+/**
+ * The result a full close would realize now, in percent: the pool's own quote (`estimate_swap`,
+ * which is net of the pool's fee) for everything the follower vaults still hold, plus what earlier
+ * sells received, over what the entries paid. That is the relay's realized result once such a close
+ * is indexed (average exit price over average entry price, less 1):
+ *   (received + quote) / (sold + holding)  over  spent / bought.
+ * Null when a figure is missing or zero.
+ */
+export function ifClosedNowPct(p: Pick<LeaderPosition, "spent" | "bought" | "sold" | "received" | "holding">, quoteOut: bigint | null | undefined): number | null {
+  const spent = big(p.spent);
+  const bought = big(p.bought);
+  const sold = big(p.sold) ?? 0n;
+  const received = big(p.received) ?? 0n;
+  const holding = big(p.holding);
+  if (quoteOut === null || quoteOut === undefined || quoteOut < 0n || !spent || !bought || !holding) return null;
+  const num = (received + quoteOut) * bought;
+  const den = (sold + holding) * spent;
+  if (den <= 0n) return null;
+  const SCALE = 100_000_000n;
+  return (Number((num * SCALE) / den) / Number(SCALE) - 1) * 100;
+}
+
+/** How often the pool's quote for an open trade is read again while its card is on screen. */
+export const CLOSE_QUOTE_REFRESH_MS = 30_000;
+
+/**
+ * The pool's quote for selling everything the follower vaults hold of an open trade's asset, in base
+ * units of the funding asset, after the pool's fee (the same key as the exit dialog's quote, so the
+ * two share a read). `data` undefined while unknown; the query fails when the pool cannot quote.
+ */
+export function useCloseQuote(p: Pick<LeaderPosition, "asset" | "fundingAsset" | "holding" | "state">, enabled = true) {
+  const pool = closePool(p.asset, p.fundingAsset);
+  const amount = big(p.holding) ?? 0n;
+  const on = enabled && p.state === "open" && !!pool && amount > 0n;
+  return useQuery({
+    queryKey: ["chain", "pool", pool?.pool ?? "", "quote", pool?.inIdx ?? 0, pool?.outIdx ?? 0, amount.toString()],
+    queryFn: () => chain.estimateSwap(pool!.pool, pool!.inIdx, pool!.outIdx, amount),
+    enabled: on,
+    staleTime: 15_000,
+    retry: 1,
+    refetchInterval: on ? CLOSE_QUOTE_REFRESH_MS : false,
+  });
+}
+
+/**
+ * A trade that a close from this studio is ending: from its commit until the relay's index has read
+ * the sells and the open trades were read again after that. `full`: a close of all of it (the card
+ * reads "Closing" and offers nothing); otherwise a partial close (its figures are about to change).
+ * `copied`: vaults that sold, once the run settled (0 while it is copying).
+ */
+export interface TradeClosing {
+  full: boolean;
+  copied: number;
+}
+
+/**
+ * Whether the trade in `symbol` is being closed: a close of it is copying right now (`run`), or a
+ * settled close of it (`wait`) is still `pending` (the index has not counted its sells, or the open
+ * trades have not been read since it did).
+ */
+export function tradeClosing(
+  symbol: string,
+  run: Pick<PublishRun, "kind" | "step" | "base" | "closeBps">,
+  wait: IndexWait | null,
+  pending: boolean,
+): TradeClosing | null {
+  if (run.kind === "close" && run.step === "copying" && run.base === symbol) return { full: (run.closeBps ?? 10_000) >= 10_000, copied: 0 };
+  if (wait && pending && wait.kind === "close" && wait.base === symbol) return { full: wait.full !== false, copied: wait.copied };
+  return null;
+}
+
+// -- finished trades ----------------------------------------------------------------------------------
+
+/** `finishedTrades` as the relay sends it on `GET /leaders/:address` (trades a signal closed); null from older relays. */
+export function relayFinishedTrades(detail: LeaderDetail | undefined): number | null {
+  const n = (detail as (LeaderDetail & { finishedTrades?: unknown }) | undefined)?.finishedTrades;
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+/**
+ * The leader's finished trades as the public page counts them: the relay's `finishedTrades` when it
+ * sends it, else the signal-closed trades of the closed list (capped at the relay's page size:
+ * `capped`). Null while neither is known.
+ */
+export function finishedCount(detail: LeaderDetail | undefined, closed: readonly LeaderPosition[] | null | undefined, limit: number): { count: number; capped: boolean } | null {
+  const n = relayFinishedTrades(detail);
+  if (n !== null) return { count: n, capped: false };
+  if (!closed) return null;
+  return { count: splitFinished(closed).bySignal.length, capped: closed.length >= limit };
+}
+
 // -- a close's verdict, from its rows ---------------------------------------------------------------
 
 /**
@@ -295,6 +445,15 @@ export interface CloseVerdict {
   heldNone: number;
   /** Vaults that did not sell and still hold the asset. */
   stillHolding: number;
+  /**
+   * Of `stillHolding`: vaults a second close may still sell in, because what stopped this one can
+   * change (the pool's depth or price, a failed transaction, an unknown reason).
+   */
+  retryable: number;
+  /** Of `stillHolding`: vaults whose copying is paused, so no close sells there until the owner resumes. */
+  paused: number;
+  /** Of `stillHolding`: vaults past their copying period. */
+  expired: number;
   /** Vaults that did not sell and whose holding is not read yet. */
   unknown: number;
   /** Vaults that did not sell and whose holding could not be read. */
@@ -318,7 +477,7 @@ export function missHolding(reason: string | null | undefined, balance: bigint |
 
 /** The close's verdict from its rows and what each vault that did not sell holds now (`balanceOf`). */
 export function closeVerdict(results: readonly VaultResult[], balanceOf: (vault: string) => bigint | null | undefined): CloseVerdict {
-  const v = { sold: 0, heldNone: 0, stillHolding: 0, unknown: 0, unreadable: 0 };
+  const v = { sold: 0, heldNone: 0, stillHolding: 0, retryable: 0, paused: 0, expired: 0, unknown: 0, unreadable: 0 };
   for (const r of results) {
     if (r.status === "submitted") {
       v.sold++;
@@ -326,8 +485,12 @@ export function closeVerdict(results: readonly VaultResult[], balanceOf: (vault:
     }
     const h = missHolding(r.reason, balanceOf(r.vault));
     if (h === "none") v.heldNone++;
-    else if (h === "holds") v.stillHolding++;
-    else if (h === "unreadable") v.unreadable++;
+    else if (h === "holds") {
+      v.stillHolding++;
+      if (closeMayRetry(r)) v.retryable++;
+      else if (r.reason === "paused") v.paused++;
+      else if (r.reason === "expired") v.expired++;
+    } else if (h === "unreadable") v.unreadable++;
     else v.unknown++;
   }
   const tone: CloseVerdict["tone"] =
@@ -343,6 +506,35 @@ export function closeVerdict(results: readonly VaultResult[], balanceOf: (vault:
               ? "sold-all"
               : "nothing";
   return { ...v, tone };
+}
+
+/** Reasons a second close can get past: the pool's depth or price may change, an unknown reason may not repeat. */
+const RETRY_REASONS: ReadonlySet<string> = new Set(["pool_depth", "price_band", "other"]);
+
+/**
+ * True when closing again may sell in a vault that did not sell: it failed (a transaction that
+ * may go through next time), or was skipped for a reason that can change. Never for a vault that
+ * is paused or past its period: a second close would only add a public signal that it skips again.
+ */
+export function closeMayRetry(r: Pick<VaultResult, "status" | "reason">): boolean {
+  if (r.status === "submitted") return false;
+  if (r.status === "failed") return true;
+  // A code this app does not know reads as "other" everywhere else, so it is retried like one.
+  return !r.reason || !(r.reason in REASON_TEXT) || RETRY_REASONS.has(r.reason);
+}
+
+/**
+ * Why closing again would not help the vaults that still hold the asset, in words, or null when
+ * closing again may sell in one of them (or none still holds it).
+ */
+export function stuckHoldersText(v: Pick<CloseVerdict, "stillHolding" | "retryable" | "paused" | "expired">, symbol: string): string | null {
+  if (v.stillHolding === 0 || v.retryable > 0) return null;
+  const one = v.stillHolding === 1;
+  const keeps = one ? `Their vault keeps the ${symbol} until they exit it from their vault page.` : `Their vaults keep the ${symbol} until each owner exits it from their vault page.`;
+  if (v.paused === v.stillHolding) return `${one ? "That follower" : "Those followers"} paused copying. ${keeps}`;
+  if (v.expired === v.stillHolding) return `${one ? "That follower's" : "Those followers'"} copying period has ended. ${keeps}`;
+  if (v.paused + v.expired === v.stillHolding) return `Those followers paused copying or their copying period has ended. ${keeps}`;
+  return `Closing again would not sell there: each row gives the reason. ${keeps}`;
 }
 
 /**
@@ -628,11 +820,12 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
       if (copied > 0 && start !== undefined && !counted.current.has(run.commitment)) {
         const commitment = run.commitment;
         counted.current.add(commitment);
-        setIndexWait((prev) => nextIndexWait(prev, start, { commitment, kind: run.kind, base: run.base, copied, at: Date.now() }));
+        const full = run.kind === "close" && (run.closeBps ?? 10_000) >= 10_000;
+        setIndexWait((prev) => nextIndexWait(prev, start, { commitment, kind: run.kind, base: run.base, copied, full, at: Date.now() }));
       }
     }
     invalidateLeader(queryClient, leader);
-  }, [run.step, run.commitment, run.kind, run.base, settledResults, leader, queryClient]);
+  }, [run.step, run.commitment, run.kind, run.base, run.closeBps, settledResults, leader, queryClient]);
 
   const reset = useCallback(() => {
     sealed.current = null;
@@ -772,11 +965,16 @@ export function pairPosition(
   return { vaultsHolding: vaultsHolding(data, symbol), updating, lastClose: history.find((h) => h.kind === "close") ?? null, ...extra };
 }
 
-/** A settled close's outcome in one line, e.g. "sold in 2 vaults, 1 skipped". Null while unknown. */
+/**
+ * A settled close's outcome in one line, e.g. "sold in 2 vaults, 1 held none, 1 skipped" (a vault
+ * that held none of the asset had nothing to sell: said apart from a skip). Null while unknown.
+ */
 export function closeOutcomeLine(close: SentSignal): string | null {
   if (!close.copied) return null;
+  const none = Math.min(close.heldNone ?? 0, close.skipped ?? 0);
   const parts = [close.copied.length ? `sold in ${plural(close.copied.length, "vault")}` : "no vault sold"];
-  if (close.skipped) parts.push(`${close.skipped} skipped`);
+  if (none) parts.push(`${none} held none`);
+  if ((close.skipped ?? 0) - none > 0) parts.push(`${(close.skipped ?? 0) - none} skipped`);
   if (close.failed) parts.push(`${close.failed} failed`);
   return parts.join(", ");
 }
@@ -835,12 +1033,14 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
     const mine = fromBrowser(h);
     // This browser saw the relay's results: they carry skips and reasons the chain does not.
     const copies: Copies = s.vaults.source === "relay" || !mine || mine.submitted < s.vaults.submitted ? s.vaults : mine;
-    return { commitment: s.commitment, seq: s.seq, kind: h?.kind, at: s.committedAt, tx: s.tx, copies, reasons: s.reasons, indexed: true };
+    const reasons = s.reasons ?? (copies === mine ? browserReasons(h) : undefined);
+    return { commitment: s.commitment, seq: s.seq, kind: h?.kind, at: s.committedAt, tx: s.tx, copies, ...(reasons ? { reasons } : {}), indexed: true };
   });
   const known = new Set(rows.map((r) => r.commitment));
   for (const h of history) {
     if (!known.has(h.commitment) && h.commitTx && fresh(h)) {
-      rows.push({ commitment: h.commitment, kind: h.kind, at: h.at, tx: h.commitTx, copies: fromBrowser(h), indexed: false });
+      const reasons = browserReasons(h);
+      rows.push({ commitment: h.commitment, kind: h.kind, at: h.at, tx: h.commitTx, copies: fromBrowser(h), ...(reasons ? { reasons } : {}), indexed: false });
     }
   }
   const time = (r: RecordRow) => (typeof r.at === "number" ? r.at : Date.parse(r.at));
@@ -855,6 +1055,11 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
     indexLagging(wait, data.copiedTrades, now) ||
     history.some((h) => h.copied && h.copied.length > 0 && fresh(h) && (indexedCopies.get(h.commitment) ?? 0) < h.copied.length);
   return { rows, signalsUpdating, tradesUpdating };
+}
+
+/** The one reason this browser keeps for a row: how many vaults held none of the asset a close sold. */
+function browserReasons(h: SentSignal | undefined): LeaderSignal["reasons"] | undefined {
+  return h?.heldNone ? { no_balance: h.heldNone } : undefined;
 }
 
 /**
@@ -889,16 +1094,20 @@ export interface ShareCounts {
   signals: number;
   followers: number;
   copiedTrades: number;
+  /** The relay's `finishedTrades` (trades a signal closed); absent on older relays. */
+  finishedTrades?: number;
 }
 
 /**
  * The relay's preview image for the leader, with the same `?v=` its share page puts on `og:image`
- * (`<signals>-<followers>-<copied trades>`, or `new` for an address nothing names yet), so the
- * studio never shows an image cached under older counts.
+ * (`<signals>-<followers>-<copied trades>-<finished trades>`; older relays, which send no finished
+ * count, leave the last part out; `new` for an address nothing names yet), so the studio never
+ * shows an image cached under older counts.
  */
 export function ogImageUrl(address: string, counts: ShareCounts, origin = SHARE_ORIGIN): string {
   const isNew = counts.signals === 0 && counts.followers === 0 && counts.copiedTrades === 0;
-  const v = isNew ? "new" : `${counts.signals}-${counts.followers}-${counts.copiedTrades}`;
+  const finished = typeof counts.finishedTrades === "number" ? `-${counts.finishedTrades}` : "";
+  const v = isNew ? "new" : `${counts.signals}-${counts.followers}-${counts.copiedTrades}${finished}`;
   return `${origin}/l/${address}/og.png?v=${encodeURIComponent(v)}`;
 }
 

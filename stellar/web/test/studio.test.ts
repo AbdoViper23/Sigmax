@@ -3,10 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveShareOrigin } from "@/lib/deployment";
 import { formatDuration, proposalsOf, type Governance } from "@/lib/network";
 import type { LeaderDetail, SignalJob } from "@/lib/relay";
+import type { LeaderPosition } from "@/lib/positions";
 import {
   closeEntryRef,
+  closeMayRetry,
   closeOutcomeLine,
+  closePool,
   closeVerdict,
+  finishedCount,
+  ifClosedNowPct,
+  openTradesSignature,
+  stuckHoldersText,
+  tradeClosing,
   countResults,
   indexLagging,
   missHolding,
@@ -330,6 +338,9 @@ describe("outcomes", () => {
     const G = "GABC";
     expect(ogImageUrl(G, { signals: 26, followers: 1, copiedTrades: 3 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=26-1-3");
     expect(ogImageUrl(G, { signals: 0, followers: 0, copiedTrades: 0 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=new");
+    // Relays that count finished trades add them to the version, as their share page does.
+    expect(ogImageUrl(G, { signals: 26, followers: 1, copiedTrades: 3, finishedTrades: 2 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=26-1-3-2");
+    expect(ogImageUrl(G, { signals: 0, followers: 0, copiedTrades: 0, finishedTrades: 0 }, "https://s.example")).toBe("https://s.example/l/GABC/og.png?v=new");
   });
 
   it("shares the relay's /l/ page, never the SPA profile path", () => {
@@ -381,5 +392,158 @@ describe("network", () => {
     const list = proposalsOf(g);
     expect(list.map((p) => p.contract)).toEqual(["Signal Registry", "Vault Factory", "Enclave Registry"]);
     expect(list.map((p) => p.effectiveAt)).toEqual([10, 20, 30]);
+  });
+});
+
+describe("a close that left a vault holding the asset", () => {
+  const sold: VaultResult = { vault: "CA", status: "submitted", attempts: 1 };
+  const paused: VaultResult = { vault: "CC", status: "skipped", reason: "paused", attempts: 1 };
+  const expired: VaultResult = { vault: "CE", status: "skipped", reason: "expired", attempts: 1 };
+  const depth: VaultResult = { vault: "CD", status: "skipped", reason: "pool_depth", attempts: 1 };
+  const failed: VaultResult = { vault: "CF", status: "failed", reason: "other", attempts: 3 };
+
+  it("offers closing again only where the reason can change", () => {
+    expect(closeMayRetry(depth)).toBe(true);
+    expect(closeMayRetry({ ...depth, reason: "price_band" })).toBe(true);
+    expect(closeMayRetry({ ...depth, reason: "other" })).toBe(true);
+    expect(closeMayRetry({ ...depth, reason: "an old relay's own words" })).toBe(true);
+    expect(closeMayRetry(failed)).toBe(true);
+    expect(closeMayRetry(paused)).toBe(false);
+    expect(closeMayRetry(expired)).toBe(false);
+    expect(closeMayRetry(sold)).toBe(false);
+  });
+
+  it("counts paused and expired holders apart, and says why closing again would not help", () => {
+    const v = closeVerdict([sold, paused], () => 38n);
+    expect(v).toMatchObject({ tone: "holding", stillHolding: 1, retryable: 0, paused: 1 });
+    expect(stuckHoldersText(v, "XLM")).toBe("That follower paused copying. Their vault keeps the XLM until they exit it from their vault page.");
+    const e = closeVerdict([expired, { ...expired, vault: "CG" }], () => 5n);
+    expect(stuckHoldersText(e, "XLM")).toMatch(/^Those followers' copying period has ended\. Their vaults keep the XLM until each owner exits it/);
+    const mixed = closeVerdict([paused, depth], () => 5n);
+    expect(mixed).toMatchObject({ stillHolding: 2, retryable: 1, paused: 1 });
+    expect(stuckHoldersText(mixed, "XLM")).toBeNull();
+  });
+});
+
+describe("closes in this browser's history", () => {
+  it("says a vault that held none apart from a skip", () => {
+    const close: SentSignal = { commitment: "c", kind: "close", at: 1, copied: ["CA"], skipped: 2, failed: 0, heldNone: 1 };
+    expect(closeOutcomeLine(close)).toBe("sold in 1 vault, 1 held none, 1 skipped");
+    expect(closeOutcomeLine({ ...close, skipped: 1 })).toBe("sold in 1 vault, 1 held none");
+  });
+
+  it("keeps the held-none count across reloads, never above the skips", () => {
+    localStorage.setItem("sigmax.signals.GHN", JSON.stringify([{ commitment: "c", kind: "close", at: 1, copied: [], skipped: 1, failed: 0, heldNone: 4 }]));
+    expect(loadHistory("GHN")[0]).toMatchObject({ skipped: 1, heldNone: 1 });
+    localStorage.removeItem("sigmax.signals.GHN");
+  });
+
+  it("puts this browser's held-none count on a record row as the no_balance reason", () => {
+    const data = { signals: 0, signalsTotal: 0, copiedTrades: 0, recentSignals: [], recentTrades: [] } as unknown as LeaderDetail;
+    const view = recordView(data, [{ commitment: "c", kind: "close", at: 1_000, commitTx: "t", copied: ["CA"], skipped: 1, failed: 0, heldNone: 1 }], 2_000);
+    expect(view.rows[0]?.reasons).toEqual({ no_balance: 1 });
+  });
+});
+
+const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+
+const lpos = (over: Partial<LeaderPosition> = {}): LeaderPosition =>
+  ({
+    id: "p1",
+    leader: "GL",
+    asset: XLM,
+    fundingAsset: USDC,
+    assetDecimals: 7,
+    fundingDecimals: 7,
+    state: "open",
+    openedAt: "2026-12-07T00:00:00Z",
+    complete: true,
+    priced: true,
+    spent: "200000000",
+    bought: "1672240800",
+    sold: "0",
+    received: "0",
+    avgEntryPrice: "0.1196000",
+    avgExitPrice: null,
+    holding: "1672240800",
+    currentPrice: "0.1250000",
+    currentValue: "209030100",
+    resultPct: "4.51",
+    poolFeeBps: 100,
+    vaults: 2,
+    vaultsOpen: 2,
+    exitedByWithdrawal: 0,
+    entries: [],
+    exits: [],
+    ...over,
+  }) as LeaderPosition;
+
+describe("if closed now", () => {
+  it("is the pool's quote for the whole holding over what the entries paid", () => {
+    // 200 USDC bought 167.22 XLM; the pool pays 205 USDC for all of it: +2.5%.
+    expect(ifClosedNowPct(lpos(), 2_050_000_000n / 10n)).toBeCloseTo(2.5, 6);
+    expect(ifClosedNowPct(lpos(), 190_000_000n)).toBeCloseTo(-5, 6);
+  });
+
+  it("counts what earlier sells received, as the realized result will", () => {
+    // Half was sold for 110 USDC; the pool pays 95 for the rest: (110 + 95) / 200 - 1 = +2.5%.
+    const p = lpos({ sold: "836120400", received: "110000000", holding: "836120400" });
+    expect(ifClosedNowPct(p, 95_000_000n)).toBeCloseTo(2.5, 6);
+  });
+
+  it("says nothing without a quote or the figures it needs", () => {
+    expect(ifClosedNowPct(lpos(), undefined)).toBeNull();
+    expect(ifClosedNowPct(lpos(), null)).toBeNull();
+    expect(ifClosedNowPct(lpos({ holding: "0" }), 1n)).toBeNull();
+    expect(ifClosedNowPct(lpos({ holding: null }), 1n)).toBeNull();
+    expect(ifClosedNowPct(lpos({ spent: "0" }), 1n)).toBeNull();
+  });
+
+  it("asks the deployment's pool that holds both tokens", () => {
+    const pool = closePool(XLM, USDC);
+    expect(pool).not.toBeNull();
+    expect(pool!.inIdx).not.toBe(pool!.outIdx);
+    expect(closePool(XLM, XLM)).toBeNull();
+    expect(closePool("CNOTATOKEN", USDC)).toBeNull();
+  });
+});
+
+describe("a trade being closed from the studio", () => {
+  const idle = { kind: "entry" as const, step: "idle" as const, base: "", closeBps: null };
+  const wait: IndexWait = { count: 9, commitment: "c", kind: "close", base: "XLM", copied: 1, full: true, at: 1 };
+
+  it("reads Closing while its close is copying, then until the index has read the sells", () => {
+    expect(tradeClosing("XLM", { kind: "close", step: "copying", base: "XLM", closeBps: 10_000 }, null, false)).toEqual({ full: true, copied: 0 });
+    expect(tradeClosing("XLM", { kind: "close", step: "signing", base: "XLM", closeBps: 10_000 }, null, false)).toBeNull();
+    expect(tradeClosing("XLM", idle, wait, true)).toEqual({ full: true, copied: 1 });
+    expect(tradeClosing("XLM", idle, wait, false)).toBeNull();
+    expect(tradeClosing("BTC", idle, wait, true)).toBeNull();
+    expect(tradeClosing("XLM", idle, { ...wait, kind: "entry" }, true)).toBeNull();
+  });
+
+  it("tells a partial close from a full one", () => {
+    expect(tradeClosing("XLM", idle, { ...wait, full: false }, true)).toEqual({ full: false, copied: 1 });
+    expect(tradeClosing("XLM", { kind: "close", step: "copying", base: "XLM", closeBps: 5_000 }, null, false)?.full).toBe(false);
+  });
+
+  it("notices a follower leaving between two reads of the open trades", () => {
+    const a = openTradesSignature([lpos()]);
+    expect(openTradesSignature([lpos()])).toBe(a);
+    expect(openTradesSignature([lpos({ vaultsOpen: 1 })])).not.toBe(a);
+    expect(openTradesSignature([])).not.toBe(a);
+    expect(openTradesSignature(undefined)).toBeNull();
+  });
+});
+
+describe("finished trades", () => {
+  const closed = (id: string, ended?: string) => ({ ...lpos({ id, state: "closed" }), ...(ended ? { endedBy: ended } : {}) }) as LeaderPosition;
+
+  it("counts the relay's finishedTrades, else the signal-closed trades listed", () => {
+    const detail = { finishedTrades: 7 } as unknown as LeaderDetail;
+    expect(finishedCount(detail, [], 200)).toEqual({ count: 7, capped: false });
+    expect(finishedCount({} as LeaderDetail, [closed("a", "signal"), closed("b", "followers")], 200)).toEqual({ count: 1, capped: false });
+    expect(finishedCount(undefined, undefined, 200)).toBeNull();
+    expect(finishedCount(undefined, [closed("a"), closed("b")], 2)).toEqual({ count: 2, capped: true });
   });
 });

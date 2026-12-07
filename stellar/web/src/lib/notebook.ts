@@ -326,7 +326,11 @@ function localReasonOf(e: unknown): LocalReason {
   return "failed";
 }
 
-/** Forget the key and the decrypted notes in memory; this browser's own notes stay. */
+/**
+ * Forget the key and the decrypted notes in memory. This browser's own notes stay in storage, but
+ * the studio shows no detail at all while the leader's session is locked (after Lock, or in a new
+ * tab), those kept here included.
+ */
 export function lockNotebook(address: string) {
   const b = books.get(address);
   if (!b) return;

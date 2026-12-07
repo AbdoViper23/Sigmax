@@ -227,7 +227,7 @@ function PendingRow({ r, note, className }: { r: RecordRow; note?: SignalNote; c
         {note && <NoteLine note={note} className="mt-1" />}
       </div>
       <div className="min-w-0 text-sm text-muted-foreground">
-        {r.copies ? <CopiesText copies={r.copies} /> : "Waiting for the relay's index…"}
+        {r.copies ? <CopiesText copies={r.copies} heldNone={r.reasons?.no_balance ?? 0} /> : "Waiting for the relay's index…"}
       </div>
       <dl className="grid grid-cols-[auto_auto] justify-start gap-x-3 gap-y-0.5 text-sm sm:justify-end">
         <dt className="text-muted-foreground">Commitment</dt>
@@ -247,11 +247,14 @@ function PendingRow({ r, note, className }: { r: RecordRow; note?: SignalNote; c
   );
 }
 
-function CopiesText({ copies }: { copies: Copies }) {
+/** "1 of 2 vaults copied, 1 skipped"; a close's vaults that held none of the asset are said apart ("1 held none"), not as skips. */
+function CopiesText({ copies, heldNone = 0 }: { copies: Copies; heldNone?: number }) {
   const total = copies.submitted + (copies.skipped ?? 0) + (copies.failed ?? 0);
   if (total === 0) return <>No vault copied it</>;
-  const parts = [`${copies.submitted} of ${plural(total, "vault")} copied`];
-  if (copies.skipped) parts.push(`${copies.skipped} skipped`);
+  const none = Math.min(heldNone, copies.skipped ?? 0);
+  const parts = [none ? `Sold in ${copies.submitted} of ${plural(total, "vault")}` : `${copies.submitted} of ${plural(total, "vault")} copied`];
+  if (none) parts.push(`${none} held none`);
+  if ((copies.skipped ?? 0) - none > 0) parts.push(`${(copies.skipped ?? 0) - none} skipped`);
   if (copies.failed) parts.push(`${copies.failed} failed`);
   return <span className="text-foreground">{parts.join(", ")}</span>;
 }

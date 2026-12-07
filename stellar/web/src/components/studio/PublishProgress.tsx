@@ -26,6 +26,7 @@ import {
   type PublishStep,
   type ResultCounts,
   type RunOutcome,
+  stuckHoldersText,
   vaultReason,
 } from "@/lib/studio";
 import type { TxPhase } from "@/lib/tx";
@@ -267,7 +268,7 @@ export function PublishProgress({
           </Button>
         </div>
       )}
-      {run.step === "settled" && isClose && onCloseAgain && verdict?.tone === "holding" && (
+      {run.step === "settled" && isClose && onCloseAgain && verdict?.tone === "holding" && verdict.retryable > 0 && (
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={(e) => onCloseAgain(e.currentTarget)} data-testid="close-again">
             Close again: sell all {run.base}
@@ -301,6 +302,11 @@ function CloseBanner({ verdict, symbol, partial }: { verdict: CloseVerdict; symb
         <AlertDescription>
           {stillHolding === 1 ? `It still holds ${symbol}, so that follower is` : `They still hold ${symbol}, so those followers are`} still in the
           position. Each row gives the reason the relay recorded, and what that vault holds now. {none}
+          {stuckHoldersText(verdict, symbol) && (
+            <span className="mt-1 block" data-testid="close-stuck">
+              {stuckHoldersText(verdict, symbol)}
+            </span>
+          )}
         </AlertDescription>
       </Alert>
     );
@@ -363,6 +369,15 @@ function copyStatus(run: PublishRun, outcome: RunOutcome | null, c: ResultCounts
   }
   if (run.step !== "settled") return undefined;
   const tally = () => {
+    if (run.kind === "close") {
+      // A vault that held none of the asset had nothing to sell: said apart, never as a skip.
+      const none = (run.job?.results ?? []).filter((r) => r.status === "skipped" && r.reason === "no_balance").length;
+      const parts = [`Sold in ${plural(c.submitted, "vault")}`];
+      if (none) parts.push(`${none} held none`);
+      if (c.skipped - none) parts.push(`${c.skipped - none} skipped`);
+      if (c.failed) parts.push(`${c.failed} failed`);
+      return `${parts.join(", ")}.`;
+    }
     const parts = [`Copied into ${plural(c.submitted, "vault")}`];
     if (c.skipped) parts.push(`${c.skipped} skipped`);
     if (c.failed) parts.push(`${c.failed} failed`);
@@ -376,7 +391,7 @@ function copyStatus(run: PublishRun, outcome: RunOutcome | null, c: ResultCounts
     case "no-followers":
       return "No vault follows you yet, so there was nothing to copy. Share your link to change that.";
     case "reached-none":
-      if (run.kind === "close") return `No vault sold: ${tally().replace(/^Copied into 0 vaults, /, "").replace(/\.$/, "")}.`;
+      if (run.kind === "close") return `No vault sold: ${tally().replace(/^Sold in 0 vaults, /, "").replace(/\.$/, "")}.`;
       return `Reached no vault: ${tally().replace(/^Copied into 0 vaults, /, "").replace(/\.$/, "")}.`;
     default:
       return tally();
@@ -403,8 +418,14 @@ function VaultResults({
   closeNote?: string;
 }) {
   const sorted = [...results].sort((a, b) => order[a.status] - order[b.status]);
-  // What a vault that did not trade holds now: read for the first few only (one chain read each).
-  const holdingRows = new Set(sorted.filter((r) => r.status !== "submitted").slice(0, 10).map((r) => r.vault));
+  // What a vault that did not trade holds now: read for the first few only (one chain read each). A
+  // close's vault that held none of the asset is not read: the reason says it all.
+  const holdingRows = new Set(
+    sorted
+      .filter((r) => r.status !== "submitted" && !(isClose && r.reason === "no_balance"))
+      .slice(0, 10)
+      .map((r) => r.vault),
+  );
   return (
     <table className="w-full text-sm" data-testid="vault-results">
       <caption className="mb-2 text-left text-sm font-medium">Each vault that follows you</caption>
@@ -433,10 +454,10 @@ function VaultResults({
               <Address value={r.vault} copy={false} />
             </td>
             <td className="py-2.5 pr-3 align-top max-sm:justify-self-end max-sm:py-0 max-sm:pr-0">
-              <ResultBadge status={r.status} />
+              <ResultBadge status={r.status} heldNone={isClose && r.status === "skipped" && r.reason === "no_balance"} />
             </td>
             <td className="py-2.5 align-top text-muted-foreground max-sm:col-span-2 max-sm:py-0">
-              <ResultDetail r={r} closeNote={closeNote} />
+              <ResultDetail r={r} closeNote={closeNote} heldNone={isClose && r.status === "skipped" && r.reason === "no_balance" ? holdingSymbol : null} />
               {holdingRows.has(r.vault) && <Holding vault={r.vault} symbol={holdingSymbol} isClose={isClose} />}
             </td>
           </tr>
@@ -451,17 +472,21 @@ const resultWord: Record<VaultResult["status"], string> = { submitted: "Copied",
 
 const resultDot: Record<VaultResult["status"], string> = { submitted: "bg-success", skipped: "bg-warning", failed: "bg-danger" };
 
-/** The outcome word in body text on a light chip, with a coloured dot: readable at AA on every tone. */
-function ResultBadge({ status }: { status: VaultResult["status"] }) {
+/**
+ * The outcome word in body text on a light chip, with a coloured dot: readable at AA on every tone.
+ * A close's vault that held none of the asset had nothing to sell: neutral, not a skip.
+ */
+function ResultBadge({ status, heldNone = false }: { status: VaultResult["status"]; heldNone?: boolean }) {
   return (
-    <Badge variant="outline" className="gap-1.5 bg-background text-foreground">
-      <span aria-hidden="true" className={cn("size-2 rounded-full", resultDot[status])} />
-      {resultWord[status]}
+    <Badge variant="outline" className="gap-1.5 bg-background text-foreground" data-held-none={heldNone || undefined}>
+      <span aria-hidden="true" className={cn("size-2 rounded-full", heldNone ? "bg-muted-foreground/40" : resultDot[status])} />
+      {heldNone ? "Nothing to sell" : resultWord[status]}
     </Badge>
   );
 }
 
-function ResultDetail({ r, closeNote }: { r: VaultResult; closeNote?: string }) {
+function ResultDetail({ r, closeNote, heldNone }: { r: VaultResult; closeNote?: string; heldNone?: string | null }) {
+  if (heldNone) return <span>{`Held no ${heldNone}: nothing to sell.`}</span>;
   // Without the leader's session the relay leaves out each vault's amounts and transaction.
   if (r.status === "submitted" && !r.amountIn && !r.tx) {
     return <span data-testid="result-redacted">Traded. Unlock your private view to see the amounts.</span>;

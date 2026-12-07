@@ -21,15 +21,20 @@ import { cardClass } from "@/components/ui/card";
 import { IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { titled } from "@/lib/meta";
-import { useNotebook } from "@/lib/notebook";
+import { useNotebook, type SignalNote } from "@/lib/notebook";
 import { assetSymbol, POSITIONS_LIMIT, useLeaderPositions } from "@/lib/positions";
 import { cn } from "@/lib/utils";
 import { useRegistryKeys } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import {
+  finishedCount,
   indexLagging,
   invalidateLeader,
+  invalidateRecord,
+  openTradesSignature,
   pairPosition,
+  relayFinishedTrades,
+  tradeClosing,
   useMediaQuery,
   useOpenTrades,
   usePrivateView,
@@ -161,6 +166,12 @@ function LinkExample() {
 /** How long after a run settles the open trades are read again every few seconds, at most, while the index catches up. */
 const TRADES_POLL_WINDOW_MS = 3 * 60_000;
 
+/** After the index has counted a close's sells, how long its card may keep "Closing" while the open trades are read again. */
+const CLOSING_HOLD_MS = 60_000;
+
+/** No private details: what the studio shows while the private view is locked. */
+const NO_NOTES: ReadonlyMap<string, SignalNote> = new Map();
+
 function Studio({ address }: { address: string }) {
   const wallet = useWallet();
   const keys = useRegistryKeys();
@@ -187,19 +198,43 @@ function Studio({ address }: { address: string }) {
   const openTrades = useOpenTrades(address, session.run, unlocked, polling);
   const queryClient = useQueryClient();
   const wasWaiting = useRef(false);
+  /** When the index caught up with the last run: a closed trade keeps "Closing" until the open trades are read after that. */
+  const [caughtUpAt, setCaughtUpAt] = useState<number | null>(null);
   useEffect(() => {
     // The index has counted the run's swaps: its trades and finished trades are current now.
-    if (wasWaiting.current && !waiting) invalidateLeader(queryClient, address);
+    if (wasWaiting.current && !waiting) {
+      setCaughtUpAt(Date.now());
+      invalidateLeader(queryClient, address);
+    } else if (waiting) setCaughtUpAt(null);
     wasWaiting.current = waiting;
   }, [waiting, queryClient, address]);
+  const closePending =
+    waiting || (caughtUpAt !== null && openTrades.dataUpdatedAt <= caughtUpAt && Date.now() - caughtUpAt < CLOSING_HOLD_MS);
+  const closingOf = (symbol: string) => tradeClosing(symbol, run, indexWait, closePending);
+
+  // A read of the open trades that shows a change this page did not make (a follower exited on their
+  // own, a trade ended): the record and the finished trades are read again too.
+  const openSignature = openTradesSignature(openTrades.data?.positions);
+  const lastSignature = useRef<string | null>(null);
+  useEffect(() => {
+    if (openSignature === null) return;
+    if (lastSignature.current !== null && lastSignature.current !== openSignature) invalidateRecord(queryClient, address);
+    lastSignature.current = openSignature;
+  }, [openSignature, queryClient, address]);
+
   const finishedQuery = useLeaderPositions(address, "closed");
-  const finished = finishedQuery.data ? finishedQuery.data.positions.length : null;
+  const finishedNow = finishedCount(leader.data, finishedQuery.data?.positions, POSITIONS_LIMIT);
+  const finished = finishedNow?.count ?? null;
+  // Only the leader sees the private details, and only while the private view is unlocked: Lock (or a
+  // new tab with no session) hides those kept in this browser too.
+  const shownNotes = session.status === "unlocked" ? notebook.notes : NO_NOTES;
 
   const lagging = !!view && (view.signalsUpdating || view.tradesUpdating);
   const openPositions = openTrades.data?.positions ?? [];
   const position = pairPosition(leader.data, form.base, history, lagging, {
     closing: busy && run.kind === "close" && run.base === form.base,
-    openTrade: unlocked && openPositions.some((p) => assetSymbol(p) === form.base),
+    // A trade a full close from here is ending is not pointed to any more.
+    openTrade: unlocked && openPositions.some((p) => assetSymbol(p) === form.base) && !closingOf(form.base)?.full,
   });
   const latestCommitment = leader.data?.recentSignals[0]?.commitment ?? null;
 
@@ -273,7 +308,15 @@ function Studio({ address }: { address: string }) {
       ? "No enclave key is registered in the Enclave Registry, so there is nothing to seal to. Publishing opens again once one is."
       : undefined;
 
-  const counts = leader.data ? { signals: leader.data.signals, followers: leader.data.followers, copiedTrades: leader.data.copiedTrades } : null;
+  const relayFinished = relayFinishedTrades(leader.data);
+  const counts = leader.data
+    ? {
+        signals: leader.data.signals,
+        followers: leader.data.followers,
+        copiedTrades: leader.data.copiedTrades,
+        ...(relayFinished !== null ? { finishedTrades: relayFinished } : {}),
+      }
+    : null;
   const fromForm = run.step !== "idle" && closing === null;
   const noteStatus = run.commitment && run.commitTx ? <NoteSaveStatus commitment={run.commitment} notebook={notebook} /> : undefined;
   const runPanel = (
@@ -339,10 +382,11 @@ function Studio({ address }: { address: string }) {
         view={{ ...privateView, notebookError: notebook.error }}
         query={openTrades}
         wait={polling ? indexWait : null}
-        notes={notebook.notes}
+        notes={shownNotes}
         commitmentOf={commitmentOf}
         busy={busy}
         closeRun={closing && run.step !== "idle" ? runPanel : undefined}
+        closingOf={closingOf}
         onCloseNow={askClose}
         onPartialClose={partialClose}
       />
@@ -366,9 +410,9 @@ function Studio({ address }: { address: string }) {
         <LeaderRecord
           leader={leader}
           view={view}
-          notes={notebook.notes}
+          notes={shownNotes}
           notebook={<NotebookBar notebook={notebook} view={privateView.state} />}
-          finished={finished === null ? null : finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : finished.toLocaleString("en-US")}
+          finished={finishedNow === null ? null : finishedNow.capped ? `${finishedNow.count.toLocaleString("en-US")}+` : finishedNow.count.toLocaleString("en-US")}
           finishedUpdating={waiting && indexWait?.kind === "close"}
           className="lg:col-start-1 lg:row-start-1"
         />

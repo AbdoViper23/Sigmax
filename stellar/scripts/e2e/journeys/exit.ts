@@ -21,7 +21,9 @@
  * 6. Leader: the open trade leaves the studio (strict: the studio, open since the publish, must
  *    notice within 60 s without a reload; then it is reloaded and checked again); the relay's
  *    leader position counts the vault as `exitedByOwner` and leaves the wallet sale out of the
- *    leader's result; the public profile shows no open trade.
+ *    leader's result; the public profile shows no open trade. A trade every follower left on their
+ *    own (`endedBy: "followers"`) is not among the leader's finished trades: the studio's History
+ *    and the profile name it in their collapsed "ended when followers exited on their own" line.
  * 7. The vault is left unpaused with no pending owner.
  *
  * Wallets: `~/.sigmax-loadtest/e2e-wallets.json` (or `E2E_WALLETS`), keys `leader` and
@@ -70,6 +72,8 @@ interface Position {
   vaultsOpen?: number;
   exitedByOwner?: number;
   exitedByWithdrawal?: number;
+  /** Closed leader positions on newer relays: ended by a close signal, or only because every follower left on their own. */
+  endedBy?: "signal" | "followers";
   sold: string;
   received: string;
   resultPct: string | null;
@@ -216,9 +220,11 @@ export const exitJourney: Journey = {
       if (shown) {
         const text = flat(await leaderCard.innerText());
         for (const want of ["Average entry", "Current price", "Value in vaults now", "Close now"]) if (!text.includes(want)) fail(`the studio card lacks "${want}": ${text.slice(0, 300)}`);
-        await leaderCard.locator('[data-testid="trade-notes"]').waitFor({ timeout: 30_000 }).catch(() => undefined);
-        const notes = flat(await leaderCard.locator('[data-testid="trade-notes"]').innerText().catch(() => ""));
-        if (!new RegExp(`Signal ${seq}: .*Buy XLM with ${ENTRY_PCT}% of USDC`).test(notes)) fail(`the studio card's details read "${notes}", expected Signal ${seq}: Buy XLM with ${ENTRY_PCT}% of USDC`);
+        // The signal is listed once, its private details on its own row.
+        const legNote = leaderCard.locator('[data-testid="position-leg"]').filter({ hasText: new RegExp(`Signal ${seq}(?![0-9])`) }).locator('[data-testid="leg-note"]');
+        await legNote.first().waitFor({ timeout: 30_000 }).catch(() => undefined);
+        const notes = flat(await legNote.first().innerText().catch(() => ""));
+        if (!new RegExp(`(^|: )${ENTRY_PCT}% of USDC`).test(notes)) fail(`the studio card's details on Signal ${seq}'s row read "${notes}", expected ${ENTRY_PCT}% of USDC`);
         note(`studio card: ${flat(await leaderCard.locator('[data-testid="position-avg-entry"]').innerText())}; ${flat(await leaderCard.locator('[data-testid="position-current-price"]').innerText())}; ${flat(await leaderCard.locator('[data-testid="position-vaults"]').innerText())}`);
       }
       if (!(await leaderPage.evaluate(() => (window as unknown as { __noReload?: number }).__noReload === 1))) fail("the studio reloaded");
@@ -410,9 +416,13 @@ export const exitJourney: Journey = {
           if (lp.vaults === lp.exitedByOwner && (lp.sold !== "0" || lp.received !== "0")) fail(`the leader's sold/received count the owner's sale: ${lp.sold} / ${lp.received}`);
         }
       }
-      // The studio's History row for the trade.
+      // The studio's History: a trade a close ended is a finished row; one every follower left on their own is in the collapsed line.
+      const byFollowers = !stillOpen && lp?.endedBy === "followers";
       const studioRow = leaderPage.locator('[data-testid="trade-history"] [data-testid="finished-row"]').filter({ has: leaderPage.locator('[data-testid="finished-signals"]', { hasText: new RegExp(`\\b${seq}\\b`) }) });
-      if (!stillOpen) {
+      if (byFollowers) {
+        await expectEndedByFollowers(leaderPage, '[data-testid="trade-history"]', seq, "the studio's History", fail, note);
+        if (await studioRow.count()) fail(`the studio's History lists the trade of Signal ${seq}, which every follower left on their own, among the finished trades`);
+      } else if (!stillOpen) {
         await studioRow.first().waitFor({ timeout: 60_000 }).catch(() => fail(`the studio's History does not list the trade of Signal ${seq}`));
         if (await studioRow.count()) note(`studio history row: "${flat(await studioRow.first().innerText())}"`);
       }
@@ -433,6 +443,11 @@ export const exitJourney: Journey = {
         const row = guest.locator('[data-testid="finished-row"]').filter({ has: guest.locator('[data-testid="finished-signals"]', { hasText: new RegExp(`\\b${seq}\\b`) }) });
         if (stillOpen) {
           if (await row.count()) fail(`the public profile lists the trade of Signal ${seq} as finished while it is open`);
+        } else if (byFollowers) {
+          await expectEndedByFollowers(guest, "main", seq, "the public profile", fail, note);
+          if (await row.count()) fail(`the public profile lists the trade of Signal ${seq}, which every follower left on their own, among the finished trades`);
+          const counted = (detail as { finishedTrades?: unknown; endedByFollowers?: unknown });
+          note(`relay leader counts: finishedTrades ${String(counted.finishedTrades)}, endedByFollowers ${String(counted.endedByFollowers)}`);
         } else {
           await row.first().waitFor({ timeout: 30_000 }).catch(() => fail(`the public profile does not list the finished trade of Signal ${seq}`));
           if (await row.count()) {
@@ -470,6 +485,25 @@ export const exitJourney: Journey = {
 };
 
 // -- helpers ------------------------------------------------------------------------------------
+
+/**
+ * Under `scope`: the collapsed "N trades ended when followers exited on their own" line (waited for
+ * without a reload), opened, with an item naming Signal `seq` and no result.
+ */
+async function expectEndedByFollowers(page: Page, scope: string, seq: number, what: string, fail: (m: string) => void, note: (m: string) => void) {
+  const line = page.locator(`${scope} [data-testid="ended-by-followers"]`);
+  if (!(await line.first().waitFor({ timeout: 60_000 }).then(() => true, () => false))) return fail(`${what} has no "ended when followers exited on their own" line`);
+  const toggle = line.first().locator('[data-testid="ended-by-followers-toggle"]');
+  const text = flat(await toggle.innerText().catch(() => ""));
+  if (!/^\d+ trades? ended when followers exited on their own$/.test(text)) fail(`${what}'s followers line reads "${text}"`);
+  if ((await toggle.getAttribute("aria-expanded")) !== "false") fail(`${what}'s followers line is not collapsed`);
+  await toggle.click();
+  const item = line.first().locator('[data-testid="ended-by-followers-item"]').filter({ hasText: new RegExp(`\\b${seq}\\b`) });
+  if (!(await item.first().waitFor({ timeout: 10_000 }).then(() => true, () => false))) return fail(`${what}'s followers line does not name Signal ${seq}`);
+  const t = flat(await item.first().innerText());
+  if (/[+-]\d+\.\d\d%/.test(t)) fail(`${what} shows a result for a trade every follower left on their own: "${t}"`);
+  note(`${what}: "${text}"; item "${t}"`);
+}
 
 /** Testnet RPC reads fail now and then ("fetch failed"): try three times. */
 async function retry<T>(fn: () => Promise<T>): Promise<T> {

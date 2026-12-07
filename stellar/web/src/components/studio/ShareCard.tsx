@@ -32,7 +32,7 @@ export function ShareCard({
 }: {
   address: string;
   counts: ShareCounts | null;
-  /** Finished trades (closed positions), as the public page counts them; null while not known. Shown on the card only, not in the link's `?v=`. */
+  /** Finished trades (trades a signal closed), as the public page counts them; null while not known. The link's `?v=` takes the relay's own count, from `counts`. */
   finished?: number | null;
   /** Which counts the index has not caught up with yet (`RecordView`; `finished`: a close's swaps). */
   updating?: { signals: boolean; trades: boolean; finished?: boolean };
@@ -206,7 +206,9 @@ function LinkPreview({
   const line = counts && !updating
     ? isNew
       ? "No sealed signals and no vault following it yet."
-      : `${plural(counts.signals, "sealed signal")}, ${plural(counts.followers, "vault")} following, ${plural(counts.copiedTrades, "copied trade")}. Copy from a vault you own, inside limits only you can change.`
+      : `${plural(counts.signals, "sealed signal")}, ${plural(counts.followers, "vault")} following, ${
+          typeof counts.finishedTrades === "number" ? `${plural(counts.finishedTrades, "finished trade")}, ` : ""
+        }${plural(counts.copiedTrades, "copied trade")}. Copy from a vault you own, inside limits only you can change.`
     : "Copy from a vault you own, inside limits only you can change.";
   const who = isNew ? "New leader" : "Leader";
   return (
