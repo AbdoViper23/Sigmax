@@ -219,8 +219,7 @@ function Audiences() {
         <Audience
           title="For leaders"
           points={[
-            "Sealed until it trades: your call reaches followers' vaults as trades, never as a post to copy.",
-            "A record nobody can fake: each call is committed on Stellar before its outcome.",
+            "Your call reaches followers' vaults as trades, never as a post to copy.",
             "Share one link, your address, and see which vaults copied each signal.",
           ]}
           cta={
