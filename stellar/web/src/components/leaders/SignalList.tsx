@@ -18,7 +18,7 @@ const FIRST = { narrow: 3, wide: 10 } as const;
  * row with when it was committed, what vaults did with it, and its two public identifiers (the
  * Commitment and the Commit transaction, named as the studio names them). A bar shows the vaults
  * that copied it, scaled to the busiest signal shown; a signal nobody copied gets words, never an
- * empty bar, and one footnote says why that is not necessarily an error.
+ * empty bar, and one footnote lists what can cause that.
  */
 export function SignalList({ signals }: { signals: LeaderSignal[] }) {
   const [expanded, setExpanded] = useState(false);
@@ -67,8 +67,9 @@ export function SignalList({ signals }: { signals: LeaderSignal[] }) {
       )}
       {anyZero && (
         <p className="max-w-[65ch] text-xs text-muted-foreground" data-testid="zero-copies-note">
-          A signal with no copies is not necessarily an error: a vault skips a signal outside its limits or price band, or when it holds nothing to trade.
-          Per-vault reasons are known only for signals this relay ran itself; the signal's contents stay sealed.
+          A signal with no copies has several possible causes: a vault skips a signal outside its limits or price band, or when it holds
+          nothing to trade; no vault may have been following yet; or the copy service may have been down when it ran. Per-vault reasons are known only
+          for signals this relay ran itself; the signal&apos;s contents stay sealed.
         </p>
       )}
     </section>

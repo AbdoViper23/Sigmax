@@ -1,21 +1,25 @@
-import { CheckIcon, CopyIcon, SendIcon, Share2Icon } from "lucide-react";
+import { BadgeCheckIcon, CheckIcon, ChevronDownIcon, CopyIcon, SendIcon, Share2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
+import { ExternalLink } from "@/components/sigmax/ExternalLink";
 import { Button } from "@/components/ui/button";
-import { shortAddress } from "@/lib/format";
-import { SITE_TITLE } from "@/lib/meta";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SHARE_ORIGIN } from "@/lib/deployment";
+import { plural, shortAddress } from "@/lib/format";
+import { useVerifiedDomain } from "@/lib/leaders";
 import { Spinner } from "@/components/ui/spinner";
 import { profileUrl, shareText, telegramShareUrl, xIntentUrl, type ShareCounts } from "@/lib/studio";
 import { cardClass } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 /**
- * The leader's link: their public profile, `/leaders/<address>`. Copy it, hand it to the system
- * share sheet where there is one, or post it on X or Telegram through their plain share links (no
- * script). The counts are the studio's record (`useStudioRecord`), so they agree with it; while the
- * index catches up they say "Updating…", and the post text leaves them out. Below, the card a chat
- * app or X shows for the link: the same static image for every leader.
+ * The leader's link: `/l/<address>` on the share origin (`profileUrl`). The relay answers it with
+ * a page carrying this leader's own preview (title, chain-proven counts, a rendered card) and sends
+ * people on to the profile, `/leaders/<address>`. Copy it, hand it to the system share sheet where
+ * there is one, or post it on X or Telegram through their plain share links (no script). The counts
+ * are the studio's record (`useStudioRecord`), so they agree with it; while the index catches up
+ * they say "Updating…", and the post text leaves them out. Below, roughly how the link unfurls.
  */
 export function ShareCard({
   address,
@@ -151,28 +155,107 @@ export function ShareCard({
         </div>
       </div>
 
-      <LinkPreview />
+      <LinkPreview address={address} counts={updating.signals || updating.trades ? null : counts} />
+      <DomainHelp address={address} />
     </section>
   );
 }
 
-/** How the link unfurls: the static Open Graph card from index.html. */
-function LinkPreview() {
-  const host = typeof window !== "undefined" ? window.location.host : "";
+/**
+ * How the link unfurls: the relay's per-leader card (`/l/<address>/og.png`, falling back to the
+ * static `/og.png` if it cannot be loaded) with the page's title and counts. Apps crop and lay it
+ * out their own way, and refresh it on their own schedule.
+ */
+function LinkPreview({ address, counts }: { address: string; counts: ShareCounts | null }) {
+  const host = shareHost();
+  const [src, setSrc] = useState(() => `${SHARE_ORIGIN}/l/${address}/og.png`);
+  const isNew = counts !== null && counts.signals === 0 && counts.followers === 0 && counts.copiedTrades === 0;
+  const line = counts
+    ? isNew
+      ? "No sealed signals and no vault following it yet."
+      : `${plural(counts.signals, "sealed signal")}, ${plural(counts.followers, "vault")} following, ${plural(counts.copiedTrades, "copied trade")}. Copy from a vault you own, inside limits only you can change.`
+    : "Copy from a vault you own, inside limits only you can change.";
   return (
     <figure className="flex flex-col gap-2" data-testid="link-preview">
-      <figcaption className="text-sm text-muted-foreground">How the link looks when you post it</figcaption>
+      <figcaption className="text-sm text-muted-foreground">Roughly how the link looks when you post it</figcaption>
       <div className="overflow-hidden rounded-xl border bg-background">
-        <img src="/og.png" width={1200} height={630} alt="" className="aspect-[1200/630] h-auto w-full border-b bg-muted object-cover" loading="lazy" />
+        <img
+          src={src}
+          onError={() => setSrc("/og.png")}
+          width={1200}
+          height={630}
+          alt=""
+          className="aspect-[1200/630] h-auto w-full border-b bg-muted object-cover"
+          loading="lazy"
+        />
         <div className="flex flex-col gap-0.5 px-3 py-2.5">
           <span className="text-xs text-muted-foreground">{host}</span>
-          <span className="truncate text-sm font-medium">{SITE_TITLE}</span>
-          <span className="line-clamp-2 text-xs text-muted-foreground">
-            Leaders publish sealed signals; every follower trades from their own vault, inside limits only they can change.
+          <span className="truncate text-sm font-medium" translate="no">
+            {isNew ? "New leader" : "Leader"} {shortAddress(address)} on Sigmax
           </span>
+          <span className="line-clamp-2 text-xs text-muted-foreground">{line}</span>
         </div>
       </div>
     </figure>
+  );
+}
+
+function shareHost(): string {
+  try {
+    return new URL(SHARE_ORIGIN).host;
+  } catch {
+    return SHARE_ORIGIN;
+  }
+}
+
+/**
+ * How a leader gets "example.com · verified by stellar.toml" on their profile (SEP-1, both ways).
+ * Shows the leader's own verified domain when the check passed; never echoes an unverified one.
+ */
+function DomainHelp({ address }: { address: string }) {
+  const verified = useVerifiedDomain(address);
+  return (
+    <Collapsible className={cn(cardClass, "p-0")} data-testid="domain-help">
+      <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-5 py-3 text-left text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <span className="flex items-center gap-2">
+          <BadgeCheckIcon aria-hidden="true" className="size-4 text-primary" />
+          {verified ? "Your domain is verified" : "Verify your domain"}
+        </span>
+        <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-3 border-t px-5 py-4 text-sm text-muted-foreground">
+        {verified ? (
+          <p>
+            Your profile and your row in the directory show{" "}
+            <span className="font-medium break-words text-foreground" translate="no">
+              {verified.domain}
+            </span>{" "}
+            · verified by stellar.toml. If you change either side, it disappears at the next check.
+          </p>
+        ) : (
+          <p>Own a website? Link it to this address, and your profile and your row in the directory show your domain, checked by Sigmax.</p>
+        )}
+        <ol className="flex list-decimal flex-col gap-2 pl-5">
+          <li>
+            Set this account&apos;s <span className="font-medium text-foreground">home domain</span> to your domain (for example{" "}
+            <code className="font-mono text-xs text-foreground">example.com</code>): a Set Options transaction, signed by this wallet, in{" "}
+            <ExternalLink href="https://lab.stellar.org/transaction/build">Stellar Lab</ExternalLink> or any wallet that offers it.
+          </li>
+          <li>
+            Publish <code className="font-mono text-xs break-all text-foreground">https://&lt;your domain&gt;/.well-known/stellar.toml</code> with this
+            address under <code className="font-mono text-xs text-foreground">ACCOUNTS</code>:
+            <pre className="mt-2 rounded-md border bg-background px-3 py-2 font-mono text-xs break-all whitespace-pre-wrap text-foreground" translate="no">
+              {`ACCOUNTS = ["${address}"]`}
+            </pre>
+          </li>
+          <li>Sigmax checks both sides and keeps the result for about ten minutes, so the domain appears shortly after.</li>
+        </ol>
+        <p>
+          It proves you control the domain, not who you are. The format is{" "}
+          <ExternalLink href="https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0001.md">SEP-1 (stellar.toml)</ExternalLink>.
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

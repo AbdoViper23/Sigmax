@@ -6,6 +6,7 @@ import { IndexingState } from "@/components/leaders/IndexingState";
 import { ShareActions } from "@/components/leaders/ShareActions";
 import { SignalList } from "@/components/leaders/SignalList";
 import { TrustPanel } from "@/components/leaders/TrustPanel";
+import { VerifiedDomain } from "@/components/leaders/VerifiedDomain";
 import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { Usd } from "@/components/sigmax/Amount";
@@ -61,6 +62,7 @@ function Profile({ address }: { address: string }) {
         }
       >
         <Address value={address} chars={8} className="mt-2 text-sm text-muted-foreground" />
+        <VerifiedDomain address={address} className="mt-1.5" />
       </PageHeader>
 
       <Intro address={address} />

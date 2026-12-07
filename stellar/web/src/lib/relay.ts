@@ -133,6 +133,10 @@ export interface CopiedTrade {
 
 /** `GET /leaders/:address`. */
 export interface LeaderDetail extends LeaderSummary {
+  /** The account's `home_domain` as the relay last checked it; null before the check or when it has none. Show only with `verified`. */
+  homeDomain: string | null;
+  /** True when that domain's stellar.toml lists this address in `ACCOUNTS` (SEP-1). False until checked. */
+  verified: boolean;
   recentSignals: LeaderSignal[];
   recentTrades: CopiedTrade[];
 }
@@ -175,7 +179,7 @@ export class RelayError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: { body?: unknown; signal?: AbortSignal }): Promise<T> {
+export async function request<T>(path: string, init?: { body?: unknown; signal?: AbortSignal }): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${RELAY_URL}${path}`, {

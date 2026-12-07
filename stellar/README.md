@@ -12,7 +12,7 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 
 ## What is built
 
-322 automated tests: 106 contract, 117 enclave, 22 client, 77 agent, plus a live Testnet read test (`cargo test -- --ignored live_`).
+474 automated tests: 106 contract, 117 enclave, 22 client, 150 agent, 79 web, plus a live Testnet read test (`cargo test -- --ignored live_`) and headless browser journeys (`pnpm e2e:web`).
 
 | Part | Path | What it does | Tests |
 | --- | --- | --- | --- |
@@ -22,9 +22,9 @@ Design: [ARCHITECTURE.md](../docs/stellar/ARCHITECTURE.md) · build decisions:
 | Vault factory | `contracts/vault-factory` | Deploys vaults from a fixed Wasm hash and keeps an on-chain index of them. Admin, upgrades and the code new vaults use change only after a timelock | 18 |
 | Enclave | `enclave` (Rust) | Decrypts sealed signals, checks them against their commitments, sizes each vault's trade, builds and signs the Soroban authorization. Reads all chain state from Stellar RPC itself, needs an API token, signs only for official vaults and pinned pools, refuses pools far from the oracle, plans one fair budget per signal. Never returns or logs the signal | 117 |
 | Client | `client` (TS) | Signal sealing, contract encoding, RPC reads, swap authorization, vault verification | 22 |
-| Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees, retries failed vaults, serves vaults in random order, optionally from parallel channel accounts) | 77 |
-| Web app | `web` (React) | Overview, leader (seal and publish), follower (create, fund and control a vault) | headless smoke |
-| Scripts | `scripts` | Deploy, register the enclave, verify the deployment, align the Testnet pool, end-to-end demo, 50-vault load test, channel accounts, web smoke | |
+| Agent | `agent` (TS) | Relay (holds ciphertext) and relayer (asks the enclave per vault, checks the payload, submits, pays fees, retries failed vaults, serves vaults in random order, optionally from parallel channel accounts). Also a read-only index of leaders, signals, vaults and copied trades, per-leader share pages, and the SEP-1 domain check | 150 |
+| Web app | `web` (React) | Leaders directory and profiles, follow flow, portfolio and vault controls, leader studio (seal and publish), network transparency page. See [Web app](#web-app) | 79, plus e2e journeys |
+| Scripts | `scripts` | Deploy, register the enclave, verify the deployment, align the Testnet pool, end-to-end demo, 50-vault load test, channel accounts, web smoke and e2e journeys | |
 
 Cross-checks that matter:
 
@@ -114,6 +114,8 @@ pnpm --filter @sigmax/stellar-web dev
 pnpm smoke:web   # headless check against live Testnet
 ```
 
+See [Web app](#web-app) for the pages, the relay's read API and share links, and the e2e journeys.
+
 Service settings that matter:
 
 | Variable | Service | Meaning |
@@ -129,8 +131,69 @@ Service settings that matter:
 | `RELAYER_CHANNEL_SECRETS` | agent | Comma-separated secrets of funded channel accounts. When set, swaps are submitted from them in parallel instead of one at a time from the relayer account. `pnpm channels setup <n>` creates them on Testnet. |
 | `RELAYER_MAX_IN_FLIGHT` | agent | Most swaps in flight at once with channels (default: the channel count). |
 
+| `SIGMAX_DATA_DIR` | agent | Directory of the indexer's data file, which keeps event history past the RPC's ~7-day window (default `agent/.data`, git-ignored). |
+| `WEB_ORIGIN` | agent | Origin of the web app that share pages send people to (default `http://localhost:5174`). |
+| `PUBLIC_ORIGIN` | agent | Origin the relay is reached at from the internet, for the share pages' absolute `og:url` and `og:image` (default `http://localhost:<AGENT_PORT>`). |
+| `AGENT_SHARE_RATE_LIMIT_PER_MIN` | agent | `/l/` requests per address per minute, counted apart from reads (default 120). |
+| `VITE_RELAY_URL` | web | Relay base URL, inlined at build time and allowed in the build's CSP (default `http://127.0.0.1:8788`). |
+| `VITE_SHARE_ORIGIN` | web | Origin of leaders' share links, `<origin>/l/<address>` (default `VITE_RELAY_URL`). Set it when a proxy serves `/l/*` under another origin. See `web/.env.example`. |
+
 `register-enclave.sh` registers whatever key file the enclave uses. A different key file means a
 different enclave key, and vaults then reject the running enclave until you register its key.
+
+## Web app
+
+`web` is a React app (Vite, TanStack Router and Query, shadcn/ui on Base UI) with a strict
+Content-Security-Policy in production builds. Your wallet signs every transaction in the page.
+
+| Page | Path | What it does |
+| --- | --- | --- |
+| Landing | `/` | What Sigmax does, how a signal is sealed, committed and copied, what you trust, live network checks |
+| Leaders | `/leaders` | Every leader with signals, vaults following, funds following, copied trades and last signal; search and sort |
+| Leader profile | `/leaders/<G-address>` | One leader's record: stats, each signal's outcome, copied trades, the verified domain if any, share link |
+| Follow | `/leaders/<G-address>/follow` | Pick a risk preset or set limits, review a worked example, create and fund your vault |
+| Portfolio | `/portfolio` | Your vaults, their balances and status, net deposited |
+| Vault | `/portfolio/<C-address>` | Balances, deposit and withdraw, pause, edit limits, renew the copying period, hand over ownership, copied trades |
+| Studio | `/studio` | For leaders: seal and publish an entry or a close, see every vault's result, your record, your share link |
+| Network | `/network` | Enclave mode and keys, contract addresses and timelocks, pool against oracle price |
+
+The relay serves the read API the pages use. Every number comes from chain events and vault state;
+until the indexer has read up to the chain's tip once, the index-backed routes and the share pages
+answer 503 (`/index/status` and the identity check do not wait for it).
+
+| Route | Answers |
+| --- | --- |
+| `GET /leaders` | Every leader with its stats |
+| `GET /leaders/:address` | One leader's stats, recent signals and copied trades, and `homeDomain`/`verified` as last checked |
+| `GET /leaders/:address/identity` | `{ address, homeDomain, verified, checkedAt, reason? }`: verified only when the account's home domain lists the address under `ACCOUNTS` in its `stellar.toml` (SEP-1, both ways) |
+| `GET /vaults?owner=G...` | Factory vaults the account owns, with net deposited |
+| `GET /vaults/:vault/activity` | One vault's copied trades |
+| `GET /vaults/:vault/summary` | One vault's deposits, withdrawals and net deposited |
+| `GET /index/status` | How far the indexer has read (always served) |
+| `GET /l/:address` | Share page: the leader's own Open Graph and X card tags, then a meta refresh to `WEB_ORIGIN/leaders/:address` |
+| `GET /l/:address/og.png` | The leader's 1200x630 preview card |
+
+The studio and the profile hand out `<VITE_SHARE_ORIGIN>/l/<address>` as the leader's link.
+
+End-to-end journeys (`scripts/e2e-web.ts`, Playwright with axe) drive a development build through a
+test wallet bridge that exists only in development builds; the secret stays in Node. Each step is
+screenshotted at 1280 and 390 px.
+
+```bash
+# relay (any port) with CORS for the web port, and the web app pointed at it
+CORS_ORIGIN=http://localhost:5180 WEB_ORIGIN=http://localhost:5180 RELAYER_SECRET=... pnpm agent
+VITE_RELAY_URL=http://localhost:8788 pnpm --filter @sigmax/stellar-web dev --port 5180
+
+pnpm e2e:web                                         # routes, and portfolio when a secret is set
+E2E_WALLET_SECRET=S... E2E_JOURNEYS=follow pnpm e2e:web   # creates and funds a vault on Testnet
+E2E_WALLET_SECRET=S... E2E_JOURNEYS=leader pnpm e2e:web   # commits real signals on Testnet
+# production build under its CSP: build, then `vite preview`, then
+WEB_URL=http://localhost:5190 E2E_JOURNEYS=csp pnpm e2e:web
+```
+
+`WEB_URL` (default `http://localhost:5180`), `E2E_OUT` (screenshot folder) and `E2E_JOURNEYS` select
+what runs. Journeys that sign need a funded Testnet `E2E_WALLET_SECRET`; follow, leader and csp run
+only when named.
 
 ## Limits of this MVP
 
@@ -151,8 +214,8 @@ different enclave key, and vaults then reject the running enclave until you regi
   only binds a signal to an ed25519 account, so a contract-account leader (passkey or multisig wallet)
   cannot publish yet.
 - **Allowlisted pools are trusted to enforce `min_amount_out`.** See decisions.md, D7.
-- **Not yet built:** the leader public record (indexer), take-profit and stop-loss execution (they
-  travel sealed but are not acted on), and Stellar Wallets Kit. All are Tranche 2.
+- **Not yet built:** take-profit and stop-loss execution (they travel sealed but are not acted on),
+  realized performance, and Stellar Wallets Kit. All are Tranche 2.
 - **Testnet pools need alignment** before demos (decisions.md, D10).
 - **Wallet flows untested with a real wallet.** The web app's Varial flows were built against
   `@stellar/freighter-api` 6.0.1, but this session had no wallet.

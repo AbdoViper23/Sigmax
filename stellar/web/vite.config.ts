@@ -18,7 +18,9 @@ const origin = (url: string) => new URL(url).origin;
  * and inline styles, and HMR talks over `ws:`, none of which a strict policy allows. The build
  * emits only external scripts and stylesheets, so scripts need no `unsafe-*` source.
  *
- * `connect-src` lists the Soroban RPC of the deployment file and the relay (`VITE_RELAY_URL`).
+ * `connect-src` lists the Soroban RPC of the deployment file and the relay (`VITE_RELAY_URL`);
+ * `img-src` adds the share origin (`VITE_SHARE_ORIGIN`, default the relay) for the studio's preview
+ * of a leader's link card.
  * The wallet extension talks to the page by `postMessage`, and Stellar Expert is only linked, so
  * neither needs a source. Fonts are self-hosted (`public/fonts`). `frame-ancestors` cannot be set
  * from a meta tag; send it as a header from whatever hosts the build.
@@ -30,17 +32,19 @@ const origin = (url: string) => new URL(url).origin;
  * (Radix modal layers through react-remove-scroll, sonner, vaul, shadcn's chart `ChartStyle`) are
  * not used for that reason; `pnpm e2e:web` and a preview check catch a regression.
  */
-function contentSecurityPolicy(relayUrl: string | undefined): Plugin {
+function contentSecurityPolicy(relayUrl: string | undefined, shareOrigin: string | undefined): Plugin {
   const deployment = JSON.parse(
     readFileSync(fileURLToPath(new URL("../deployments/testnet.json", import.meta.url)), "utf-8"),
   ) as { rpcUrl: string };
   // The relay's default address answers on both loopback names.
   const relay = relayUrl ? [origin(relayUrl)] : [origin(DEFAULT_RELAY_URL), "http://localhost:8788"];
+  // The studio shows the leader's link preview image, served at the share origin (default: the relay).
+  const share = shareOrigin ? [origin(shareOrigin)] : relay;
   const policy = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self'",
-    "img-src 'self' data:",
+    `img-src 'self' data: ${[...new Set(share)].join(" ")}`,
     "font-src 'self'",
     `connect-src 'self' ${origin(deployment.rpcUrl)} ${relay.join(" ")}`,
     "object-src 'none'",
@@ -67,7 +71,7 @@ export default defineConfig(({ mode }) => {
       tanstackRouter({ target: "react", autoCodeSplitting: true, quoteStyle: "double", semicolons: true }),
       react(),
       tailwindcss(),
-      contentSecurityPolicy(env.VITE_RELAY_URL || undefined),
+      contentSecurityPolicy(env.VITE_RELAY_URL || undefined, env.VITE_SHARE_ORIGIN?.trim() || undefined),
     ],
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     // stellar-sdk expects Node's `global`; the Buffer polyfill is installed in src/polyfills.ts.

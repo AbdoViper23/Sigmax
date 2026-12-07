@@ -1,13 +1,16 @@
 /**
  * Pure helpers for the leader directory and profile: search and sort, per-signal copy counts,
- * the share of copies that went through, how a copied trade reads (side, pair, price), and the
- * relay's indexing progress. Every number comes from the relay's
+ * the share of copies that went through, how a copied trade reads (side, pair, price), the
+ * relay's indexing progress, and the leader's verified domain. Every number comes from the relay's
  * read API, which derives it from chain data; nothing here invents one.
  */
 
+import { useQuery } from "@tanstack/react-query";
+
 import { symbolFor } from "./deployment";
+import { qk } from "./queries";
 import type { CopiedTrade, IndexStatus, LeaderSignal, LeaderSummary } from "./relay";
-import { RelayError } from "./relay";
+import { RelayError, request } from "./relay";
 
 // -- directory -----------------------------------------------------------------------------------
 
@@ -124,7 +127,9 @@ export function signalOutcome(s: LeaderSignal): SignalOutcome {
     };
   }
   const total = v.submitted + v.skipped + v.failed;
-  if (total === 0) return { headline: "No vault was following when it ran", parts: [], zero: true, known: true };
+  // 0/0/0 is what a run with no vault following and a run the enclave could not serve both look
+  // like: say only what is true in both cases.
+  if (total === 0) return { headline: "No vault copied it", parts: [], zero: true, known: true };
   const parts = (
     [
       { label: "copied", count: v.submitted, tone: "success" },
@@ -194,4 +199,60 @@ export function indexProgress(s: IndexStatus | undefined): number | null {
   const to = s.latestLedger;
   if (from === null || to === null || to <= from) return null;
   return Math.min(1, Math.max(0, (s.nextLedger - from) / (to - from)));
+}
+
+// -- identity ------------------------------------------------------------------------------------
+
+/**
+ * `GET /leaders/:address/identity`: the leader's domain, checked by the relay the SEP-1 way. The
+ * account's on-chain `home_domain` names the domain, and that domain's
+ * `https://<domain>/.well-known/stellar.toml` lists the address in `ACCOUNTS`. Both directions,
+ * or `verified` is false. It proves control of a domain, not who a person is.
+ */
+export interface LeaderIdentity {
+  address: string;
+  /** The account's `home_domain`, lowercased; null when it has none or it could not be read. Unverified until `verified`. */
+  homeDomain: string | null;
+  verified: boolean;
+  /** ISO-8601 time of the relay's check. */
+  checkedAt: string;
+  /** Why `verified` is false; absent when verified. */
+  reason?: string;
+}
+
+export const fetchLeaderIdentity = (address: string, o?: { signal?: AbortSignal }) =>
+  request<LeaderIdentity>(`/leaders/${encodeURIComponent(address)}/identity`, o);
+
+/** A DNS name: dot-separated labels of letters, digits and inner hyphens, at most 253 characters. */
+const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export interface VerifiedDomain {
+  domain: string;
+  checkedAt: string;
+}
+
+/**
+ * The domain to show for a leader, or null. Only a check that passed (`verified === true`) for
+ * this very address, with a domain that is a plain DNS name, counts; anything else shows nothing,
+ * never "unverified", and an unverified value is never shown or turned into a link.
+ */
+export function verifiedDomain(identity: LeaderIdentity | null | undefined, address: string): VerifiedDomain | null {
+  if (!identity || identity.verified !== true || identity.address !== address) return null;
+  const domain = typeof identity.homeDomain === "string" ? identity.homeDomain.trim().toLowerCase() : "";
+  if (!HOSTNAME.test(domain)) return null;
+  return { domain, checkedAt: identity.checkedAt };
+}
+
+/** The relay's stellar.toml check for `address` (cached there for 10 minutes; never retried here). */
+export const useLeaderIdentity = (address: string) =>
+  useQuery({
+    queryKey: [...qk.leader(address), "identity"] as const,
+    queryFn: ({ signal }) => fetchLeaderIdentity(address, { signal }),
+    staleTime: 10 * 60_000,
+    retry: 0,
+  });
+
+/** The verified domain of `address`, or null while loading, on any error, or when not verified. */
+export function useVerifiedDomain(address: string): VerifiedDomain | null {
+  return verifiedDomain(useLeaderIdentity(address).data, address);
 }

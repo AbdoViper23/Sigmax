@@ -16,6 +16,21 @@ export const IS_TESTNET = deployment.network === "testnet";
 /** Base URL of the Sigmax relay (`VITE_RELAY_URL`), without a trailing slash. */
 export const RELAY_URL: string = (import.meta.env.VITE_RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
 
+/**
+ * The origin of a leader's share link, `<origin>/l/<address>`: `value` when it is set and not
+ * empty, else `fallback`, without a trailing slash. An empty value never yields a relative link.
+ */
+export function resolveShareOrigin(value: string | undefined, fallback: string): string {
+  return (value?.trim() || fallback).replace(/\/+$/, "");
+}
+
+/**
+ * Where share links point (`VITE_SHARE_ORIGIN`, default the relay): the relay serves `/l/<address>`,
+ * a page with the leader's own link preview that sends people on to `/leaders/<address>` here. Set
+ * it when a proxy serves `/l/*` under another origin, for example the app's own domain.
+ */
+export const SHARE_ORIGIN: string = resolveShareOrigin(import.meta.env.VITE_SHARE_ORIGIN, RELAY_URL);
+
 const EXPLORER = `https://stellar.expert/explorer/${IS_TESTNET ? "testnet" : "public"}`;
 
 export type ExplorerKind = "account" | "contract" | "tx";

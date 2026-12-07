@@ -16,6 +16,10 @@
  *                       `leader` is opt-in: it commits signals and needs a funded leader secret)
  *   CHROMIUM_PATH       browser binary (default: Playwright's cached headless shell)
  *
+ * The routes journey also follows a leader's share link to the relay's `/l/<address>` page: run it
+ * against a relay that serves `/l/` and whose `WEB_ORIGIN` is `WEB_URL`, and point the app at that
+ * relay (`VITE_RELAY_URL`, or `VITE_SHARE_ORIGIN`).
+ *
  * To add a journey: write a `Journey` in ./e2e/journeys/<name>.ts and list it in JOURNEYS below.
  */
 

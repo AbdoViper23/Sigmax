@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import { deployment } from "@/lib/deployment";
-import { copyRate, filterLeaders, fundsShare, indexProgress, isIndexing, plainPercent, signalOutcome, signalScale, sortLeaders, tradeView } from "@/lib/leaders";
+import {
+  copyRate,
+  filterLeaders,
+  fundsShare,
+  indexProgress,
+  isIndexing,
+  plainPercent,
+  signalOutcome,
+  signalScale,
+  sortLeaders,
+  tradeView,
+  verifiedDomain,
+  type LeaderIdentity,
+} from "@/lib/leaders";
 import { RelayError, type CopiedTrade, type IndexStatus, type LeaderSignal, type LeaderSummary } from "@/lib/relay";
 
 const leader = (address: string, followers: number, usd: string, last: string | null): LeaderSummary => ({
@@ -74,7 +87,9 @@ describe("signals", () => {
     expect(skipped.parts.map((p) => p.label)).toEqual(["skipped", "failed"]);
 
     const none = signalOutcome(signal({ submitted: 0, skipped: 0, failed: 0, source: "relay" }));
-    expect(none).toEqual({ headline: "No vault was following when it ran", parts: [], zero: true, known: true });
+    // 0/0/0 from the relay: nobody following, or the enclave could not serve the run. True in both.
+    expect(none).toEqual({ headline: "No vault copied it", parts: [], zero: true, known: true });
+    expect(none.headline).not.toMatch(/following/);
 
     for (const o of [chain, skipped, none]) expect(o.headline).not.toMatch(/not known/);
   });
@@ -143,5 +158,31 @@ describe("indexing", () => {
     expect(isIndexing(new RelayError("still reading", 503))).toBe(true);
     expect(isIndexing(new RelayError("gone", 0))).toBe(false);
     expect(isIndexing(new Error("x"))).toBe(false);
+  });
+});
+
+describe("verified domain", () => {
+  const G = "GAWDI7743MHYYHXL3NXTQWQ76WZJOLQZXPC7DU4MORMRZT6TMK75JV4P";
+  const id = (o: Partial<LeaderIdentity>): LeaderIdentity => ({ address: G, homeDomain: "example.com", verified: true, checkedAt: "2026-12-07T10:00:00.000Z", ...o });
+
+  it("shows the domain only when the check passed for this address", () => {
+    expect(verifiedDomain(id({}), G)).toEqual({ domain: "example.com", checkedAt: "2026-12-07T10:00:00.000Z" });
+    expect(verifiedDomain(id({ homeDomain: "Sub.Example.COM" }), G)?.domain).toBe("sub.example.com");
+  });
+
+  it("shows nothing when not verified, not checked, or for another address", () => {
+    expect(verifiedDomain(id({ verified: false, reason: "not listed in ACCOUNTS" }), G)).toBeNull();
+    expect(verifiedDomain(undefined, G)).toBeNull();
+    expect(verifiedDomain(null, G)).toBeNull();
+    expect(verifiedDomain(id({ address: "GOTHER" }), G)).toBeNull();
+    // A truthy value that is not `true` does not count.
+    expect(verifiedDomain({ ...id({}), verified: "yes" as unknown as boolean }, G)).toBeNull();
+  });
+
+  it("never passes on a value that is not a plain DNS name", () => {
+    for (const bad of [null, "", "localhost", "example.com/evil", "https://example.com", "example.com:8443", "127.0.0.1", "exa mple.com", "-a.com", "a..com", "javascript:alert(1)", `${"a".repeat(64)}.com`]) {
+      expect(verifiedDomain(id({ homeDomain: bad }), G), String(bad)).toBeNull();
+    }
+    expect(verifiedDomain(id({ homeDomain: "xn--bcher-kva.example" }), G)?.domain).toBe("xn--bcher-kva.example");
   });
 });

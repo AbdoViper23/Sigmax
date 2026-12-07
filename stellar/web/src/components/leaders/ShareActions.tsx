@@ -4,10 +4,15 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { shortAddress } from "@/lib/format";
+import { profileUrl } from "@/lib/studio";
 
-/** The profile's URL is the share link. Copy it, or hand it to the system share sheet where there is one. */
+/**
+ * The leader's share link (`profileUrl`: `/l/<address>` on the share origin, which carries this
+ * leader's own link preview and opens this profile). Copy it, or hand it to the system share
+ * sheet where there is one.
+ */
 export function ShareActions({ address }: { address: string }) {
-  const url = `${window.location.origin}/leaders/${address}`;
+  const url = profileUrl(address);
   const [canShare, setCanShare] = useState(false);
   useEffect(() => setCanShare(typeof navigator.share === "function"), []);
 
@@ -16,7 +21,7 @@ export function ShareActions({ address }: { address: string }) {
       await navigator.clipboard.writeText(url);
       toast.add({ title: "Link copied", description: "Anyone with it can open this profile and copy this leader.", type: "success", timeout: 2500 });
     } catch {
-      toast.add({ title: "Could not copy", description: `Copy it from the address bar: ${url}`, type: "error" });
+      toast.add({ title: "Could not copy", description: `Select the link and copy it by hand: ${url}`, type: "error" });
     }
   };
   const share = async () => {

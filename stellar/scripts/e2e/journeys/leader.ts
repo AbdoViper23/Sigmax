@@ -101,11 +101,13 @@ export const leaderJourney: Journey = {
     const card = page.locator('[data-testid="share-card"]');
     await card.scrollIntoViewIfNeeded();
     await page.locator('[data-testid="share-copy"]').click();
-    const expected = `${h.baseUrl}/leaders/${address}`;
+    // The share link is the relay's per-leader page, `<share origin>/l/<address>`, not the SPA path.
+    const expected = (await page.locator('[data-testid="share-url"]').innerText()).trim();
+    if (!new RegExp(`^https?://[^/]+/l/${address}$`).test(expected)) h.fail(where, `the share link is "${expected}", expected <share origin>/l/${address}`);
     const copied = await page.evaluate(() => navigator.clipboard.readText()).catch(() => "");
     if (copied !== expected) h.fail(where, `the clipboard holds "${copied}", expected "${expected}"`);
     const x = await page.locator('[data-testid="share-x"]').getAttribute("href");
-    if (!x?.startsWith("https://twitter.com/intent/tweet?") || !x.includes(encodeURIComponent(expected))) h.fail(where, "the X link does not carry the profile URL");
+    if (!x?.startsWith("https://twitter.com/intent/tweet?") || !x.includes(encodeURIComponent(expected))) h.fail(where, "the X link does not carry the share link");
     await both(h, page, where, "leader-share");
 
     // 7. The transparency page, after every live check has answered.

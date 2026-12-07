@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { resolveShareOrigin } from "@/lib/deployment";
 import { formatDuration, proposalsOf, type Governance } from "@/lib/network";
 import type { LeaderDetail, SignalJob } from "@/lib/relay";
 import {
   countResults,
   entryStatus,
   plainReason,
+  profileUrl,
   publishErrors,
   recordView,
   runOutcome,
@@ -124,7 +126,7 @@ describe("entry status", () => {
 
 describe("record view", () => {
   const now = 1_800_000_000_000;
-  const base: LeaderDetail = { address: "G", signals: 1, lastSignalAt: null, followers: 1, delegatedUsd: "0", copiedTrades: 0, recentSignals: [], recentTrades: [] };
+  const base: LeaderDetail = { address: "G", signals: 1, lastSignalAt: null, followers: 1, delegatedUsd: "0", copiedTrades: 0, homeDomain: null, verified: false, recentSignals: [], recentTrades: [] };
   const sig = (commitment: string, submitted: number, source: "relay" | "chain" = "chain") => ({
     commitment,
     seq: 1,
@@ -179,16 +181,29 @@ describe("outcomes", () => {
     expect(shareText({ signals: 0, followers: 0, copiedTrades: 0 })).toBe(shareText());
   });
 
+  it("shares the relay's /l/ page, never the SPA profile path", () => {
+    const G = "GAWDI7743MHYYHXL3NXTQWQ76WZJOLQZXPC7DU4MORMRZT6TMK75JV4P";
+    expect(profileUrl(G, "https://share.example")).toBe(`https://share.example/l/${G}`);
+    expect(profileUrl(G)).toMatch(new RegExp(`^https?://[^/]+/l/${G}$`));
+  });
+
+  it("takes the share origin from VITE_SHARE_ORIGIN, else the relay, never a relative one", () => {
+    expect(resolveShareOrigin("https://app.example/", "http://relay:8788")).toBe("https://app.example");
+    expect(resolveShareOrigin(undefined, "http://relay:8788")).toBe("http://relay:8788");
+    expect(resolveShareOrigin("", "http://relay:8788")).toBe("http://relay:8788");
+    expect(resolveShareOrigin("  ", "http://relay:8788/")).toBe("http://relay:8788");
+  });
+
   it("builds the Telegram share link", () => {
-    const url = new URL(telegramShareUrl("hi", "https://example.org/leaders/GABC"));
+    const url = new URL(telegramShareUrl("hi", "https://example.org/l/GABC"));
     expect(url.origin + url.pathname).toBe("https://t.me/share/url");
-    expect(url.searchParams.get("url")).toBe("https://example.org/leaders/GABC");
+    expect(url.searchParams.get("url")).toBe("https://example.org/l/GABC");
   });
 
   it("builds the X intent with the text and the profile URL", () => {
-    const url = new URL(xIntentUrl("hello", "https://example.org/leaders/GABC"));
+    const url = new URL(xIntentUrl("hello", "https://example.org/l/GABC"));
     expect(url.origin + url.pathname).toBe("https://twitter.com/intent/tweet");
-    expect(url.searchParams.get("url")).toBe("https://example.org/leaders/GABC");
+    expect(url.searchParams.get("url")).toBe("https://example.org/l/GABC");
     expect(url.searchParams.get("text")).toBe("hello");
   });
 });

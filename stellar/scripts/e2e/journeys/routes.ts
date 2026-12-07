@@ -2,11 +2,14 @@
  * Every route, as a visitor and with a connected test wallet, at 1280 and 390 px: the page renders
  * its heading, the document title matches, nothing logs an error, axe finds no serious or critical
  * violation, and the phone layout does not scroll sideways. Also: titles after client-side
- * navigation, and the mobile menu (a modal Sheet) opened under the page's CSP.
+ * navigation, the mobile menu (a modal Sheet) opened under the page's CSP, the share link (the
+ * relay's `/l/<address>` page, which must send people back to this app's profile), the verified
+ * domain badge (with the relay's identity check stubbed to `verified: true`, since no real leader
+ * is verified), and the translucent sticky header's contrast while it slides over a primary button.
  */
 
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import type { Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 
 import { WIDTHS, type Harness, type Journey } from "../harness.js";
 
@@ -80,6 +83,11 @@ export const routesJourney: Journey = {
           where = `${state} ${width}px ${r.path}`;
           await visit(h, page, r, where);
           await h.checkTitle(page, where, r.title);
+          if (r.slug === "leader") {
+            // The sample leader has no verified domain: nothing is shown, never an "unverified" badge.
+            await page.waitForTimeout(500);
+            if (await page.locator('main [data-testid="verified-domain"]').count()) h.fail(where, "a verified domain is shown for a leader the relay did not verify");
+          }
           if (state === "wallet" && width === 1280 && r.slug === "landing") {
             const account = await page.locator('[data-testid="wallet-account"]').count();
             if (!account) h.fail(where, "the test wallet bridge did not connect");
@@ -114,8 +122,190 @@ export const routesJourney: Journey = {
       }
     }
     await wrongNetwork(h);
+    await shareLinks(h);
+    await verifiedDomain(h);
+    await headerContrast(h);
   },
 };
+
+/** As long as a `home_domain` can be (32 characters), so the layouts are checked at their worst. */
+const STUB_DOMAIN = "trading-desk.long-domain-name.io";
+
+/**
+ * Answer the relay's identity check with `verified: true` for every leader. The request is
+ * cross-origin, so the real response is fetched and only its body replaced: its CORS headers stay.
+ */
+async function stubVerified(ctx: BrowserContext) {
+  await ctx.route(/\/leaders\/G[A-Z2-7]{55}\/identity$/, async (route) => {
+    const address = new URL(route.request().url()).pathname.split("/")[2]!;
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      status: 200,
+      json: { address, homeDomain: STUB_DOMAIN, verified: true, checkedAt: "2026-12-07T09:30:00.000Z" },
+    });
+  });
+}
+
+/** The relay's share page for `url` (it answers 503 until it has read the chain once). */
+async function sharePage(page: Page, url: string): Promise<{ status: number; body: string }> {
+  for (let i = 0; ; i++) {
+    const res = await page.request.get(url);
+    if (res.status() !== 503 || i >= 30) return { status: res.status(), body: await res.text() };
+    await page.waitForTimeout(3_000);
+  }
+}
+
+/**
+ * The studio's share card and the profile's Copy link hand out `<share origin>/l/<address>`, never
+ * the SPA path; X and Telegram carry the same URL; that page answers with a meta refresh to this
+ * app's `/leaders/<address>`. The "Verify your domain" help shows this address in its snippet.
+ */
+async function shareLinks(h: Harness) {
+  const address = h.wallet.publicKey();
+  const ctx = await h.context(1280, { wallet: true });
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.baseUrl });
+  let where = "wallet 1280px /studio share";
+  const page = await h.page(ctx, () => where);
+  await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
+  const shown = page.locator('[data-testid="share-url"]');
+  await shown.waitFor({ timeout: 30_000 });
+  const url = (await shown.innerText()).trim();
+  console.log(`  share link: ${url}`);
+  if (!new RegExp(`^https?://[^/]+/l/${address}$`).test(url)) h.fail(where, `the share link is "${url}", expected <share origin>/l/${address}`);
+  if (url.startsWith(`${h.baseUrl}/leaders/`)) h.fail(where, "the share link is the SPA profile path");
+  for (const id of ["share-x", "share-telegram"]) {
+    const href = await page.locator(`[data-testid="${id}"]`).getAttribute("href");
+    if (!href?.includes(encodeURIComponent(url))) h.fail(where, `${id} does not carry the share link`);
+  }
+  await page.locator('[data-testid="share-copy"]').click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText()).catch(() => "");
+  if (copied !== url) h.fail(where, `the clipboard holds "${copied}", expected "${url}"`);
+
+  const help = page.locator('[data-testid="domain-help"]');
+  await help.getByRole("button", { name: /Verify your domain/ }).click();
+  await help
+    .getByText(`ACCOUNTS = ["${address}"]`)
+    .waitFor({ timeout: 5_000 })
+    .catch(() => h.fail(where, "the domain help does not show this address under ACCOUNTS"));
+  await help.scrollIntoViewIfNeeded();
+  await h.checkA11y(page, where);
+  await h.shot(page, "wallet-1280-studio-share");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(250);
+  await h.checkNoSideScroll(page, `${where} 390px`);
+  await h.checkA11y(page, `${where} 390px`);
+  await h.shot(page, "wallet-390-studio-share");
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  where = "share page";
+  const share = await sharePage(page, url);
+  const refresh = `content="0;url=${h.baseUrl}/leaders/${address}"`;
+  if (share.status !== 200) h.fail(where, `${url} answered HTTP ${share.status}`);
+  else if (!share.body.includes(refresh)) h.fail(where, `${url} does not refresh to ${h.baseUrl}/leaders/${address} (is the relay's WEB_ORIGIN this app?)`);
+
+  where = "wallet 1280px profile copy link";
+  await page.goto(`${h.baseUrl}/leaders/${address}`, { waitUntil: "domcontentloaded" });
+  await page.locator('[data-testid="copy-profile-link"]').click();
+  await page.waitForTimeout(300);
+  const fromProfile = await page.evaluate(() => navigator.clipboard.readText()).catch(() => "");
+  if (fromProfile !== url) h.fail(where, `the profile's Copy link gave "${fromProfile}", expected "${url}"`);
+  await ctx.close();
+}
+
+/** With the identity check stubbed as passed: the profile header and the directory show the domain, and its explanation opens. */
+async function verifiedDomain(h: Harness) {
+  for (const width of WIDTHS) {
+    const ctx = await h.context(width, { wallet: false });
+    await stubVerified(ctx);
+    let where = `guest ${width}px verified domain profile`;
+    const page = await h.page(ctx, () => where);
+
+    await page.goto(`${h.baseUrl}/leaders/${SAMPLE_LEADER}`, { waitUntil: "domcontentloaded" });
+    const badge = page.locator('main [data-testid="verified-domain"]').first();
+    await badge.waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "no verified domain in the profile header"));
+    const text = (await badge.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+    if (!/· verified by stellar\.toml$/.test(text) || !text.startsWith(STUB_DOMAIN.slice(0, 8))) h.fail(where, `the badge reads "${text}"`);
+    if ((await badge.getAttribute("aria-label")) !== `${STUB_DOMAIN} · verified by stellar.toml`) h.fail(where, "the badge's name is not the whole domain");
+    await badge.click();
+    const detail = page.locator('[data-testid="verified-domain-detail"]');
+    await detail.waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "the badge's explanation did not open"));
+    const explained = await detail.innerText().catch(() => "");
+    if (!/This domain's stellar\.toml lists this address\. Sigmax checked it on .+\./.test(explained)) h.fail(where, `the explanation reads "${explained}"`);
+    if (width === 390) await h.checkNoSideScroll(page, where);
+    await h.checkA11y(page, where);
+    await h.shot(page, `guest-${width}-leader-verified`, { fullPage: false });
+    await page.keyboard.press("Escape");
+
+    where = `guest ${width}px verified domain directory`;
+    await page.goto(`${h.baseUrl}/leaders`, { waitUntil: "domcontentloaded" });
+    const rowBadge = page.locator('[data-testid^="leader-G"] [data-testid="verified-domain"]:visible').first();
+    await rowBadge.waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "no verified domain in the directory"));
+    await rowBadge.click();
+    await page
+      .locator('[data-testid="verified-domain-detail"]')
+      .waitFor({ timeout: 5_000 })
+      .catch(() => h.fail(where, "the row badge's explanation did not open"));
+    if (!new URL(page.url()).pathname.endsWith("/leaders")) h.fail(where, "clicking the badge opened the profile instead of the explanation");
+    if (width === 390) await h.checkNoSideScroll(page, where);
+    await h.checkA11y(page, where);
+    await h.shot(page, `guest-${width}-leaders-verified`, { fullPage: false });
+    // Identity checks may still be in flight for rows further down: let them go before closing.
+    await ctx.unrouteAll({ behavior: "ignoreErrors" });
+    await ctx.close();
+  }
+}
+
+/**
+ * The sticky header is translucent: scroll a primary button under its nav links and check the
+ * links' contrast there (axe blends the header's background with what is behind it). The studio's
+ * publish button, for an entry and for a close, is where it failed before.
+ */
+async function headerContrast(h: Harness) {
+  const cases = [
+    { wallet: false, path: "/", target: '[data-testid="cta-find-leader"]', name: "landing-cta", close: false },
+    { wallet: true, path: "/studio", target: '[data-testid="publish-submit"]', name: "studio-entry", close: false },
+    { wallet: true, path: "/studio", target: '[data-testid="publish-submit"]', name: "studio-close", close: true },
+  ];
+  for (const c of cases) {
+    const ctx = await h.context(1280, { wallet: c.wallet });
+    const where = `${c.wallet ? "wallet" : "guest"} 1280px header over ${c.name}`;
+    const page = await h.page(ctx, () => where);
+    await page.goto(`${h.baseUrl}${c.path}`, { waitUntil: "domcontentloaded" });
+    const target = page.locator(c.target).first();
+    await target.waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    if (c.close) await page.locator('[data-testid="kind-close"]').click();
+    const box = await target.boundingBox();
+    // The nav link that the button passes under (they must overlap sideways).
+    const links = await page.getByRole("navigation", { name: "Main" }).getByRole("link").all();
+    let nav: { x: number; y: number } | null = null;
+    for (const l of links) {
+      const b = await l.boundingBox();
+      if (b && box && b.x + b.width > box.x && b.x < box.x + box.width) {
+        // The middle of the part where the link and the button overlap.
+        nav = { x: (Math.max(b.x, box.x) + Math.min(b.x + b.width, box.x + box.width)) / 2, y: b.y + b.height / 2 };
+        break;
+      }
+    }
+    if (!box || !nav) {
+      h.fail(where, "no nav link sits above the button's column");
+      await ctx.close();
+      continue;
+    }
+    // Put the button's middle behind that link's middle.
+    await page.evaluate((dy) => window.scrollBy(0, dy), box.y + box.height / 2 - nav.y);
+    await page.waitForTimeout(300);
+    const under = await page.evaluate(
+      ([sel, x, y]) => document.elementsFromPoint(x as number, y as number).some((el) => el.closest(sel as string)),
+      [c.target, nav.x, nav.y] as const,
+    );
+    if (!under) h.fail(where, "the button did not end up under the nav links");
+    await h.checkA11y(page, where);
+    await h.shot(page, `header-over-${c.name}`, { fullPage: false });
+    await ctx.close();
+  }
+}
 
 /** The test bridge signs in Node; the account menu, its toast and Disconnect work. */
 async function walletChecks(h: Harness, page: Page) {

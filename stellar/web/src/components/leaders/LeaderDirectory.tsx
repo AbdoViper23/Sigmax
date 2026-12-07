@@ -4,6 +4,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { CopyButton } from "@/components/sigmax/CopyButton";
 import { Usd } from "@/components/sigmax/Amount";
+import { VerifiedDomain } from "@/components/leaders/VerifiedDomain";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateTime, formatRelative, shortAddress } from "@/lib/format";
 import { fundsShare, LEADER_SORTS, type LeaderSort } from "@/lib/leaders";
@@ -16,7 +17,7 @@ const BAR_SCALE = "The bar under Funds following compares each leader with the o
 /**
  * The leaders as a table on wide screens and as cards on phones (the same rows, two layouts).
  * Each row and card is one link to the leader's profile (a stretched link: the whole surface
- * opens it); the copy-address button sits above it. The one visual: a thin bar under "Funds
+ * opens it); the copy-address button and a verified domain, if any, sit above it. The one visual: a thin bar under "Funds
  * following", each leader's funds against the largest, so the directory reads at a glance
  * without a ranking badge.
  */
@@ -114,27 +115,33 @@ export function LeaderDirectory({ leaders, all, sort }: { leaders: LeaderSummary
 }
 
 /**
- * The avatar, the address as the row's link, and the copy button. The link's `::after` covers the
- * whole row or card (its nearest positioned ancestor), so anywhere on it opens the profile; the
- * copy button is lifted above that layer so it still copies.
+ * The avatar, the address as the row's link, the copy button, and below them the verified domain
+ * when there is one. The link's `::after` covers the whole row or card (its nearest positioned
+ * ancestor), so anywhere on it opens the profile; the copy button and the domain's explanation are
+ * lifted above that layer so they still work.
  */
 function LeaderName({ address }: { address: string }) {
   return (
     <span className="flex min-w-0 items-center gap-3">
       <AddressAvatar address={address} size={32} />
-      <Link
-        to="/leaders/$address"
-        params={{ address }}
-        className="rounded-sm font-mono text-sm font-medium underline-offset-4 outline-none after:absolute after:inset-0 after:content-[''] hover:underline focus-visible:underline"
-        aria-label={`Leader ${shortAddress(address)}: open profile`}
-        translate="no"
-        title={address}
-        data-testid="leader-link"
-      >
-        {shortAddress(address)}
-      </Link>
-      <span className="relative z-10">
-        <CopyButton value={address} label={`Copy address of leader ${shortAddress(address)}`} />
+      <span className="flex min-w-0 flex-col items-start">
+        <span className="flex min-w-0 items-center gap-3">
+          <Link
+            to="/leaders/$address"
+            params={{ address }}
+            className="rounded-sm font-mono text-sm font-medium underline-offset-4 outline-none after:absolute after:inset-0 after:content-[''] hover:underline focus-visible:underline"
+            aria-label={`Leader ${shortAddress(address)}: open profile`}
+            translate="no"
+            title={address}
+            data-testid="leader-link"
+          >
+            {shortAddress(address)}
+          </Link>
+          <span className="relative z-10">
+            <CopyButton value={address} label={`Copy address of leader ${shortAddress(address)}`} />
+          </span>
+        </span>
+        <VerifiedDomain address={address} compact />
       </span>
     </span>
   );

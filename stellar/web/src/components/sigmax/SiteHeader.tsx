@@ -24,7 +24,9 @@ const activeClass = "bg-accent text-foreground";
 export function SiteHeader() {
   const [open, setOpen] = useState(false);
   return (
-    <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
+    // Nearly opaque, still blurred: at /70 the nav links lost AA contrast over the green primary
+    // buttons scrolling beneath them; /90 keeps a hint of the page under the glass.
+    <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/90">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:gap-6">
         <Link to="/" className="group flex items-center gap-2 rounded-md font-semibold tracking-tight" aria-label="Sigmax home">
           <SigmaxMark className="transition-transform duration-150 ease-out group-hover:scale-105" />

@@ -74,10 +74,10 @@ export class Harness {
     this.issues.push({ where, kind: "assert", detail });
   }
 
-  /** Full-page screenshot, numbered in the order taken. Returns the file path. */
-  async shot(page: Page, name: string): Promise<string> {
+  /** Screenshot (full page unless `fullPage: false`), numbered in the order taken. Returns the file path. */
+  async shot(page: Page, name: string, opts: { fullPage?: boolean } = {}): Promise<string> {
     const file = join(this.outDir, `${String(++this.shots).padStart(3, "0")}-${name}.png`);
-    await page.screenshot({ path: file, fullPage: true });
+    await page.screenshot({ path: file, fullPage: opts.fullPage ?? true });
     return file;
   }
 

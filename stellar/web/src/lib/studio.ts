@@ -16,7 +16,7 @@ import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { chain } from "./deployment";
+import { chain, SHARE_ORIGIN } from "./deployment";
 import { errorMessage, plural } from "./format";
 import { qk, useLeader, useSignalJob } from "./queries";
 import { FINAL_JOB_STATUSES, relay, RelayError, type LeaderDetail, type SignalJob, type VaultResult } from "./relay";
@@ -560,9 +560,13 @@ export function useStudioRecord(address: string, history: SentSignal[]) {
 
 // -- sharing -------------------------------------------------------------------------------------
 
-/** The leader's public profile: the one link to share. */
-export function profileUrl(address: string, origin = window.location.origin): string {
-  return `${origin}/leaders/${address}`;
+/**
+ * The one link a leader shares: `<share origin>/l/<address>`. The relay answers it with a page that
+ * carries this leader's own preview (title, counts, image) for X, Telegram and chat apps, and sends
+ * people on to the profile, `/leaders/<address>`. "Open profile" links keep using the profile path.
+ */
+export function profileUrl(address: string, origin = SHARE_ORIGIN): string {
+  return `${origin}/l/${address}`;
 }
 
 export interface ShareCounts {
