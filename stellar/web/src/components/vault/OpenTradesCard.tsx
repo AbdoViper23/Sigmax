@@ -40,7 +40,7 @@ import { ExitDialog } from "./ExitDialog";
 import { PendingRecords, SellLater } from "./PendingExits";
 
 /** The note every visitor but the unlocked owner reads in place of the open trades. */
-export const OWNER_ONLY_OPEN = "Open trades are shown only to the vault's owner.";
+export const OWNER_ONLY_OPEN = "Open trades are shown only to the vault's owner; the copied swaps are on Stellar for anyone to read on an explorer.";
 
 /** A finished Exit now, kept on the page after the dialog closes. */
 interface ExitDone {
@@ -220,25 +220,11 @@ export function OpenTradesCard({
   const description = unlocked
     ? "Each trade this vault is in now: its entries, the average entry price, and how it is doing at the Reflector price."
     : owner
-      ? "Only you can see this vault's open trades."
+      ? "Only you can see this vault's open trades here; the copied swaps themselves are public on Stellar."
       : undefined;
-  // Locked or a visitor: why the open trades are not listed, beside the title.
-  const hint = unlocked ? null : owner ? (
-    <Hint label="open trades">Copied swaps are public on Stellar; Sigmax simply does not list them for anyone else.</Hint>
-  ) : (
-    <Hint label="open trades">Copied swaps are on Stellar for anyone to read on an explorer; Sigmax does not list the open ones.</Hint>
-  );
-  const title = hint ? (
-    <span className="inline-flex items-center gap-1">
-      Open trades
-      {hint}
-    </span>
-  ) : (
-    "Open trades"
-  );
 
   return (
-    <Section id="open-trades" title={title} description={description} data-testid="open-trades">
+    <Section id="open-trades" title="Open trades" description={description} data-testid="open-trades">
       {owner && done && !exitOpen && done.withdrawTx && (done.sold || routeOf(exit?.asset ?? "") === null) && (
         <ExitBanner done={done} record={record} onDismiss={() => setDone(null)} onAgain={(p) => done.saleTx && void post({ withdrawTx: done.withdrawTx, saleTx: done.saleTx }, p)} />
       )}
@@ -320,7 +306,7 @@ function Unlock({ session }: { session: Session }) {
           {busy ? "Waiting for your wallet…" : "Show my open trades"}
         </Button>
         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-          One signature: it moves no funds and signs no transaction.
+          It signs one message: no funds move and no transaction is signed.
           <Hint label="showing your open trades">Your wallet signs one message to prove it owns this vault. The view stays open in this tab.</Hint>
         </span>
       </div>

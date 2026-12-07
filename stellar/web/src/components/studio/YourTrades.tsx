@@ -95,11 +95,12 @@ export function OpenTrades({
               Open trades
             </h2>
             <Hint label="open trades">
-              How each trade your followers&apos; vaults are in is doing, and what closing it now would realize at the pool. Copied swaps are public
-              on-chain, but Sigmax does not show your open trades to anyone else.
+              How each trade your followers&apos; vaults are in is doing, and what closing it now would realize at the pool.
             </Hint>
           </div>
-          <p className="max-w-[65ch] text-sm text-muted-foreground">Only you see this list.</p>
+          <p className="max-w-[65ch] text-sm text-muted-foreground">
+            Only you see this list: copied swaps are public on-chain, but Sigmax does not show your open trades to anyone else.
+          </p>
         </div>
         {unlocked && <PrivateViewStatus address={address} view={view} />}
       </div>
