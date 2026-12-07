@@ -131,6 +131,10 @@ describe("signals", () => {
       { seq: 2, copied: false },
       { seq: 3, copied: true },
     ]);
+    // Same signals given oldest first: same result, input untouched.
+    const asc = [...list].reverse();
+    expect(signalStrip(asc).map((c) => c.seq)).toEqual([1, 2, 3]);
+    expect(asc.map((s) => s.seq)).toEqual([1, 2, 3]);
   });
 
   it("fills a relay-run row's bar against its own vaults, a chain-only row against the list (round 4)", () => {

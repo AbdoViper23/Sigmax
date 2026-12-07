@@ -7,8 +7,8 @@ export function SignalStrip({ signals }: { signals: LeaderSignal[] }) {
   const cells = signalStrip(signals);
   if (cells.length === 0) return null;
   return (
-    <div data-testid="signal-strip" className="flex flex-col gap-2">
-      <div aria-hidden="true" className="flex flex-wrap gap-1">
+    <div data-testid="signal-strip" className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <div aria-hidden="true" className="flex min-w-0 flex-wrap gap-1">
         {cells.map((c) => (
           <span key={c.seq} className={cn("size-2 rounded-[2px]", c.copied ? "bg-primary" : "border bg-muted")} />
         ))}
