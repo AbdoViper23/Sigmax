@@ -31,7 +31,16 @@
  *   INDEXER_SNAPSHOT_MS           how often every vault's owner, policy and balances and the oracle
  *                                 prices are read again, in ms (default 120000)
  *   AGENT_READ_RATE_LIMIT_PER_MIN read requests allowed per remote address per minute, counted apart
- *                                 from `POST /signals` (default 300)
+ *                                 from `POST /signals` (default 300); `GET /leaders/:address/identity`
+ *                                 counts as a read
+ *
+ * Share pages (`share.ts`, `GET /l/:address` and `/l/:address/og.png`):
+ *   WEB_ORIGIN                     origin of the web app the share page sends people to
+ *                                  (default http://localhost:5174)
+ *   PUBLIC_ORIGIN                  origin this relay is reached at from the internet, for the
+ *                                  absolute `og:url` and `og:image` (default http://localhost:<AGENT_PORT>)
+ *   AGENT_SHARE_RATE_LIMIT_PER_MIN `/l/` requests allowed per remote address per minute, counted
+ *                                  apart from the reads (default 120)
  *
  * The API itself is described in `http.ts`.
  */
@@ -46,10 +55,12 @@ import { Keypair } from "@stellar/stellar-sdk";
 
 import { EnclaveClient } from "./enclave.js";
 import { createApi, nodeListener, parseCorsOrigins, RateLimiter } from "./http.js";
+import { IdentityVerifier, rpcAccountReader } from "./identity.js";
 import { IndexStore } from "./index-store.js";
 import { Indexer, rpcIndexerSource } from "./indexer.js";
 import { ReadApi } from "./read-api.js";
 import { Relay } from "./relay.js";
+import { SharePages } from "./share.js";
 import { VaultSnapshot } from "./vault-snapshot.js";
 
 function fail(message: string): never {
@@ -89,6 +100,21 @@ function positiveInt(name: string, fallback: number, min = 1): number {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < min) fail(`${name} must be a whole number of at least ${min}`);
   return n;
+}
+
+/** An http(s) origin from the environment (a trailing slash is dropped), or `fallback` when unset. */
+function origin(name: string, fallback: string): string {
+  const raw = process.env[name] || fallback;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return fail(`${name} must be an origin such as https://app.example`);
+  }
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+    fail(`${name} must be an http(s) origin without a path, such as https://app.example`);
+  }
+  return url.origin;
 }
 
 /** `RELAYER_MAX_IN_FLIGHT`: 1 to the channel count, defaulting to the channel count; 1 without channels. */
@@ -136,6 +162,13 @@ function main(): void {
     snapshotIntervalMs: positiveInt("INDEXER_SNAPSHOT_MS", 120_000, 10_000),
   });
   const readRatePerMinute = positiveInt("AGENT_READ_RATE_LIMIT_PER_MIN", 300);
+  const shareRatePerMinute = positiveInt("AGENT_SHARE_RATE_LIMIT_PER_MIN", 120);
+  const host = process.env.AGENT_HOST ?? "127.0.0.1";
+  const port = Number(process.env.AGENT_PORT ?? 8788);
+  const webOrigin = origin("WEB_ORIGIN", "http://localhost:5174");
+  const publicOrigin = origin("PUBLIC_ORIGIN", `http://localhost:${port}`);
+  const identity = new IdentityVerifier({ readAccount: rpcAccountReader(chain.server) });
+  const read = new ReadApi({ store, snapshot, indexer, relay, identity });
 
   const api = createApi({
     relay,
@@ -149,12 +182,13 @@ function main(): void {
     }),
     corsOrigins,
     rateLimit: new RateLimiter(ratePerMinute),
-    read: new ReadApi({ store, snapshot, indexer, relay }),
+    read,
     readRateLimit: new RateLimiter(readRatePerMinute),
+    identity,
+    share: new SharePages({ read, webOrigin, publicOrigin, network: deployment.network }),
+    shareRateLimit: new RateLimiter(shareRatePerMinute),
   });
 
-  const host = process.env.AGENT_HOST ?? "127.0.0.1";
-  const port = Number(process.env.AGENT_PORT ?? 8788);
   const server = createServer(nodeListener(api));
   let stopping = false;
   const shutdown = (signal: string) => {
@@ -182,8 +216,9 @@ function main(): void {
     console.log(`sigmax agent on http://${host}:${port}; relayer ${relayerKey.publicKey()}; factory ${deployment.contracts.vaultFactory}`);
     console.log(
       `browser origins: ${corsOrigins.join(", ") || "none"}; enclave token: ${apiToken ? "set" : "not set"}; ` +
-        `signal posts per address per minute: ${ratePerMinute}; reads: ${readRatePerMinute}`,
+        `signal posts per address per minute: ${ratePerMinute}; reads: ${readRatePerMinute}; share pages: ${shareRatePerMinute}`,
     );
+    console.log(`share pages: ${publicOrigin}/l/<address> send people to ${webOrigin}/leaders/<address>`);
     console.log(
       channels.length > 0
         ? `swaps from ${channels.length} channel accounts, at most ${maxInFlight} in flight: ${channels.join(", ")}`

@@ -4,7 +4,8 @@
  * request is answered from memory.
  *
  *   GET /leaders                  every leader with its stats
- *   GET /leaders/:address         one leader's stats, recent signals and recent copied trades
+ *   GET /leaders/:address         one leader's stats, recent signals and recent copied trades, and
+ *                                 its domain identity as last checked (see `identity.ts`)
  *   GET /vaults?owner=G...        factory vaults the account owns now, with their net deposited in USD
  *   GET /vaults/:vault/activity   one vault's copied trades
  *   GET /vaults/:vault/summary    one vault's deposits, withdrawals and net deposited
@@ -38,6 +39,7 @@
 
 import { StrKey } from "@stellar/stellar-sdk";
 
+import type { IdentityVerifier } from "./identity.js";
 import type { IndexStore, StoredSwap } from "./index-store.js";
 import type { Indexer } from "./indexer.js";
 import type { Relay } from "./relay.js";
@@ -86,6 +88,13 @@ export interface Trade {
 }
 
 export interface LeaderDetail extends LeaderSummary {
+  /**
+   * The account's `home_domain` as last checked (see `identity.ts`); null before the first check
+   * completes or when it has none. The first request starts the check in the background.
+   */
+  homeDomain: string | null;
+  /** True when that domain's stellar.toml lists the address in `ACCOUNTS`. False until checked. */
+  verified: boolean;
   recentSignals: SignalSummary[];
   recentTrades: Trade[];
 }
@@ -148,6 +157,8 @@ export interface ReadApiOptions {
   snapshot: VaultSnapshot;
   indexer: Pick<Indexer, "ready" | "caughtUp" | "latestLedger" | "oldestLedger" | "lastError">;
   relay?: Pick<Relay, "get">;
+  /** Domain identity checks; absent, `homeDomain` is null and `verified` false. */
+  identity?: Pick<IdentityVerifier, "peek">;
   /** Signals in a leader's `recentSignals` (default 20). */
   recentSignals?: number;
   /** Trades in a leader's `recentTrades` (default 50). */
@@ -205,6 +216,16 @@ export class ReadApi {
     return undefined;
   }
 
+  /** True once the indexer has read up to the chain's tip and the snapshot once. */
+  get ready(): boolean {
+    return this.o.indexer.ready;
+  }
+
+  /** One leader's summary, or undefined when no signal or vault names the address. */
+  summaryOf(address: string): LeaderSummary | undefined {
+    return this.summaries().get(address);
+  }
+
   status() {
     const { store, snapshot, indexer } = this.o;
     return {
@@ -244,7 +265,14 @@ export class ReadApi {
       return { ...base, vaults: { submitted: vaults.size, skipped: null, failed: null, source: "chain" } };
     });
     const trades = store.swaps.filter((w) => w.leader === address).slice(-(this.o.recentTrades ?? 50)).reverse();
-    return { ...summary, recentSignals, recentTrades: trades.map((w) => this.trade(w)) };
+    const identity = this.o.identity?.peek(address);
+    return {
+      ...summary,
+      homeDomain: identity?.homeDomain ?? null,
+      verified: identity?.verified ?? false,
+      recentSignals,
+      recentTrades: trades.map((w) => this.trade(w)),
+    };
   }
 
   vaultsOf(owner: string): OwnedVault[] {

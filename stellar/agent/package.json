@@ -10,7 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
     "@sigmax/stellar-client": "workspace:*",
-    "@stellar/stellar-sdk": "17.4.0"
+    "@stellar/stellar-sdk": "17.4.0",
+    "smol-toml": "1.9.1"
   }
 }

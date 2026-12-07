@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createApi, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
 import { Indexer } from "../src/indexer.js";
-import { ReadApi, type LeaderDetail, type LeaderSummary, type OwnedVault, type Trade, type VaultSummary } from "../src/read-api.js";
+import { IdentityVerifier } from "../src/identity.js";
+import { ReadApi, type LeaderDetail, type ReadApiOptions, type LeaderSummary, type OwnedVault, type Trade, type VaultSummary } from "../src/read-api.js";
 import type { RawEvent } from "../src/indexer.js";
 import type { SignalJob } from "../src/relay.js";
 import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER, USDC, XLM } from "./fakes.js";
@@ -36,7 +37,14 @@ const USD = 10_000_000n;
 const ODD = contractId(60);
 
 function world(
-  opts: { vaults?: Record<string, ChainVault>; counts?: Record<string, number>; jobs?: SignalJob[]; extra?: RawEvent[]; createdBefore?: string[] } = {},
+  opts: {
+    vaults?: Record<string, ChainVault>;
+    counts?: Record<string, number>;
+    jobs?: SignalJob[];
+    extra?: RawEvent[];
+    createdBefore?: string[];
+    identity?: ReadApiOptions["identity"];
+  } = {},
 ) {
   const vaults = opts.vaults ?? {
     // 100 USDC and 40 XLM ($10): $110.
@@ -68,7 +76,7 @@ function world(
   const jobs = new Map((opts.jobs ?? []).map((j) => [j.commitment, j]));
   const relay = { get: vi.fn((c: string) => jobs.get(c)), list: () => [...jobs.values()] };
   const indexer = new Indexer(DEPLOYMENT, rpc, store, snapshot, relay, { log: () => {} });
-  const read = new ReadApi({ store, snapshot, indexer, relay });
+  const read = new ReadApi({ store, snapshot, indexer, relay, identity: opts.identity });
   const sync = async () => {
     while (await indexer.tick());
     await snapshot.refresh(store.signals.map((s) => s.leader));
@@ -175,8 +183,42 @@ describe("read API", () => {
 
     const nobody = await get(`/leaders/${ALICE}`);
     expect(nobody.status).toBe(200);
-    expect(nobody.body).toEqual({ address: ALICE, signals: 0, lastSignalAt: null, followers: 0, delegatedUsd: "0", copiedTrades: 0, recentSignals: [], recentTrades: [] });
+    expect(nobody.body).toEqual({
+      address: ALICE,
+      signals: 0,
+      lastSignalAt: null,
+      followers: 0,
+      delegatedUsd: "0",
+      copiedTrades: 0,
+      homeDomain: null,
+      verified: false,
+      recentSignals: [],
+      recentTrades: [],
+    });
     expect((await get("/leaders/not-an-address")).status).toBe(400);
+  });
+
+  it("adds the leader's domain identity from the cache, checking it in the background on first request", async () => {
+    const readAccount = vi.fn(async () => ({ found: true as const, homeDomain: "leader.example" }));
+    const identity = new IdentityVerifier({
+      readAccount,
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      get: async () => ({
+        status: 200,
+        body: (async function* () {
+          yield Buffer.from(`ACCOUNTS = ["${LEADER}"]`);
+        })(),
+        close: () => {},
+      }),
+    });
+    const w = world({ identity });
+    await w.sync();
+    const get = api(w.read);
+    expect((await get(`/leaders/${LEADER}`)).body).toMatchObject({ address: LEADER, signals: 2, homeDomain: null, verified: false });
+    await vi.waitFor(async () => expect((await get(`/leaders/${LEADER}`)).body).toMatchObject({ homeDomain: "leader.example", verified: true }));
+    expect(readAccount).toHaveBeenCalledTimes(1);
+    // The list is unchanged: identity is on the detail route only.
+    expect((await get("/leaders")).body as LeaderSummary[]).not.toContainEqual(expect.objectContaining({ homeDomain: expect.anything() }));
   });
 
   it("moves a vault that changes leader at the next snapshot, and keeps its past trades with the old leader", async () => {
