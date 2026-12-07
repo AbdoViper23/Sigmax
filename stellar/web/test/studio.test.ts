@@ -6,7 +6,11 @@ import type { LeaderDetail, SignalJob } from "@/lib/relay";
 import {
   closeEntryRef,
   closeOutcomeLine,
+  closeVerdict,
   countResults,
+  indexLagging,
+  missHolding,
+  nextIndexWait,
   loadHistory,
   NO_ENTRY_REF,
   ogImageUrl,
@@ -24,9 +28,11 @@ import {
   vaultReason,
   vaultsHolding,
   xIntentUrl,
+  type IndexWait,
   type PublishInput,
   type SentSignal,
 } from "@/lib/studio";
+import type { VaultResult } from "@/lib/relay";
 
 const form = (over: Partial<PublishInput> = {}): PublishInput => ({
   kind: "entry",
@@ -217,6 +223,15 @@ describe("record view", () => {
     expect(behind.tradesUpdating).toBe(true);
   });
 
+  it("waits for the index's own trade count, not the relay's job (which counts the copies first)", () => {
+    const wait: IndexWait = { count: 6, commitment: "s1", kind: "entry", base: "XLM", copied: 1, at: now - 30_000 };
+    // The job already says 1 copied (the signal's count), but the chain index still counts 5 swaps.
+    const lagging = recordView({ ...base, copiedTrades: 5, recentSignals: [sig("s1", 1, "relay")] }, [sent], now, wait);
+    expect(lagging.tradesUpdating).toBe(true);
+    const caught = recordView({ ...base, copiedTrades: 6, recentSignals: [sig("s1", 1, "relay")] }, [sent], now, wait);
+    expect(caught.tradesUpdating).toBe(false);
+  });
+
   it("carries the relay's reason codes onto the row", () => {
     const v = recordView({ ...base, recentSignals: [{ ...sig("s9", 0, "relay"), reasons: { below_min_size: 2 } }] }, [], now);
     expect(v.rows[0]!.reasons).toEqual({ below_min_size: 2 });
@@ -227,6 +242,61 @@ describe("record view", () => {
     expect(v.rows[0]!.copies).toMatchObject({ source: "relay", skipped: 1 });
     const late = recordView(base, [sent], now + 60 * 60_000);
     expect(late.signalsUpdating || late.tradesUpdating).toBe(false);
+  });
+});
+
+describe("index wait", () => {
+  const now = 1_800_000_000_000;
+  const run = { commitment: "c", kind: "entry" as const, base: "XLM", copied: 2, at: now };
+
+  it("adds the run's copies to the count when it started", () => {
+    expect(nextIndexWait(null, 5, run, now).count).toBe(7);
+  });
+
+  it("builds on a previous wait the index has not reached yet", () => {
+    const first = nextIndexWait(null, 5, run, now);
+    // The second run started while the index still counted 5: the first run's 2 swaps come first.
+    expect(nextIndexWait(first, 5, { ...run, commitment: "d", copied: 1, at: now + 1000 }, now + 1000).count).toBe(8);
+    // It had caught up when the second run started: no double count.
+    expect(nextIndexWait(first, 7, { ...run, commitment: "d", copied: 1, at: now + 1000 }, now + 1000).count).toBe(8);
+  });
+
+  it("never counts the same run twice (its job is read again after Lock or unlock)", () => {
+    const first = nextIndexWait(null, 5, run, now);
+    expect(nextIndexWait(first, 5, { ...run, at: now + 5000 }, now + 5000)).toBe(first);
+  });
+
+  it("lags until the index counts it, and stops after the grace period", () => {
+    const wait = nextIndexWait(null, 5, run, now);
+    expect(indexLagging(wait, 5, now + 1000)).toBe(true);
+    expect(indexLagging(wait, 7, now + 1000)).toBe(false);
+    expect(indexLagging(wait, 5, now + 60 * 60_000)).toBe(false);
+    expect(indexLagging(null, 5, now)).toBe(false);
+    expect(indexLagging(wait, undefined, now)).toBe(false);
+  });
+});
+
+describe("a close's verdict", () => {
+  const sold: VaultResult = { vault: "CA", status: "submitted", attempts: 1 };
+  const none: VaultResult = { vault: "CB", status: "skipped", reason: "no_balance", attempts: 1 };
+  const paused: VaultResult = { vault: "CC", status: "skipped", reason: "paused", attempts: 1 };
+
+  it("never calls a vault that held nothing 'still in the position'", () => {
+    expect(missHolding("no_balance", 5n)).toBe("none");
+    expect(missHolding("paused", 0n)).toBe("none");
+    expect(missHolding("paused", 3n)).toBe("holds");
+    expect(missHolding("paused", undefined)).toBe("unknown");
+    expect(missHolding("paused", null)).toBe("unreadable");
+    expect(closeVerdict([sold, none], () => undefined)).toMatchObject({ tone: "sold-all", sold: 1, heldNone: 1, stillHolding: 0 });
+    expect(closeVerdict([none, { ...none, vault: "CD" }], () => undefined)).toMatchObject({ tone: "nothing", heldNone: 2 });
+  });
+
+  it("is amber only when a vault that did not sell still holds the asset", () => {
+    expect(closeVerdict([sold, none, paused], (v) => (v === "CC" ? 10n : undefined))).toMatchObject({ tone: "holding", stillHolding: 1, heldNone: 1 });
+    expect(closeVerdict([sold, paused], () => 0n)).toMatchObject({ tone: "sold-all", heldNone: 1 });
+    expect(closeVerdict([sold, paused], () => undefined)).toMatchObject({ tone: "reading", unknown: 1 });
+    expect(closeVerdict([sold, paused], () => null)).toMatchObject({ tone: "unread", unreadable: 1 });
+    expect(closeVerdict([], () => undefined).tone).toBe("empty");
   });
 });
 

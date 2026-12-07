@@ -1,29 +1,44 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { ArrowUpRightIcon, EyeIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
 import { ExternalLink } from "@/components/sigmax/ExternalLink";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
+import { CloseDialog, type CloseRequest } from "@/components/studio/CloseDialog";
 import { LeaderRecord } from "@/components/studio/LeaderRecord";
 import { initialPublishInput, PublishForm } from "@/components/studio/PublishForm";
 import { NotebookBar, NoteSaveStatus } from "@/components/studio/PrivateNotes";
-import { PublishProgress } from "@/components/studio/PublishProgress";
+import { PublishProgress, RUN_HEADING_ID } from "@/components/studio/PublishProgress";
 import { SealedPreview } from "@/components/studio/SealedPreview";
 import { ShareCard } from "@/components/studio/ShareCard";
-import { OpenTrades, TradeHistory } from "@/components/studio/YourTrades";
+import { OpenTrades, TradeHistory, TradesNotYet } from "@/components/studio/YourTrades";
 import { Badge } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
 import { IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { titled } from "@/lib/meta";
 import { useNotebook } from "@/lib/notebook";
+import { assetSymbol, POSITIONS_LIMIT, useLeaderPositions } from "@/lib/positions";
 import { cn } from "@/lib/utils";
 import { useRegistryKeys } from "@/lib/queries";
-import { useLeaderSession } from "@/lib/session";
-import { pairPosition, usePublish, useStudioRecord, type PublishInput } from "@/lib/studio";
+import { useSession } from "@/lib/session";
+import {
+  indexLagging,
+  invalidateLeader,
+  pairPosition,
+  useMediaQuery,
+  useOpenTrades,
+  usePrivateView,
+  usePublish,
+  useStudioLeader,
+  useStudioRecord,
+  WIDE,
+  type PublishInput,
+} from "@/lib/studio";
 import { INSTALL_URL } from "@/lib/wallet/freighter";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -87,7 +102,7 @@ function GuestStudio() {
         </div>
         <p className="max-w-[65ch] text-sm text-muted-foreground">
           The publish form, beside it exactly who sees what, and the link you share. Once connected, you also see your open trades and each signal&apos;s
-          full details, after one signature that moves no funds. Only you see those.
+          full details, after two wallet signatures that move no funds. Only you see those.
         </p>
         {/* Inert: a picture of the studio, not a second form (nothing in it can be focused or sent). */}
         <div inert className="grid grid-cols-1 items-start gap-6 select-none lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
@@ -143,21 +158,49 @@ function LinkExample() {
   );
 }
 
+/** How long after a run settles the open trades are read again every few seconds, at most, while the index catches up. */
+const TRADES_POLL_WINDOW_MS = 3 * 60_000;
+
 function Studio({ address }: { address: string }) {
   const wallet = useWallet();
   const keys = useRegistryKeys();
-  const session = useLeaderSession(address);
+  const session = useSession(address);
   const notebook = useNotebook(address);
+  const privateView = usePrivateView(session, notebook);
   const { record: recordNote, sync: syncNotes } = notebook;
-  const { run, history, publish, reset, busy } = usePublish(address, wallet.signer, { token: session.token, onCommitted: recordNote });
-  const { leader, view } = useStudioRecord(address, history, session.token);
+  // The record first: a run's copies are counted against the index's `copiedTrades` when it starts.
+  const copiedTrades = useStudioLeader(address, session.token).data?.copiedTrades;
+  const { run, history, indexWait, publish, reset, busy } = usePublish(address, wallet.signer, { token: session.token, onCommitted: recordNote, copiedTrades });
+  const { leader, view } = useStudioRecord(address, history, session.token, indexWait);
   const [form, setForm] = useState<PublishInput>(initialPublishInput);
   /** Set while the current run is a "Close now" from Open trades: its progress shows there, not beside the form. */
   const [closing, setClosing] = useState<{ base: string; quote: string } | null>(null);
+  /** A full close waiting for confirmation (Close now, Close again). */
+  const [closeRequest, setCloseRequest] = useState<CloseRequest | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  const wide = useMediaQuery(WIDE);
+
+  // Open trades: read again while the index has not counted the last run's swaps (polling), and once more when it has.
+  const unlocked = session.status === "unlocked";
+  const waiting = indexLagging(indexWait, leader.data?.copiedTrades);
+  const polling = waiting && !!indexWait && Date.now() - indexWait.at < TRADES_POLL_WINDOW_MS;
+  const openTrades = useOpenTrades(address, session.run, unlocked, polling);
+  const queryClient = useQueryClient();
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    // The index has counted the run's swaps: its trades and finished trades are current now.
+    if (wasWaiting.current && !waiting) invalidateLeader(queryClient, address);
+    wasWaiting.current = waiting;
+  }, [waiting, queryClient, address]);
+  const finishedQuery = useLeaderPositions(address, "closed");
+  const finished = finishedQuery.data ? finishedQuery.data.positions.length : null;
 
   const lagging = !!view && (view.signalsUpdating || view.tradesUpdating);
-  const position = pairPosition(leader.data, form.base, history, lagging);
+  const openPositions = openTrades.data?.positions ?? [];
+  const position = pairPosition(leader.data, form.base, history, lagging, {
+    closing: busy && run.kind === "close" && run.base === form.base,
+    openTrade: unlocked && openPositions.some((p) => assetSymbol(p) === form.base),
+  });
   const latestCommitment = leader.data?.recentSignals[0]?.commitment ?? null;
 
   /** A signal's commitment by its number, from the leader's record (for the private details of a trade). */
@@ -188,7 +231,7 @@ function Studio({ address }: { address: string }) {
     setForm((f) => ({ ...initialPublishInput(), base: f.base, quote: f.quote }));
   }, [reset]);
 
-  /** A full close of the last run's pair, ready to publish. */
+  /** After a copied entry: a full close of its pair, ready to publish from the form. */
   const startClose = useCallback(
     (base: string, quote: string) => {
       reset();
@@ -198,7 +241,7 @@ function Studio({ address }: { address: string }) {
     [reset],
   );
 
-  /** "Close now" on an open trade, confirmed: sell all of the asset in every follower vault. */
+  /** A confirmed full close (Close now, Close again): sell all of the asset in every follower vault. */
   const closeNow = useCallback(
     (pair: { base: string; quote: string }) => {
       if (busy) return;
@@ -208,6 +251,8 @@ function Studio({ address }: { address: string }) {
     },
     [busy, reset, publish, latestCommitment],
   );
+
+  const askClose = useCallback((pair: { base: string; quote: string }, opener: HTMLElement | null) => setCloseRequest({ ...pair, opener }), []);
 
   /** "Partial close" on an open trade: the form, as a partial close of that pair, with the share in focus. */
   const partialClose = useCallback(
@@ -231,75 +276,113 @@ function Studio({ address }: { address: string }) {
   const counts = leader.data ? { signals: leader.data.signals, followers: leader.data.followers, copiedTrades: leader.data.copiedTrades } : null;
   const fromForm = run.step !== "idle" && closing === null;
   const noteStatus = run.commitment && run.commitTx ? <NoteSaveStatus commitment={run.commitment} notebook={notebook} /> : undefined;
+  const runPanel = (
+    <PublishProgress
+      run={run}
+      onReset={startAnother}
+      onStartClose={() => startClose(run.base, run.quote)}
+      onCloseAgain={(opener) => askClose({ base: run.base, quote: run.quote }, opener)}
+      notes={noteStatus}
+    />
+  );
+  /** A leader who has sent nothing yet: one line instead of two empty sections and an unlock for nothing. */
+  const firstTime = !!leader.data && leader.data.signals === 0 && history.length === 0 && run.step === "idle";
+  // On phones, a leader with open trades sees them before the form (decided once, so the page does not jump back).
+  const [tradesFirstSeen, setTradesFirstSeen] = useState(false);
+  if (!tradesFirstSeen && openPositions.length > 0) setTradesFirstSeen(true);
+  const tradesFirst = !wide && tradesFirstSeen;
+
+  const publishArea = (
+    <div key="publish" className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]" data-testid="publish-area">
+      <div ref={formRef} className={cn(cardClass, "scroll-mt-20")}>
+        <PublishForm
+          value={form}
+          onChange={setForm}
+          onPublish={onPublish}
+          position={position}
+          busy={busy}
+          disabled={!!blocked}
+          disabledReason={blocked}
+          locked={run.step === "settled" && fromForm}
+          onStartAnother={startAnother}
+        />
+      </div>
+      <div className="flex flex-col gap-4 lg:sticky lg:top-20">
+        {fromForm ? (
+          runPanel
+        ) : (
+          <SealedPreview
+            key={leader.data ? "ready" : "loading"}
+            value={form}
+            collapsible={wide ? undefined : { defaultOpen: firstTime }}
+          />
+        )}
+        <p className="px-1 text-xs text-muted-foreground">
+          Publishing as{" "}
+          <span className="font-mono" translate="no" title={address}>
+            {shortAddress(address)}
+          </span>
+          . This browser keeps the commitments you sent and which vaults copied each. Each signal&apos;s full details (pair, size, prices) go to your
+          private notebook, encrypted here with a key only your wallet can make; if you decline that signature, they stay in this browser only.
+        </p>
+      </div>
+    </div>
+  );
+
+  const tradesArea: ReactNode = firstTime ? (
+    <TradesNotYet key="trades" />
+  ) : (
+    <div key="trades" className="flex flex-col gap-10" data-testid="trades-area">
+      <OpenTrades
+        address={address}
+        session={session}
+        view={{ ...privateView, notebookError: notebook.error }}
+        query={openTrades}
+        wait={polling ? indexWait : null}
+        notes={notebook.notes}
+        commitmentOf={commitmentOf}
+        busy={busy}
+        closeRun={closing && run.step !== "idle" ? runPanel : undefined}
+        onCloseNow={askClose}
+        onPartialClose={partialClose}
+      />
+      <TradeHistory address={address} />
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-12">
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-        <div ref={formRef} className={cn(cardClass, "scroll-mt-20")}>
-          <PublishForm
-            value={form}
-            onChange={setForm}
-            onPublish={onPublish}
-            position={position}
-            busy={busy}
-            disabled={!!blocked}
-            disabledReason={blocked}
-            locked={run.step === "settled" && fromForm}
-            onStartAnother={startAnother}
-          />
-        </div>
-        <div className="flex flex-col gap-4 lg:sticky lg:top-20">
-          {fromForm ? (
-            <PublishProgress run={run} onReset={startAnother} onStartClose={() => startClose(run.base, run.quote)} notes={noteStatus} />
-          ) : (
-            <SealedPreview value={form} />
-          )}
-          <p className="px-1 text-xs text-muted-foreground">
-            Publishing as{" "}
-            <span className="font-mono" translate="no" title={address}>
-              {shortAddress(address)}
-            </span>
-            . This browser keeps the commitments you sent and which vaults copied each. Each signal&apos;s full details (pair, size, prices) go to your
-            private notebook, encrypted here with a key only your wallet can make; if you decline that signature, they stay in this browser only.
-          </p>
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-10">
-        <OpenTrades
-          address={address}
-          session={session}
-          notes={notebook.notes}
-          commitmentOf={commitmentOf}
-          busy={busy}
-          closing={closing ? { settled: run.step === "settled" } : null}
-          closeRun={
-            closing && run.step !== "idle" ? (
-              <PublishProgress run={run} onReset={startAnother} onStartClose={() => closeNow(closing)} notes={noteStatus} />
-            ) : undefined
-          }
-          onCloseNow={closeNow}
-          onPartialClose={partialClose}
-        />
-        <TradeHistory address={address} />
-      </div>
+      {tradesFirst ? [tradesArea, publishArea] : [publishArea, tradesArea]}
 
       {/* "Your link" comes first: on phones it sits above the long record; on wide screens it is the right column. */}
       <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-6">
         <ShareCard
           address={address}
           counts={counts}
-          updating={{ signals: !!view?.signalsUpdating, trades: !!view?.tradesUpdating }}
-          className="lg:col-start-2 lg:row-start-1"
+          finished={finished}
+          updating={{ signals: !!view?.signalsUpdating, trades: !!view?.tradesUpdating, finished: waiting && indexWait?.kind === "close" }}
+          className="lg:sticky lg:top-20 lg:col-start-2 lg:row-start-1"
         />
         <LeaderRecord
           leader={leader}
           view={view}
           notes={notebook.notes}
-          notebook={<NotebookBar notebook={notebook} />}
+          notebook={<NotebookBar notebook={notebook} view={privateView.state} />}
+          finished={finished === null ? null : finished >= POSITIONS_LIMIT ? `${POSITIONS_LIMIT}+` : finished.toLocaleString("en-US")}
+          finishedUpdating={waiting && indexWait?.kind === "close"}
           className="lg:col-start-1 lg:row-start-1"
         />
       </div>
+
+      <CloseDialog
+        request={closeRequest}
+        onCancel={() => setCloseRequest(null)}
+        onConfirm={(pair) => {
+          setCloseRequest(null);
+          closeNow(pair);
+        }}
+        resultHeadingId={RUN_HEADING_ID}
+      />
     </div>
   );
 }

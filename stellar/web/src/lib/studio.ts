@@ -18,14 +18,16 @@
  */
 
 import { prepareSignal, type SignalInput } from "@sigmax/stellar-client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { reasonText } from "./copy";
 import { chain, deployment, SHARE_ORIGIN } from "./deployment";
 import { errorMessage, plural } from "./format";
-import type { SignalNote } from "./notebook";
+import type { SignalNote, NotebookStatus } from "./notebook";
+import { fetchLeaderPositions, posk } from "./positions";
 import { qk } from "./queries";
+import type { Session } from "./session";
 import { FINAL_JOB_STATUSES, relay, RelayError, type LeaderDetail, type LeaderSignal, type SignalJob, type VaultResult } from "./relay";
 import { loadList, saveList, storageKeys } from "./storage";
 import { describeTxError, trackSigner, type TxProblem } from "./tx";
@@ -139,6 +141,10 @@ export function publishErrors(v: PublishInput): Partial<Record<keyof PublishInpu
   return e;
 }
 
+/** Said wherever a close is offered: what can and cannot stop a vault from selling (`contracts/vault/src/lib.rs`). */
+export const CLOSE_LIMITS =
+  "Size and daily limits never block a sell. A vault that is paused, past its copying period, or outside its price band does not sell.";
+
 // -- the close's reference -----------------------------------------------------------------------
 
 /** 32 zero bytes: a close's reference when nothing earlier is known. */
@@ -209,11 +215,214 @@ export function useStudioLeader(address: string, token: string | null) {
   });
 }
 
-/** Read the leader's record again, the public and the studio's own. */
+/**
+ * Read the leader's record again, the public and the studio's own, with its open trades and
+ * finished trades (an entry or a close changes all of them).
+ */
 export function invalidateLeader(queryClient: ReturnType<typeof useQueryClient>, address: string) {
   void queryClient.invalidateQueries({ queryKey: qk.leader(address) });
   void queryClient.invalidateQueries({ queryKey: studioKeys.leader(address) });
+  void queryClient.invalidateQueries({ queryKey: studioKeys.openPositions(address) });
+  void queryClient.invalidateQueries({ queryKey: posk.leader(address, "closed") });
 }
+
+/** How often the studio reads its open trades again while the relay's index catches up with a run. */
+export const INDEX_POLL_MS = 4_000;
+
+/**
+ * The leader's open trades (the leader's own session: `run` adds the token and signs in again once
+ * on a 401). Read again every few seconds while `polling` (a run's swaps are not indexed yet).
+ */
+export function useOpenTrades(address: string, run: <T>(fn: (token: string) => Promise<T>) => Promise<T>, enabled: boolean, polling: boolean) {
+  return useQuery({
+    queryKey: studioKeys.openPositions(address),
+    queryFn: ({ signal }) => run((token) => fetchLeaderPositions(address, "open", { token, signal })),
+    enabled,
+    staleTime: 15_000,
+    retry: (count, e) => e instanceof RelayError && e.status === 503 && count < 3,
+    retryDelay: 5_000,
+    refetchInterval: polling ? INDEX_POLL_MS : false,
+  });
+}
+
+/**
+ * What the chain index must count before a settled run's swaps are in the leader's record and
+ * open trades: `copiedTrades` at least `count` (the count when the run started, plus the vaults it
+ * copied into). `at`: when it settled (the wait ends after `INDEX_GRACE_MS` whatever happens).
+ */
+export interface IndexWait {
+  count: number;
+  /** The run that is waited for. */
+  commitment: string;
+  kind: "entry" | "close";
+  base: string;
+  /** Vaults that traded in it. */
+  copied: number;
+  at: number;
+}
+
+/** True while the index has not counted `wait`'s swaps (and the wait is recent). */
+export function indexLagging(wait: IndexWait | null, copiedTrades: number | undefined, now = Date.now()): boolean {
+  if (!wait || copiedTrades === undefined) return false;
+  return now - wait.at < INDEX_GRACE_MS && copiedTrades < wait.count;
+}
+
+/**
+ * The count to wait for after a run that copied into `copied` vaults: what the index counted when
+ * the run started, or a previous wait's target when that one is still ahead of it (two runs in a
+ * row before the index caught up), plus this run's copies.
+ */
+export function nextIndexWait(previous: IndexWait | null, startCount: number, run: Omit<IndexWait, "count">, now = Date.now()): IndexWait {
+  // The same run again (its job read once more): keep the wait as it is.
+  if (previous && previous.commitment === run.commitment) return previous;
+  const base = previous && now - previous.at < INDEX_GRACE_MS ? Math.max(previous.count, startCount) : startCount;
+  return { ...run, count: base + run.copied };
+}
+
+// -- a close's verdict, from its rows ---------------------------------------------------------------
+
+/**
+ * Where a vault that did not sell stands after a close: `none` (it held nothing of the asset: the
+ * relay said `no_balance`, or the chain reads 0), `holds` (it still holds some), `unknown` (its
+ * balance is not read yet), `unreadable` (the read failed).
+ */
+export type MissHolding = "none" | "holds" | "unknown" | "unreadable";
+
+export interface CloseVerdict {
+  /** Vaults that sold. */
+  sold: number;
+  /** Vaults that did not sell because they held none of the asset. */
+  heldNone: number;
+  /** Vaults that did not sell and still hold the asset. */
+  stillHolding: number;
+  /** Vaults that did not sell and whose holding is not read yet. */
+  unknown: number;
+  /** Vaults that did not sell and whose holding could not be read. */
+  unreadable: number;
+  /**
+   * `sold-all`: every vault that held the asset sold it (some may have held none). `nothing`: no
+   * vault held the asset, so nothing was sold. `holding`: at least one vault still holds it (amber,
+   * with "Close again"). `reading`: a vault that did not sell is being read. `unread`: what such a
+   * vault holds could not be read. `empty`: no vault result.
+   */
+  tone: "sold-all" | "nothing" | "holding" | "reading" | "unread" | "empty";
+}
+
+/** One vault that did not sell: `none` from the relay's `no_balance`, else from its balance (undefined: not read yet; null: could not be read). */
+export function missHolding(reason: string | null | undefined, balance: bigint | null | undefined): MissHolding {
+  if (reason === "no_balance") return "none";
+  if (balance === undefined) return "unknown";
+  if (balance === null) return "unreadable";
+  return balance > 0n ? "holds" : "none";
+}
+
+/** The close's verdict from its rows and what each vault that did not sell holds now (`balanceOf`). */
+export function closeVerdict(results: readonly VaultResult[], balanceOf: (vault: string) => bigint | null | undefined): CloseVerdict {
+  const v = { sold: 0, heldNone: 0, stillHolding: 0, unknown: 0, unreadable: 0 };
+  for (const r of results) {
+    if (r.status === "submitted") {
+      v.sold++;
+      continue;
+    }
+    const h = missHolding(r.reason, balanceOf(r.vault));
+    if (h === "none") v.heldNone++;
+    else if (h === "holds") v.stillHolding++;
+    else if (h === "unreadable") v.unreadable++;
+    else v.unknown++;
+  }
+  const tone: CloseVerdict["tone"] =
+    results.length === 0
+      ? "empty"
+      : v.stillHolding > 0
+        ? "holding"
+        : v.unknown > 0
+          ? "reading"
+          : v.unreadable > 0
+            ? "unread"
+            : v.sold > 0
+              ? "sold-all"
+              : "nothing";
+  return { ...v, tone };
+}
+
+/**
+ * What each of `vaults` holds of `token` now, read from the chain (shares `useTokenBalance`'s
+ * cache). `undefined`: not read yet; `null`: could not be read.
+ */
+export function useBalances(token: string | null, vaults: readonly string[]): Map<string, bigint | null | undefined> {
+  const reads = useQueries({
+    queries: vaults.map((vault) => ({
+      queryKey: qk.balance(token ?? "", vault),
+      queryFn: async () => {
+        try {
+          return await chain.tokenBalance(token!, vault);
+        } catch (e) {
+          if (/trustline|#13/i.test(errorMessage(e))) return 0n;
+          throw e;
+        }
+      },
+      enabled: !!token,
+      staleTime: 15_000,
+    })),
+  });
+  return new Map(vaults.map((v, i) => [v, reads[i]?.isError ? null : reads[i]?.data]));
+}
+
+// -- the leader's private view -----------------------------------------------------------------------
+
+/**
+ * `locked`: no session (nothing private shows). `trades`: the session is open, the notebook is not
+ * (open trades show, signal details do not: after a reload, or when the key signature was
+ * declined). `on`: both.
+ */
+export type PrivateViewState = "locked" | "trades" | "on";
+
+/**
+ * One unlock for everything the leader alone sees: the session (open trades, amounts), then the
+ * notebook key (each signal's details). Two wallet prompts in a row; a decline at the first stops
+ * there. `step`: which prompt is waiting (1 or 2), 0 when none.
+ */
+export function usePrivateView(session: Pick<Session, "status" | "start">, notebook: { status: NotebookStatus; unlock: () => Promise<boolean> }) {
+  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const { start, status: sessionStatus } = session;
+  const { unlock: unlockNotebook, status: notebookStatus } = notebook;
+  const unlock = useCallback(async (): Promise<boolean> => {
+    try {
+      if (sessionStatus !== "unlocked") {
+        setStep(1);
+        if (!(await start())) return false;
+      }
+      if (notebookStatus !== "open") {
+        setStep(2);
+        return await unlockNotebook();
+      }
+      return true;
+    } finally {
+      setStep(0);
+    }
+  }, [start, sessionStatus, unlockNotebook, notebookStatus]);
+  const state: PrivateViewState = sessionStatus !== "unlocked" ? "locked" : notebookStatus === "open" ? "on" : "trades";
+  const busy = step !== 0 || sessionStatus === "unlocking" || notebookStatus === "unlocking";
+  return { state, step, busy, unlock };
+}
+
+// -- layout --------------------------------------------------------------------------------------
+
+/** True while `query` matches (for example `(min-width: 64rem)`, Tailwind's `lg`); false without `matchMedia`. */
+export function useMediaQuery(query: string): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const m = typeof window !== "undefined" && window.matchMedia ? window.matchMedia(query) : null;
+      m?.addEventListener("change", onChange);
+      return () => m?.removeEventListener("change", onChange);
+    },
+    () => (typeof window !== "undefined" && window.matchMedia ? window.matchMedia(query).matches : false),
+    () => false,
+  );
+}
+
+/** Tailwind's `lg` breakpoint: the studio's two-column layout. */
+export const WIDE = "(min-width: 64rem)";
 
 // -- the publish run -----------------------------------------------------------------------------
 
@@ -282,6 +491,8 @@ export function signalNote(v: PublishInput, sizeBps: number, commitment: string,
 export interface PublishOptions {
   /** The leader's session token, when unlocked: the job then keeps each vault's amounts. */
   token?: string | null;
+  /** `copiedTrades` as the chain index counts it now: the baseline a run's copies are added to (`IndexWait`). */
+  copiedTrades?: number;
   /** The commit is on-chain: the signal's full details, for the leader's own notebook. Never logged or sent in the clear. */
   onCommitted?: (note: SignalNote) => void;
 }
@@ -302,6 +513,13 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   const reposting = useRef(false);
   /** The latest entry this page published per pair, for a close's reference. Memory only. */
   const sessionEntries = useRef(new Map<string, string>());
+  /** The index's `copiedTrades` when the current run started, and what to wait for once it settled. */
+  const copiedNow = useRef(opts.copiedTrades);
+  copiedNow.current = opts.copiedTrades;
+  const startTrades = useRef<number | undefined>(undefined);
+  const [indexWait, setIndexWait] = useState<IndexWait | null>(null);
+  /** Runs already added to the wait: the job is read again (other key after Lock or unlock), never counted twice. */
+  const counted = useRef(new Set<string>());
 
   // Polled while copying; kept (final, so no longer polled) once settled, unless the relay lost it.
   const job = useOwnJob(run.step === "copying" || (run.step === "settled" && !run.jobLost) ? run.commitment : null, token);
@@ -349,6 +567,7 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
       if (sizeBps === null) return;
       const isClose = v.kind === "close";
       sealed.current = null;
+      startTrades.current = copiedNow.current;
       const pair = pairKey(v.base, v.quote);
       setRun({ ...IDLE, step: "sealing", kind: v.kind, base: v.base, quote: v.quote, closeBps: isClose ? sizeBps : null });
       const entryRef = isClose ? closeEntryRef(pair, sessionEntries.current, latestCommitment) : undefined;
@@ -401,9 +620,19 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   const settledResults = run.step === "settled" ? job.data?.results : undefined;
   useEffect(() => {
     if (run.step !== "settled" || !leader) return;
-    if (run.commitment && settledResults) setHistory(rememberOutcome(leader, run.commitment, settledResults));
+    if (run.commitment && settledResults) {
+      setHistory(rememberOutcome(leader, run.commitment, settledResults));
+      // Vaults traded: the record, open trades and history wait for the index to count the swaps.
+      const copied = countResults(settledResults).submitted;
+      const start = startTrades.current ?? copiedNow.current;
+      if (copied > 0 && start !== undefined && !counted.current.has(run.commitment)) {
+        const commitment = run.commitment;
+        counted.current.add(commitment);
+        setIndexWait((prev) => nextIndexWait(prev, start, { commitment, kind: run.kind, base: run.base, copied, at: Date.now() }));
+      }
+    }
     invalidateLeader(queryClient, leader);
-  }, [run.step, run.commitment, settledResults, leader, queryClient]);
+  }, [run.step, run.commitment, run.kind, run.base, settledResults, leader, queryClient]);
 
   const reset = useCallback(() => {
     sealed.current = null;
@@ -413,6 +642,8 @@ export function usePublish(leader: string | null, signer: Parameters<typeof chai
   return {
     run: { ...run, job: job.data } satisfies PublishRun,
     history,
+    /** The last settled run that copied into vaults, until the index counts its swaps (`indexLagging`). */
+    indexWait,
     publish,
     reset,
     busy: run.step === "sealing" || run.step === "sending" || run.step === "signing" || run.step === "copying",
@@ -525,10 +756,20 @@ export interface PairPosition {
   updating: boolean;
   /** The latest close sent from this browser, with its outcome once settled. */
   lastClose: SentSignal | null;
+  /** A close of this asset is being published or copied right now (it is `lastClose`, outcome not in yet). */
+  closing?: boolean;
+  /** The leader's open trades (own session) include this asset: Close now on it sells all of it. */
+  openTrade?: boolean;
 }
 
-export function pairPosition(data: LeaderDetail | undefined, symbol: string, history: SentSignal[], updating: boolean): PairPosition {
-  return { vaultsHolding: vaultsHolding(data, symbol), updating, lastClose: history.find((h) => h.kind === "close") ?? null };
+export function pairPosition(
+  data: LeaderDetail | undefined,
+  symbol: string,
+  history: SentSignal[],
+  updating: boolean,
+  extra: { closing?: boolean; openTrade?: boolean } = {},
+): PairPosition {
+  return { vaultsHolding: vaultsHolding(data, symbol), updating, lastClose: history.find((h) => h.kind === "close") ?? null, ...extra };
 }
 
 /** A settled close's outcome in one line, e.g. "sold in 2 vaults, 1 skipped". Null while unknown. */
@@ -581,7 +822,7 @@ export interface RecordView {
  * counts never contradict a result on the same page. Counts that the index has not caught up
  * with are flagged as updating, never patched with guesses.
  */
-export function recordView(data: LeaderDetail, history: SentSignal[], now = Date.now()): RecordView {
+export function recordView(data: LeaderDetail, history: SentSignal[], now = Date.now(), wait: IndexWait | null = null): RecordView {
   const sent = new Map(history.map((h) => [h.commitment, h]));
   const indexedCopies = new Map(data.recentSignals.map((s) => [s.commitment, s.vaults.submitted]));
   const fresh = (h: SentSignal) => now - h.at < INDEX_GRACE_MS;
@@ -608,7 +849,11 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
   const signalsUpdating = history.some((h) => h.commitTx && fresh(h) && !indexedCopies.has(h.commitment));
   // Copies the index has counted for the signal itself (`recentTrades` leaves out the swaps of open
   // trades for anyone but the leader, so it cannot tell whether the index caught up).
-  const tradesUpdating = history.some((h) => h.copied && h.copied.length > 0 && fresh(h) && (indexedCopies.get(h.commitment) ?? 0) < h.copied.length);
+  // The relay's job sets a signal's `vaults.submitted` before the chain index counts the swaps, so
+  // `copiedTrades` is also checked against what this page waits for (`IndexWait`).
+  const tradesUpdating =
+    indexLagging(wait, data.copiedTrades, now) ||
+    history.some((h) => h.copied && h.copied.length > 0 && fresh(h) && (indexedCopies.get(h.commitment) ?? 0) < h.copied.length);
   return { rows, signalsUpdating, tradesUpdating };
 }
 
@@ -616,14 +861,14 @@ export function recordView(data: LeaderDetail, history: SentSignal[], now = Date
  * The leader's record for the studio: the relay's index merged with this browser's history. While
  * the index lags behind a publish, it is read again every few seconds (for `INDEX_GRACE_MS` at most).
  */
-export function useStudioRecord(address: string, history: SentSignal[], token: string | null = null) {
+export function useStudioRecord(address: string, history: SentSignal[], token: string | null = null, wait: IndexWait | null = null) {
   const leader = useStudioLeader(address, token);
-  const view = leader.data ? recordView(leader.data, history) : null;
+  const view = leader.data ? recordView(leader.data, history, Date.now(), wait) : null;
   const lagging = !!view && (view.signalsUpdating || view.tradesUpdating);
   const { refetch } = leader;
   useEffect(() => {
     if (!lagging) return;
-    const t = setInterval(() => void refetch(), 4000);
+    const t = setInterval(() => void refetch(), INDEX_POLL_MS);
     return () => clearInterval(t);
   }, [lagging, refetch]);
   return { leader, view };

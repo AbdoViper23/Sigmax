@@ -15,8 +15,11 @@ import { formatBps, plural, shortAddress } from "@/lib/format";
 import { useTokenBalance } from "@/lib/queries";
 import type { VaultResult } from "@/lib/relay";
 import {
+  closeVerdict,
   countResults,
   MAX_REPOSTS,
+  useBalances,
+  type CloseVerdict,
   runOutcome,
   WARNING_OUTCOMES,
   type PublishRun,
@@ -85,23 +88,32 @@ function publishSteps(run: PublishRun, outcome: RunOutcome | null, counts: Resul
       kind: "step",
       phase: PHASE[copy!],
       status: copyStatus(run, outcome, counts),
-      tone: outcome && WARNING_OUTCOMES.includes(outcome) ? "warning" : undefined,
+      tone: outcome && WARNING_OUTCOMES.includes(outcome) && !(run.kind === "close" && outcome === "reached-none") ? "warning" : undefined,
       problem: copy === "failed" ? problem : undefined,
     },
   ];
 }
 
+/** Id of a run's heading: focus moves there after a confirmed close (`CloseDialog`). */
+export const RUN_HEADING_ID = "publish-run-title";
+
+/** Most vaults a close's verdict reads the balance of (one chain read each). */
+const MAX_BALANCE_READS = 50;
+
 /**
  * One publish, as it happens: the four steps in the app's progress list (a polite live region),
- * then each vault's outcome as the relay reports it. A signal that reached no vault is amber, with
- * each vault's reason and what it still holds. Everything stays on the page until the next publish.
- * Once settled, the form's "Publish another signal" is the one primary action; this panel offers
- * only the next close, as a secondary button.
+ * then each vault's outcome as the relay reports it. An entry that reached no vault is amber, with
+ * each vault's reason. A close's banner comes from its rows: a vault that held none of the asset
+ * had nothing to sell; only a vault that still holds it is "still in the position", amber, with
+ * "Close again" (the studio's confirmation dialog). Everything stays on the page until the next
+ * publish. Once settled, the form's "Publish another signal" is the one primary action; this panel
+ * offers only the next close, as a secondary button.
  */
 export function PublishProgress({
   run,
   onReset,
   onStartClose,
+  onCloseAgain,
   notes,
   className,
 }: {
@@ -110,8 +122,10 @@ export function PublishProgress({
   notes?: ReactNode;
   /** After an error: back to the form. */
   onReset: () => void;
-  /** Prefill a full close of the run's asset (after a copied entry, or a close that left vaults holding). */
+  /** After a copied entry: prefill a full close of the run's asset in the form. */
   onStartClose?: () => void;
+  /** After a close that left a vault holding the asset: ask to close all of it again (`opener` gets focus back on cancel). */
+  onCloseAgain?: (opener: HTMLElement) => void;
   className?: string;
 }) {
   const ref = useRef<HTMLElement>(null);
@@ -119,10 +133,17 @@ export function PublishProgress({
   const results = job?.results ?? [];
   const counts = countResults(results);
   const outcome = runOutcome(run);
-  const warn = !!outcome && WARNING_OUTCOMES.includes(outcome);
   const isClose = run.kind === "close";
   const noun = isClose ? "close" : "entry";
-  const leftHolding = isClose && (outcome === "reached-none" || outcome === "some");
+
+  // A settled close: what each vault that did not sell holds now decides the banner.
+  const assetToken = isClose ? (deployment.assets[run.base]?.token ?? null) : null;
+  const misses = isClose && run.step === "settled" ? results.filter((r) => r.status !== "submitted" && r.reason !== "no_balance").slice(0, MAX_BALANCE_READS) : [];
+  const balances = useBalances(assetToken, misses.map((r) => r.vault));
+  const verdict = isClose && run.step === "settled" && results.length > 0 ? closeVerdict(results, (v) => balances.get(v)) : null;
+  const warn = verdict
+    ? verdict.tone === "holding" || outcome === "relay-failed" || outcome === "lost"
+    : !!outcome && WARNING_OUTCOMES.includes(outcome);
 
   // On phones the panel sits below the form: bring it into view once a publish starts.
   useEffect(() => {
@@ -134,7 +155,7 @@ export function PublishProgress({
   const title =
     run.step === "error"
       ? `The ${noun} was not published`
-      : outcome === "reached-none"
+      : outcome === "reached-none" && !(verdict && verdict.tone !== "holding")
         ? `Your ${noun} reached no vault`
         : outcome === "relay-failed"
           ? `Your ${noun} is committed, not copied`
@@ -154,9 +175,11 @@ export function PublishProgress({
       data-job-status={job?.status ?? ""}
       data-outcome={outcome ?? ""}
     >
-      <h2 id="publish-run-title" className="flex items-center gap-2 text-base font-semibold">
+      <h2 id={RUN_HEADING_ID} tabIndex={-1} className="flex scroll-mt-20 items-center gap-2 text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
         {warn && <CircleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden="true" />}
-        {(outcome === "copied" || outcome === "some") && <CircleCheckIcon className="size-4 shrink-0 text-success" aria-hidden="true" />}
+        {!warn && (outcome === "copied" || outcome === "some" || verdict?.tone === "sold-all") && (
+          <CircleCheckIcon className="size-4 shrink-0 text-success" aria-hidden="true" />
+        )}
         {title}
       </h2>
 
@@ -165,25 +188,15 @@ export function PublishProgress({
         failureTitle={run.commitTx ? "Your signal is committed, but copying did not start" : "Nothing was committed"}
       />
 
-      {outcome === "reached-none" && (
+      {outcome === "reached-none" && !isClose && (
         <Alert variant="warning" data-testid="reached-none">
           <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>{isClose ? `No follower sold ${run.base}` : `No follower bought ${run.base}`}</AlertTitle>
-          <AlertDescription>
-            {isClose
-              ? `Every vault that follows you skipped this close or failed it, so your followers are still in the position. Each row below gives the reason the relay recorded, and what that vault holds now.`
-              : `Every vault that follows you skipped this entry or failed it. Each row below gives the reason the relay recorded.`}
-          </AlertDescription>
+          <AlertTitle>{`No follower bought ${run.base}`}</AlertTitle>
+          <AlertDescription>Every vault that follows you skipped this entry or failed it. Each row below gives the reason the relay recorded.</AlertDescription>
         </Alert>
       )}
 
-      {outcome === "some" && isClose && (
-        <Alert variant="warning">
-          <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>{`${plural(counts.skipped + counts.failed, "vault")} did not sell`}</AlertTitle>
-          <AlertDescription>Those followers are still in the position. Each row gives the reason the relay recorded, and what that vault holds now.</AlertDescription>
-        </Alert>
-      )}
+      {verdict && <CloseBanner verdict={verdict} symbol={run.base} partial={(run.closeBps ?? 10_000) < 10_000} />}
 
       {job?.error && (
         <Alert variant={run.step === "settled" ? "warning" : "info"}>
@@ -247,17 +260,18 @@ export function PublishProgress({
         </dl>
       )}
 
-      {run.step === "settled" && onStartClose && ((!isClose && counts.submitted > 0) || leftHolding) && (
+      {run.step === "settled" && !isClose && onStartClose && counts.submitted > 0 && (
         <div className="flex flex-wrap gap-2">
-          {isClose ? (
-            <Button variant="outline" onClick={onStartClose} data-testid="close-again">
-              Close again: sell all {run.base}
-            </Button>
-          ) : (
-            <Button variant="outline" onClick={onStartClose} data-testid="start-close">
-              Close: sell back {run.base}
-            </Button>
-          )}
+          <Button variant="outline" onClick={onStartClose} data-testid="start-close">
+            Close: sell back {run.base}
+          </Button>
+        </div>
+      )}
+      {run.step === "settled" && isClose && onCloseAgain && verdict?.tone === "holding" && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={(e) => onCloseAgain(e.currentTarget)} data-testid="close-again">
+            Close again: sell all {run.base}
+          </Button>
         </div>
       )}
       {run.step === "error" && (
@@ -270,6 +284,64 @@ export function PublishProgress({
       )}
     </section>
   );
+}
+
+/**
+ * A settled close's banner, from its rows: vaults that held none of the asset had nothing to sell
+ * (never "still in the position"); only vaults that still hold it are amber.
+ */
+function CloseBanner({ verdict, symbol, partial }: { verdict: CloseVerdict; symbol: string; partial: boolean }) {
+  const { sold, heldNone, stillHolding, tone } = verdict;
+  const none = heldNone ? `${plural(heldNone, "vault")} held none, so had nothing to sell.` : "";
+  if (tone === "holding") {
+    return (
+      <Alert variant="warning" data-testid="close-verdict" data-tone={tone}>
+        <CircleAlertIcon aria-hidden="true" />
+        <AlertTitle>{`${plural(stillHolding, "vault")} did not sell`}</AlertTitle>
+        <AlertDescription>
+          {stillHolding === 1 ? `It still holds ${symbol}, so that follower is` : `They still hold ${symbol}, so those followers are`} still in the
+          position. Each row gives the reason the relay recorded, and what that vault holds now. {none}
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  if (tone === "reading") {
+    return (
+      <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="close-verdict" data-tone={tone}>
+        <Spinner className="size-3.5" aria-hidden="true" />
+        Reading what the vaults that did not sell hold now…
+      </p>
+    );
+  }
+  if (tone === "unread") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground" data-testid="close-verdict" data-tone={tone}>
+        {`What ${plural(verdict.unreadable, "vault")} that did not sell ${verdict.unreadable === 1 ? "holds" : "hold"} now could not be read just now. Each row gives the reason the relay recorded.`}
+      </p>
+    );
+  }
+  if (tone === "sold-all") {
+    return (
+      <Alert variant="success" data-testid="close-verdict" data-tone={tone}>
+        <CircleCheckIcon aria-hidden="true" />
+        <AlertTitle>
+          {partial ? `Every vault that held ${symbol} sold its share` : `Every vault that held ${symbol} sold it`}
+          {heldNone ? `; ${plural(heldNone, "vault")} held none` : ""}
+        </AlertTitle>
+        <AlertDescription>{`${plural(sold, "vault")} sold. Each row gives the amounts and the transaction.`}</AlertDescription>
+      </Alert>
+    );
+  }
+  if (tone === "nothing") {
+    return (
+      <Alert variant="info" data-testid="close-verdict" data-tone={tone}>
+        <CircleCheckIcon aria-hidden="true" />
+        <AlertTitle>{`No vault that follows you held ${symbol}`}</AlertTitle>
+        <AlertDescription>There was nothing to sell, so no follower is in this position.</AlertDescription>
+      </Alert>
+    );
+  }
+  return null;
 }
 
 /** The relay's job error in words; unknown errors keep their own text. */
@@ -304,6 +376,7 @@ function copyStatus(run: PublishRun, outcome: RunOutcome | null, c: ResultCounts
     case "no-followers":
       return "No vault follows you yet, so there was nothing to copy. Share your link to change that.";
     case "reached-none":
+      if (run.kind === "close") return `No vault sold: ${tally().replace(/^Copied into 0 vaults, /, "").replace(/\.$/, "")}.`;
       return `Reached no vault: ${tally().replace(/^Copied into 0 vaults, /, "").replace(/\.$/, "")}.`;
     default:
       return tally();
@@ -391,7 +464,7 @@ function ResultBadge({ status }: { status: VaultResult["status"] }) {
 function ResultDetail({ r, closeNote }: { r: VaultResult; closeNote?: string }) {
   // Without the leader's session the relay leaves out each vault's amounts and transaction.
   if (r.status === "submitted" && !r.amountIn && !r.tx) {
-    return <span data-testid="result-redacted">Traded. Unlock your trades to see the amounts.</span>;
+    return <span data-testid="result-redacted">Traded. Unlock your private view to see the amounts.</span>;
   }
   if (r.status === "submitted") {
     return (

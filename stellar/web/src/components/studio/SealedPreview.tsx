@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router";
-import { EyeIcon, LockKeyholeIcon, ScrollTextIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { ChevronDownIcon, EyeIcon, LockKeyholeIcon, ScrollTextIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { signalSizeBps, type PublishInput } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 import { cardClass } from "@/components/ui/card";
@@ -10,18 +11,50 @@ import { cardClass } from "@/components/ui/card";
  * Who sees what, mirrored live from the form: what becomes public once vaults trade, what stays
  * sealed to the enclave, and the two hashes the chain stores at commit. Sealed values are drawn as
  * bars, not fake ciphertext, so nothing here looks like data it is not.
+ *
+ * `collapsible` (the studio on phones): a disclosure whose summary says the gist in one line,
+ * open at first only when `defaultOpen` (a leader who has not sent a signal yet).
  */
-export function SealedPreview({ value, className }: { value: PublishInput; className?: string }) {
-  const isClose = value.kind === "close";
-  // A close's size is a share of everything each vault holds of the asset, whichever entry bought it.
-  const size =
-    isClose && value.closeAll ? "All it holds" : signalSizeBps(value) !== null ? `${(isClose ? value.closePct : value.sizePct).trim()}%` : "Not set";
+export function SealedPreview({ value, className, collapsible }: { value: PublishInput; className?: string; collapsible?: { defaultOpen: boolean } }) {
+  if (collapsible) return <CollapsiblePreview value={value} className={className} defaultOpen={collapsible.defaultOpen} />;
   return (
     <figure className={cn(cardClass, "flex flex-col gap-4", className)} aria-labelledby="sealed-preview-title" data-testid="sealed-preview">
       <figcaption id="sealed-preview-title" className="font-semibold">
         Who sees what
       </figcaption>
+      <PreviewBody value={value} />
+    </figure>
+  );
+}
 
+function CollapsiblePreview({ value, className, defaultOpen }: { value: PublishInput; className?: string; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className={cn(cardClass, "flex flex-col gap-4 p-0", className)} data-testid="sealed-preview" data-collapsible="">
+      <CollapsibleTrigger
+        className="flex w-full items-start gap-2 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:p-5"
+        data-testid="sealed-preview-toggle"
+      >
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="font-semibold">Who sees what</span>
+          <span className="text-sm text-muted-foreground">Trade public once vaults trade; size and prices sealed.</span>
+        </span>
+        <ChevronDownIcon className={cn("mt-1 size-4 shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-4 px-4 pb-4 sm:px-5 sm:pb-5">
+        <PreviewBody value={value} />
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function PreviewBody({ value }: { value: PublishInput }) {
+  const isClose = value.kind === "close";
+  // A close's size is a share of everything each vault holds of the asset, whichever entry bought it.
+  const size =
+    isClose && value.closeAll ? "All it holds" : signalSizeBps(value) !== null ? `${(isClose ? value.closePct : value.sizePct).trim()}%` : "Not set";
+  return (
+    <>
       <Section icon={EyeIcon} title="Public once vaults trade" tone="plain">
         <Row label="Trade">
           <span className="font-medium">
@@ -60,7 +93,7 @@ export function SealedPreview({ value, className }: { value: PublishInput; class
           was.
         </p>
       </Section>
-    </figure>
+    </>
   );
 }
 

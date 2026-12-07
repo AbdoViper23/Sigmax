@@ -35,10 +35,16 @@ export function LeaderRecord({
   view,
   notes,
   notebook,
+  finished = null,
+  finishedUpdating = false,
   className,
 }: {
   leader: UseQueryResult<LeaderDetail>;
   view: RecordView | null;
+  /** Finished trades (closed positions, as the public page counts them, "200+" at the relay's page size); null while not known. */
+  finished?: string | null;
+  /** A close's swaps are not indexed yet: the finished count may be about to change. */
+  finishedUpdating?: boolean;
   /** The leader's private signal details by commitment, shown under each signal (studio only). */
   notes?: ReadonlyMap<string, SignalNote>;
   /** Where those details stand, above the list (the notebook's state and its unlock button). */
@@ -82,7 +88,7 @@ export function LeaderRecord({
 
   return (
     <RecordShell className={className}>
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4" data-testid="leader-stats">
+      <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border", finished !== null ? "sm:grid-cols-5" : "sm:grid-cols-4")} data-testid="leader-stats">
         <Stat label="Signals" updating={view?.signalsUpdating} testId="stat-signals">
           {data.signals.toLocaleString("en-US")}
         </Stat>
@@ -93,6 +99,11 @@ export function LeaderRecord({
         <Stat label="Copied trades" updating={view?.tradesUpdating} testId="stat-trades">
           {data.copiedTrades.toLocaleString("en-US")}
         </Stat>
+        {finished !== null && (
+          <Stat label="Finished trades" updating={finishedUpdating} testId="stat-finished" className="max-sm:col-span-2">
+            {finished}
+          </Stat>
+        )}
       </dl>
       <p className="max-w-[65ch] text-sm text-muted-foreground">
         Funds following is what those vaults hold now, at the Reflector price. {RESULTS_NOT_SHOWN}
@@ -166,9 +177,9 @@ function RecordShell({ children, className }: { children: ReactNode; className?:
   );
 }
 
-function Stat({ label, updating, testId, children }: { label: string; updating?: boolean; testId?: string; children: ReactNode }) {
+function Stat({ label, updating, testId, className, children }: { label: string; updating?: boolean; testId?: string; className?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 bg-card p-4" data-testid={testId} data-updating={updating || undefined}>
+    <div className={cn("flex flex-col justify-between gap-1 bg-card p-4", className)} data-testid={testId} data-updating={updating || undefined}>
       <dt className="text-sm text-muted-foreground">{label}</dt>
       <dd className="text-2xl font-semibold tracking-tight tabular-nums">
         {updating ? (

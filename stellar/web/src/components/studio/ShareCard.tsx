@@ -26,13 +26,16 @@ import { cn } from "@/lib/utils";
 export function ShareCard({
   address,
   counts,
-  updating = { signals: false, trades: false },
+  finished = null,
+  updating = { signals: false, trades: false, finished: false },
   className,
 }: {
   address: string;
   counts: ShareCounts | null;
-  /** Which counts the index has not caught up with yet (`RecordView`). */
-  updating?: { signals: boolean; trades: boolean };
+  /** Finished trades (closed positions), as the public page counts them; null while not known. Shown on the card only, not in the link's `?v=`. */
+  finished?: number | null;
+  /** Which counts the index has not caught up with yet (`RecordView`; `finished`: a close's swaps). */
+  updating?: { signals: boolean; trades: boolean; finished?: boolean };
   className?: string;
 }) {
   const url = profileUrl(address);
@@ -70,6 +73,7 @@ export function ShareCard({
         { label: counts.signals === 1 ? "signal" : "signals", value: counts.signals, updating: updating.signals },
         { label: counts.followers === 1 ? "vault following" : "vaults following", value: counts.followers, updating: false },
         { label: counts.copiedTrades === 1 ? "copied trade" : "copied trades", value: counts.copiedTrades, updating: updating.trades },
+        ...(finished !== null ? [{ label: finished === 1 ? "finished trade" : "finished trades", value: finished, updating: !!updating.finished }] : []),
       ]
     : null;
 
@@ -110,7 +114,7 @@ export function ShareCard({
         </div>
 
         {stats && (
-          <dl className="mt-5 grid grid-cols-3 gap-3">
+          <dl className={cn("mt-5 grid gap-3", stats.length > 3 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3")} data-testid="share-stats">
             {stats.map((s) => (
               <div key={s.label} className="flex flex-col">
                 <dt className="order-2 text-xs text-muted-foreground">{s.label}</dt>

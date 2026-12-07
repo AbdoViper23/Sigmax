@@ -12,7 +12,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { deployment } from "@/lib/deployment";
 import { formatDateTime, formatRelative } from "@/lib/format";
-import { closeOutcomeLine, publishErrors, sizeBpsOf, type PairPosition, type PublishInput } from "@/lib/studio";
+import { CLOSE_LIMITS, closeOutcomeLine, publishErrors, sizeBpsOf, type PairPosition, type PublishInput } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 
 const ASSETS = Object.keys(deployment.assets);
@@ -236,11 +236,20 @@ export function PublishForm({
  * went. True whichever browser or entry bought the asset.
  */
 function ClosePosition({ symbol, position }: { symbol: string; position: PairPosition }) {
-  const { vaultsHolding, updating, lastClose } = position;
+  const { vaultsHolding, updating, lastClose, closing, openTrade } = position;
   const outcome = lastClose && closeOutcomeLine(lastClose);
-  if (vaultsHolding === null && !lastClose) return null;
+  if (vaultsHolding === null && !lastClose && !closing && !openTrade) return null;
   return (
     <div className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3 text-sm" data-testid="close-position">
+      {openTrade && (
+        <p data-testid="close-open-trade">
+          You have an open {symbol} trade: to sell all of it, use{" "}
+          <a href="#open-trades-title" className="font-medium underline underline-offset-4">
+            Close now under Open trades
+          </a>
+          . This form also sends partial closes.
+        </p>
+      )}
       <dl className="grid gap-2">
         {vaultsHolding !== null && (
           <div className="flex flex-wrap items-baseline justify-between gap-x-3" data-testid="holding-count">
@@ -257,17 +266,27 @@ function ClosePosition({ symbol, position }: { symbol: string; position: PairPos
             </dd>
           </div>
         )}
-        {lastClose && (
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3" data-testid="last-close">
-            <dt className="text-muted-foreground">Last close from this browser</dt>
-            <dd>
-              <time dateTime={new Date(lastClose.at).toISOString()} title={formatDateTime(lastClose.at)}>
-                {formatRelative(lastClose.at)}
-              </time>
-              {": "}
-              {outcome ?? "its outcome was not seen here"}
+        {closing ? (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3" data-testid="last-close" data-running="">
+            <dt className="text-muted-foreground">This close</dt>
+            <dd className="inline-flex items-center gap-1.5">
+              <Spinner className="size-3" aria-hidden="true" />
+              Copying into vaults…
             </dd>
           </div>
+        ) : (
+          lastClose && (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3" data-testid="last-close">
+              <dt className="text-muted-foreground">Last close from this browser</dt>
+              <dd>
+                <time dateTime={new Date(lastClose.at).toISOString()} title={formatDateTime(lastClose.at)}>
+                  {formatRelative(lastClose.at)}
+                </time>
+                {": "}
+                {outcome ?? "its outcome was not seen here"}
+              </dd>
+            </div>
+          )
         )}
       </dl>
       {vaultsHolding === 0 && !updating && (
@@ -319,8 +338,8 @@ function CloseSize({
             Each vault sells {closeShare(value)} of all the {value.base} it holds, including what earlier entries bought.
           </span>{" "}
           {value.closeAll
-            ? `It goes back into ${value.quote}, as far as the pool's depth allows.`
-            : `It goes back into ${value.quote}, and the vault keeps the rest.`}
+            ? `It goes back into ${value.quote}, as far as the pool's depth allows. ${CLOSE_LIMITS}`
+            : `It goes back into ${value.quote}, and the vault keeps the rest. ${CLOSE_LIMITS}`}
         </p>
       </div>
       {!value.closeAll && (

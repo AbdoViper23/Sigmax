@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { formatBps, plural } from "@/lib/format";
 import type { NotebookSnapshot, SignalNote } from "@/lib/notebook";
+import type { PrivateViewState } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 
 /**
@@ -37,10 +38,12 @@ export function noteText(note: SignalNote): string {
 type Notebook = NotebookSnapshot & { unlock: () => Promise<boolean> };
 
 /**
- * Where the leader's signal details stand: sealed in the notebook and locked (with the button that
- * asks for the key signature), open, or kept in this browser only and why.
+ * Where the leader's signal details stand: sealed in the notebook and locked, open, or kept in this
+ * browser only and why. A status: the one unlock is "Unlock my private view" in Open trades
+ * (`view` "locked"); once the trades are unlocked, a notebook still locked (after a reload, or a
+ * declined key signature) gets its own button here.
  */
-export function NotebookBar({ notebook, className }: { notebook: Notebook; className?: string }) {
+export function NotebookBar({ notebook, view = "trades", className }: { notebook: Notebook; view?: PrivateViewState; className?: string }) {
   const { status, notes, localOnly, localReason, error, saving } = notebook;
   const busy = status === "unlocking" || saving;
   let body: ReactNode;
@@ -60,12 +63,21 @@ export function NotebookBar({ notebook, className }: { notebook: Notebook; class
       <>
         <span className="font-medium">Your signal details are private.</span>{" "}
         <span className="text-muted-foreground">
-          They are encrypted in this browser with a key only your wallet can make, and kept at the relay unreadable. Showing them takes one signature: it
-          moves no funds.
+          They are encrypted in this browser with a key only your wallet can make, and kept at the relay unreadable.{" "}
+          {view === "locked" ? (
+            <>
+              <a href="#open-trades-title" className="font-medium text-foreground underline underline-offset-4">
+                Unlock your private view
+              </a>{" "}
+              under Open trades to show them.
+            </>
+          ) : (
+            "Showing them takes one signature: it moves no funds."
+          )}
         </span>
       </>
     );
-    action = (
+    if (view !== "locked") action = (
       <Button variant="outline" size="sm" onClick={() => void notebook.unlock()} disabled={busy} data-testid="notebook-unlock">
         {busy ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <KeyRoundIcon data-icon="inline-start" aria-hidden="true" />}
         {busy ? "Confirm in your wallet…" : "Show my signal details"}
@@ -143,10 +155,12 @@ export function NoteSaveStatus({ commitment, notebook }: { commitment: string; n
     }
   }
   return (
-    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t pt-4 text-sm text-muted-foreground" role="status" data-testid="note-save" data-local={local || undefined}>
-      <LockKeyholeIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-      <span>{text}</span>
-      {action}
+    <p className="flex items-start gap-x-2 border-t pt-4 text-sm text-muted-foreground" role="status" data-testid="note-save" data-local={local || undefined}>
+      <LockKeyholeIcon className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+      <span className="min-w-0">
+        {text}
+        {action && <> {action}</>}
+      </span>
     </p>
   );
 }

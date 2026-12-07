@@ -67,16 +67,82 @@ export const leaderJourney: Journey = {
 
 // -- part 1: mocked record and trades --------------------------------------------------------------
 
-/** What the mocked relay knows, shared by every browser of part 1: the commitments posted, newest last. */
-interface MockState {
-  committed: string[];
+/** A Testnet factory vault that held XLM when this journey was written: the vault that "did not sell" a close, so "Close again" shows. */
+const HOLDER_VAULT = "CBCVNXUMFAUKWE76NYQW3GHJ7XY5SE6JHLNN2IHITBM3K7K6A2BTOSB3";
+
+/** How long after a job is done the mocked index counts its swaps (the relay's index lags the job). */
+const INDEX_LAG_MS = 8_000;
+
+/** What a posted signal does in the mock: the journey says it before publishing (the signal itself is sealed). */
+interface Plan {
+  kind: "entry" | "close";
+  /** `own`: the request carries the leader's token (amounts and transactions are shown). */
+  results: (own: boolean) => Record<string, unknown>[];
+  /** Vaults that traded. */
+  copied: number;
 }
 
-/** True when the request carries a leader session token (the mocks only check that one is sent; the relay checks it). */
+/** What the mocked relay knows, shared by every browser of part 1. */
+interface MockState {
+  /** Commitments posted, oldest first; signal numbers 251, 252, … */
+  committed: string[];
+  plans: Map<string, Plan>;
+  /** When each job was first answered `done`. */
+  doneAt: Map<string, number>;
+  /** The plan for the next posted signal. */
+  next: Plan | null;
+}
+
+/** True when the request carries a session token (the mocks only check that one is sent; the relay checks it). */
 const authed = (req: Request) => /^Bearer v1\./.test(req.headers()["authorization"] ?? "");
 
+const vaultId = () => StrKey.encodeContract(randomBytes(32));
+const SOLD_VAULT = vaultId();
+const EMPTY_VAULT = vaultId();
+const txHash = () => randomBytes(32).toString("hex");
+
+const PLANS = {
+  /** Close now: one vault sells all its XLM, one held none. */
+  closeAll: (): Plan => ({
+    kind: "close",
+    copied: 1,
+    results: (own) => [
+      own
+        ? { vault: SOLD_VAULT, status: "submitted", attempts: 1, tx: txHash(), tokenIn: XLM_TOKEN, tokenOut: USDC_TOKEN, amountIn: "167238000", amountOut: "18911000" }
+        : { vault: SOLD_VAULT, status: "submitted", attempts: 1 },
+      { vault: EMPTY_VAULT, status: "skipped", reason: "no_balance", attempts: 1 },
+    ],
+  }),
+  /** A close from the form: one vault sells, one is paused and still holds XLM (a real vault, read on-chain). */
+  closeLeavesHolder: (): Plan => ({
+    kind: "close",
+    copied: 1,
+    results: (own) => [
+      own
+        ? { vault: SOLD_VAULT, status: "submitted", attempts: 1, tx: txHash(), tokenIn: XLM_TOKEN, tokenOut: USDC_TOKEN, amountIn: "10000000", amountOut: "1190000" }
+        : { vault: SOLD_VAULT, status: "submitted", attempts: 1 },
+      { vault: HOLDER_VAULT, status: "skipped", reason: "paused", attempts: 1 },
+    ],
+  }),
+  /** An entry from the form: one vault buys XLM. */
+  entry: (): Plan => ({
+    kind: "entry",
+    copied: 1,
+    results: (own) => [
+      own
+        ? { vault: SOLD_VAULT, status: "submitted", attempts: 1, tx: txHash(), tokenIn: USDC_TOKEN, tokenOut: XLM_TOKEN, amountIn: "19884000", amountOut: "166363000" }
+        : { vault: SOLD_VAULT, status: "submitted", attempts: 1 },
+    ],
+  }),
+};
+
+/** The commitments whose swaps the mocked index has counted (`INDEX_LAG_MS` after their job was done). */
+const indexed = (state: MockState, now = Date.now()) => state.committed.filter((c) => (state.doneAt.get(c) ?? Infinity) + INDEX_LAG_MS <= now);
+/** `copiedTrades` as the mocked index counts it. */
+const copiedCount = (state: MockState) => 7 + indexed(state).reduce((n, c) => n + (state.plans.get(c)?.copied ?? 0), 0);
+
 async function mockedStudio(h: Harness) {
-  const state: MockState = { committed: [] };
+  const state: MockState = { committed: [], plans: new Map(), doneAt: new Map(), next: null };
   const ctx = await h.context(1280, { wallet: true });
   let where = "leader mocked";
   const page = await h.page(ctx, () => where);
@@ -84,7 +150,7 @@ async function mockedStudio(h: Harness) {
   await mockRelay(ctx, address, state);
   await mockJob(ctx, state);
 
-  // Locked: the record without holdings, no open trades, one button to unlock.
+  // Locked: the record without holdings, no open trades, one button for the whole private view.
   where = "leader mocked locked";
   await page.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
   await page.locator('[data-testid="publish-form"]').waitFor({ timeout: 30_000 });
@@ -93,34 +159,65 @@ async function mockedStudio(h: Harness) {
     h.fail(where, "this browser was expected to hold no sent signals or notes");
   }
   await page.locator('[data-testid="trades-locked"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the open trades are not locked before the session"));
-  await expectText(h, page, where, '[data-testid="unlock-trades"]', /^Unlock my trades$/);
-  await expectText(h, page, where, '[data-testid="trades-locked"]', /moves no funds/);
+  await expectText(h, page, where, '[data-testid="unlock-private"]', /^Unlock my private view$/);
+  await expectText(h, page, where, '[data-testid="unlock-explainer"]', /Your wallet asks twice\. Neither moves funds/);
+  if (await page.locator('[data-testid="notebook-unlock"]').count()) h.fail(where, "a second unlock button shows while the private view is locked");
   if (await page.locator('[data-testid="open-trade"]').count()) h.fail(where, "open trades show before the session");
   await page.locator('[data-testid="kind-close"]').click();
   if (await page.locator('[data-testid="holding-count"]').count()) h.fail(where, "the close form counts holders without the leader's session (the relay serves holdings to the leader only)");
   await page.locator('[data-testid="kind-entry"]').click();
-  await expectText(h, page, where, '[data-testid="notebook-bar"]', /Show my signal details/);
   await both(h, page, where, "leader-mocked-locked");
 
-  // Unlock: a real session against the relay (one SEP-53 signature through the bridge).
+  // One unlock: two signatures in a row (the session, then the notebook key), real relay.
   where = "leader mocked unlock";
-  await page.locator('[data-testid="unlock-trades"]').click();
-  await page.locator('[data-testid="open-trades"][data-state="unlocked"]').waitFor({ timeout: 30_000 }).catch(() => undefined);
+  const signedBefore = h.signedMessages.length;
+  await page.locator('[data-testid="unlock-private"]').click();
+  await page.locator('[data-testid="open-trades"][data-view="on"]').waitFor({ timeout: 45_000 }).catch(() => undefined);
   const unlockError = await page.locator('[data-testid="unlock-error"]').innerText().catch(() => "");
-  if (unlockError) throw new Error(`the session did not open: ${unlockError}`);
+  if (unlockError) throw new Error(`the private view did not open: ${unlockError}`);
+  const prompts = h.signedMessages.slice(signedBefore);
+  if (prompts.length !== 2 || !/^Sigmax (leader )?session$/.test(prompts[0] ?? "") || prompts[1] !== "Sigmax notebook key v1") {
+    h.fail(where, `one unlock asked the wallet for ${JSON.stringify(prompts)}, expected the session then the notebook key`);
+  }
   const stored = await page.evaluate((a) => JSON.parse(sessionStorage.getItem(`sigmax.session.${a}`) ?? "null") as { token?: string } | null, address);
   if (!stored?.token?.startsWith("v1.")) h.fail(where, "the relay's session token is not kept for this tab");
+  await expectText(h, page, where, '[data-testid="private-view-status"]', /Private view on/);
+  if ((await page.locator('[data-testid="lock-trades"]').count()) !== 1) h.fail(where, "there is not exactly one Lock");
+  await expectText(h, page, where, '[data-testid="notebook-bar"]', /Your notebook is open/);
   const card = page.locator('[data-testid="open-trade"][data-asset="XLM"]');
   await card.waitFor({ timeout: 30_000 });
   await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-avg-entry"]', /0\.1196/);
   await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-current-price"]', /0\.125/);
   await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-result"]', /\+4\.51%/);
   await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-value"]', /20\.903 USDC/);
-  await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-holding-vaults"]', /2/);
+  if (await page.locator('[data-testid="position-holding-vaults"]').count()) h.fail(where, "the card still shows the snapshot's 'Vaults holding XLM now' beside 'Vaults still in it'");
+  await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="exit-fee-note"]', /If closed now: about \+3\.4\d% after the sell's 1% pool fee\./);
+  await expectText(h, page, where, '[data-testid="history-fee-note"]', /Results include the pool's 1% fee on each buy and each sell/);
   await page.locator('[data-testid="kind-close"]').click();
   await expectText(h, page, where, '[data-testid="holding-count"]', /Followers' vaults holding XLM\s*2/);
+  await expectText(h, page, where, '[data-testid="close-open-trade"]', /You have an open XLM trade: to sell all of it, use Close now under Open trades/);
+  await expectText(h, page, where, '[data-testid="close-help"]', /Size and daily limits never block a sell\. A vault that is paused, past its copying period, or outside its price band does not sell\./);
   await page.locator('[data-testid="kind-entry"]').click();
   await both(h, page, where, "leader-mocked-open-trades");
+
+  // Phones: with an open trade, "Your trades" comes before the form, in the DOM too (tab order), and
+  // "Who sees what" is a closed disclosure; on a wide screen it is the open panel beside the form.
+  where = "leader mocked phone order";
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  const tradesBefore = await page.evaluate(() => {
+    const t = document.querySelector('[data-testid="open-trades"]');
+    const f = document.querySelector('[data-testid="publish-form"]');
+    return !!t && !!f && !!(t.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  if (!tradesBefore) h.fail(where, "on a phone, the open trades do not come before the publish form");
+  if (!(await page.locator('[data-testid="sealed-preview"][data-collapsible]').count())) h.fail(where, "on a phone, Who sees what is not a disclosure");
+  if ((await page.locator('[data-testid="sealed-preview-toggle"]').getAttribute("aria-expanded")) !== "false") h.fail(where, "on a phone, Who sees what is open for a leader with signals");
+  await h.checkNoSideScroll(page, where);
+  await h.shot(page, "leader-mocked-phone-trades-first-390");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(300);
+  if (await page.locator('[data-testid="sealed-preview"][data-collapsible]').count()) h.fail(where, "on a wide screen, Who sees what is still a disclosure");
 
   // Partial close: the publish form, as a partial close of XLM, with its share in focus.
   where = "leader mocked partial";
@@ -132,7 +229,7 @@ async function mockedStudio(h: Harness) {
   if (focused !== "close-pct") h.fail(where, `the share is not in focus after Partial close (focus on ${focused})`);
   await page.locator('[data-testid="kind-entry"]').click();
 
-  // Close now: the dialog says what it does; cancelling sends nothing; confirming publishes.
+  // Close now: the dialog says what it does; cancelling sends nothing and gives focus back.
   where = "leader mocked close now";
   await card.scrollIntoViewIfNeeded();
   await page.locator('[data-testid="close-now"]').click();
@@ -140,38 +237,59 @@ async function mockedStudio(h: Harness) {
   await dialog.waitFor({ timeout: 5_000 });
   await expectText(h, page, where, '[data-testid="close-dialog"]', /Sell all XLM in every follower vault\?/);
   await expectText(h, page, where, '[data-testid="close-dialog"]', /every vault that follows you sells all of the XLM it holds/);
+  await expectText(h, page, where, '[data-testid="close-dialog"]', /Size and daily limits never block a sell/);
   await h.checkA11y(page, `${where} dialog`);
   await h.shot(page, "leader-mocked-close-dialog-1280", { fullPage: false });
   await page.locator('[data-testid="close-dialog-cancel"]').click();
   await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+  await page.waitForTimeout(200);
   if (state.committed.length || (await page.locator('[data-testid="publish-run"]').count())) h.fail(where, "cancelling the dialog published something");
+  const afterCancel = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+  if (afterCancel !== "close-now") h.fail(where, `focus after cancelling is on ${afterCancel}, expected Close now`);
   await page.locator('[data-testid="close-now"]').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await dialog.waitFor({ timeout: 5_000 });
   await h.checkA11y(page, `${where} dialog 390px`);
   await h.shot(page, "leader-mocked-close-dialog-390", { fullPage: false });
   await page.setViewportSize({ width: 1280, height: 900 });
+  state.next = PLANS.closeAll();
   await page.locator('[data-testid="close-confirm"]').click();
 
-  // The run shows inline in Open trades, not beside the form; the form stays open.
+  // The run shows inline in Open trades, focus on its heading; the form stays open.
   const inline = page.locator('[data-testid="open-trades"] [data-testid="publish-run"]');
   await inline.waitFor({ timeout: 15_000 });
+  await page.waitForFunction(() => document.activeElement?.id === "publish-run-title", undefined, { timeout: 5_000 }).catch(() => undefined);
+  const afterConfirm = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+  if (afterConfirm !== "publish-run-title") h.fail(where, `focus after confirming is on ${afterConfirm}, expected the close's heading`);
   await page.locator('[data-testid="open-trades"] [data-testid="publish-run"][data-state="settled"], [data-testid="open-trades"] [data-testid="publish-run"][data-state="error"]').waitFor({ timeout: 180_000 });
   if ((await inline.getAttribute("data-state")) === "error") {
     throw new Error(`Close now stopped: ${await inline.locator('[role="alert"]').innerText().catch(() => "no message")}`);
   }
   if ((await inline.getAttribute("data-outcome")) !== "some") h.fail(where, "the mocked close did not settle as partly copied");
   await expectText(h, page, where, '[data-testid="open-trades"] [data-testid="vault-result"][data-status="submitted"]', /\(all it held, up to the pool's depth\)/);
+  // A vault that held nothing is "nothing to sell", never "still in the position"; no Close again.
+  await expectText(h, page, where, '[data-testid="close-verdict"]', /Every vault that held XLM sold it; 1 vault held none/);
+  if ((await page.locator('[data-testid="close-verdict"]').getAttribute("data-tone")) !== "sold-all") h.fail(where, "the close's banner is not the all-sold one");
+  if (await page.locator('[data-testid="publish-run"]').getByText(/still in the position/).count()) h.fail(where, "a vault that held nothing is called still in the position");
+  if (await page.locator('[data-testid="close-again"]').count()) h.fail(where, "Close again is offered when no vault still holds XLM");
   if (await page.locator('[data-testid="publish-form"][data-locked]').count()) h.fail(where, "a close from Open trades locked the publish form");
   if ((await page.locator('[data-testid="publish-run"]').count()) !== 1) h.fail(where, "the run does not show exactly once");
-  // The details went to the notebook (the key signature through the bridge, then the relay's PUT).
   await page.locator('[data-testid="open-trades"] [data-testid="note-save"]:not([data-local])').waitFor({ timeout: 30_000 }).catch(() => undefined);
   await expectText(h, page, where, '[data-testid="open-trades"] [data-testid="note-save"]', /saved in your private notebook/);
-  // Read again after the close settled: the trade now has the sell, and one vault still in it.
-  await page.locator('[data-testid="open-trade"] [data-testid="position-leg"][data-side="sell"]').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the open trades were not read again after the close"));
-  await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="position-vaults"]', /1 of 2/);
-  await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="trade-notes"]', /Signal 251: .*Sell 100% of XLM for USDC/);
-  await both(h, page, where, "leader-mocked-close-now-settled");
+  // Until the index counts the sell, the list says so and the trade count says "Updating…"; then the trade leaves Open trades without a reload.
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  if (Date.now() - (state.doneAt.get(state.committed[0] ?? "") ?? 0) < INDEX_LAG_MS - 2_000) {
+    await page.locator('[data-testid="trades-pending"][data-kind="close"]').waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "no word that the open trades wait for the index"));
+    if (!(await page.locator('[data-testid="stat-trades"][data-updating]').count())) h.fail(where, "the Copied trades count is not 'Updating…' while the index lags");
+    await both(h, page, where, "leader-mocked-close-now-settled");
+  }
+  await page.locator('[data-testid="open-trade"]').waitFor({ state: "detached", timeout: 40_000 }).catch(() => h.fail(where, "the closed trade still shows in Open trades"));
+  await page.locator('[data-testid="trades-pending"]').waitFor({ state: "detached", timeout: 15_000 }).catch(() => h.fail(where, "the pending line stays after the index caught up"));
+  await page.locator('[data-testid="stat-trades"]:not([data-updating])').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the Copied trades count stays 'Updating…'"));
+  await expectText(h, page, where, '[data-testid="stat-trades"]', /^Copied trades\s*8$/);
+  await page.locator('[data-testid="trade-history"] [data-testid="finished-row"]').nth(1).waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "History does not list the trade just closed"));
+  if (!(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload === 1))) h.fail(where, "the page reloaded");
+  await both(h, page, where, "leader-mocked-close-now-indexed");
 
   // The record: "Latest 26 of 251", 10 rows wide, 3 on phones, "Show N more"; the close's details on its row.
   where = "leader mocked studio";
@@ -182,13 +300,16 @@ async function mockedStudio(h: Harness) {
   await expectVisibleRows(h, page, where, 10);
   await expectText(h, page, where, '[data-testid="record-more"]', /^Show 16 more$/);
   await expectText(h, page, where, '[data-testid="recent-signals"] > li:first-child [data-testid="signal-note"]', /Sell 100% of XLM for USDC/);
+  await expectText(h, page, where, '[data-testid="stat-finished"]', /^Finished trades\s*2$/);
+  await expectText(h, page, where, '[data-testid="share-stats"]', /finished trades\s*2|2\s*finished trades/);
 
   // The domain in full, on the card and in the post text; the preview at the relay's version.
   await expectText(h, page, where, '[data-testid="share-domain"]', new RegExp(`${MOCK_DOMAIN.replace(/\./g, "\\.")} \\(verified\\)`));
   const x = new URL((await page.locator('[data-testid="share-x"]').getAttribute("href")) ?? "https://x.invalid");
   if (!x.searchParams.get("text")?.includes(`as ${MOCK_DOMAIN} (verified)`)) h.fail(where, `the post text does not name the verified domain: "${x.searchParams.get("text")}"`);
   const src = await page.locator('[data-testid="link-preview-image"]').getAttribute("src");
-  if (!src?.endsWith(`/l/${address}/og.png?v=251-2-7`)) h.fail(where, `the preview image is "${src}", expected the relay's /l/<address>/og.png?v=251-2-7`);
+  const version = `251-2-${copiedCount(state)}`;
+  if (!src?.endsWith(`/l/${address}/og.png?v=${version}`)) h.fail(where, `the preview image is "${src}", expected the relay's /l/<address>/og.png?v=${version}`);
   await both(h, page, where, "leader-mocked-studio");
 
   // Phones: "Your link" before "Your record", 3 rows, then all 26.
@@ -215,12 +336,15 @@ async function mockedStudio(h: Harness) {
   await expectCloseForm(h, page, where);
   await expectText(h, page, where, '[data-testid="holding-count"]', /Followers' vaults holding XLM\s*2/);
   await expectText(h, page, where, '[data-testid="publish-submit"]', /Seal and publish close/);
+  if (await page.locator('[data-testid="close-open-trade"]').count()) h.fail(where, "the form points to an open XLM trade that was closed");
   if (await page.locator('[data-testid="publish-submit"]').isDisabled()) h.fail(where, "a close cannot be published from a browser with no stored entries");
   await both(h, page, where, "leader-mocked-close");
 
-  // Publish it: the commit is real, the relay's job is mocked (one vault sold all, one skipped).
+  // Publish it: the commit is real, the job is mocked (one vault sold, one paused and still holding XLM).
   where = "leader mocked close run";
+  state.next = PLANS.closeLeavesHolder();
   await page.locator('[data-testid="publish-submit"]').click();
+  await page.locator('[data-testid="last-close"][data-running]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the form does not say this close is running"));
   await page.locator('[data-testid="publish-run"][data-state="settled"], [data-testid="publish-run"][data-state="error"]').waitFor({ timeout: 180_000 });
   if ((await page.locator('[data-testid="publish-run"]').getAttribute("data-state")) === "error") {
     h.fail(where, `publishing stopped: ${await page.locator('[data-testid="publish-run"] [role="alert"]').innerText().catch(() => "no message")}`);
@@ -228,24 +352,66 @@ async function mockedStudio(h: Harness) {
     if ((await page.locator('[data-testid="publish-run"]').getAttribute("data-outcome")) !== "some") h.fail(where, "the mocked close did not settle as partly copied");
     if (await page.locator('[data-testid="open-trades"] [data-testid="publish-run"]').count()) h.fail(where, "a run from the form shows in Open trades");
     await expectText(h, page, where, '[data-testid="vault-result"][data-status="submitted"]', /\(all it held, up to the pool's depth\)/);
-    await expectText(h, page, where, '[data-testid="vault-result"][data-status="skipped"]', /This vault held none of the asset to sell\./);
+    await expectText(h, page, where, '[data-testid="vault-result"][data-status="skipped"]', /paused/i);
+    await page.locator('[data-testid="close-verdict"][data-tone="holding"]').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, `the paused vault ${HOLDER_VAULT} is not read as still holding XLM (has it been emptied on Testnet?)`));
+    await expectText(h, page, where, '[data-testid="close-verdict"]', /1 vault did not sell.*It still holds XLM, so that follower is still in the position/);
     await expectText(h, page, where, '[data-testid="close-again"]', /^Close again: sell all XLM$/);
     await page.locator('[data-testid="publish-run"] [data-testid="note-save"]:not([data-local])').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the close's details were not saved to the notebook"));
     await expectOnePrimary(h, page, where);
     const sent = await page.evaluate((a) => JSON.parse(localStorage.getItem(`sigmax.signals.${a}`) ?? "[]") as { kind: string; copied?: string[] }[], address);
     if (sent.length !== 2 || sent.some((s) => s.kind !== "close" || s.copied?.length !== 1)) h.fail(where, `this browser stored ${JSON.stringify(sent)}`);
-    // Once in the notebook, nothing of the details stays in this browser's storage.
     if (await page.evaluate((a) => localStorage.getItem(`sigmax.notes.${a}`), address)) h.fail(where, "the details stayed in localStorage after reaching the notebook");
     await both(h, page, where, "leader-mocked-close-settled");
-    // The secondary action opens a full close of the same pair.
+    // Close again opens the same confirmation as Close now; cancelling gives focus back to it.
     await page.locator('[data-testid="close-again"]').click();
-    await expectCloseForm(h, page, where);
-    await expectText(h, page, where, '[data-testid="last-close"]', /sold in 1 vault, 1 skipped/);
+    await dialog.waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "Close again does not ask for confirmation"));
+    await expectText(h, page, where, '[data-testid="close-dialog"]', /Sell all XLM in every follower vault\?/);
+    await page.locator('[data-testid="close-dialog-cancel"]').click();
+    await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForTimeout(200);
+    const back = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+    if (back !== "close-again") h.fail(where, `focus after cancelling Close again is on ${back}`);
+    if (state.committed.length !== 2) h.fail(where, "cancelling Close again published something");
+  }
+
+  // An entry from the form: the open trades show it once the index has read the swap, without a reload.
+  where = "leader mocked entry";
+  await page.locator('[data-testid="publish-unlock"]').click();
+  await page.locator('[data-testid="kind-entry"]').click();
+  await page.getByRole("button", { name: "10%" }).click();
+  state.next = PLANS.entry();
+  await page.locator('[data-testid="publish-submit"]').click();
+  await page.locator('[data-testid="publish-run"][data-state="settled"], [data-testid="publish-run"][data-state="error"]').waitFor({ timeout: 180_000 });
+  if ((await page.locator('[data-testid="publish-run"]').getAttribute("data-state")) === "error") {
+    h.fail(where, `publishing stopped: ${await page.locator('[data-testid="publish-run"] [role="alert"]').innerText().catch(() => "no message")}`);
+  } else {
+    const entryDone = state.doneAt.get(state.committed[2] ?? "") ?? 0;
+    if (Date.now() - entryDone < INDEX_LAG_MS - 2_000) {
+      await expectText(h, page, where, '[data-testid="trades-pending"][data-kind="entry"]', /Your entry was copied into 1 vault\. It appears here once Sigmax's relay has read the swap/);
+      if (await page.locator('[data-testid="open-trades"] [data-testid="empty-state"], [data-testid="open-trades"] :text("No open trades")').count()) h.fail(where, "Open trades says 'No open trades' right after a copied entry");
+      if (!(await page.locator('[data-testid="stat-trades"][data-updating]').count())) h.fail(where, "the Copied trades count is not 'Updating…' after the entry");
+      await both(h, page, where, "leader-mocked-entry-pending");
+    }
+    await page.locator('[data-testid="open-trade"][data-asset="XLM"]').waitFor({ timeout: 40_000 }).catch(() => h.fail(where, "the entry's trade does not appear in Open trades without a reload"));
+    await expectText(h, page, where, '[data-testid="open-trade"] [data-testid="trade-notes"]', /Signal 253: .*Buy XLM with 10% of USDC/);
+    await page.locator('[data-testid="stat-trades"]:not([data-updating])').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the Copied trades count stays 'Updating…'"));
+    await expectText(h, page, where, '[data-testid="stat-trades"]', /^Copied trades\s*10$/);
+    if (!(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload === 1))) h.fail(where, "the page reloaded");
+    await both(h, page, where, "leader-mocked-entry-indexed");
+    // Lock, then unlock: the job is read again under the other key; the run is not waited for twice.
+    await page.locator('[data-testid="lock-trades"]').click();
+    await page.locator('[data-testid="trades-locked"]').waitFor({ timeout: 5_000 });
+    await page.locator('[data-testid="unlock-private"]').click();
+    await page.locator('[data-testid="open-trades"][data-view="on"]').waitFor({ timeout: 45_000 }).catch(() => h.fail(where, "the private view did not open again"));
+    await page.locator('[data-testid="open-trade"][data-asset="XLM"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the open trade is gone after unlocking again"));
+    await page.waitForTimeout(3_000);
+    if (await page.locator('[data-testid="trades-pending"]').count()) h.fail(where, "after Lock and unlock, the open trades wait for the index again");
+    await expectText(h, page, where, '[data-testid="stat-trades"]', /^Copied trades\s*10$/);
   }
   await ctx.close();
 
-  // A fresh browser, same wallet: nothing stored here; the notebook opens with one signature and
-  // shows the details sent from the first browser, beside the signals and the open trade.
+  // A fresh browser, same wallet: nothing stored here; one unlock (two signatures) shows the
+  // details sent from the first browser, beside the signals and the open trade.
   where = "leader mocked fresh browser";
   const ctx2 = await h.context(1280, { wallet: true });
   const page2 = await h.page(ctx2, () => where);
@@ -254,19 +420,18 @@ async function mockedStudio(h: Harness) {
   await page2.locator('[data-testid="leader-stats"]').waitFor({ timeout: 30_000 });
   if (await page2.evaluate((a) => localStorage.getItem(`sigmax.notes.${a}`) ?? sessionStorage.getItem(`sigmax.session.${a}`), address)) h.fail(where, "the fresh browser already holds notes or a session");
   if (await page2.locator('[data-testid="signal-note"]').count()) h.fail(where, "signal details show before the notebook is unlocked");
-  await page2.locator('[data-testid="notebook-unlock"]').click();
+  await page2.locator('[data-testid="unlock-private"]').click();
   await page2.locator('[data-testid="notebook-bar"][data-state="open"]').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the notebook did not open"));
-  await expectText(h, page2, where, '[data-testid="recent-signals"] > li:first-child [data-testid="signal-note"]', /Sell 100% of XLM for USDC/);
+  await expectText(h, page2, where, '[data-testid="recent-signals"] > li:first-child [data-testid="signal-note"]', /Buy XLM with 10% of USDC/);
   const notesShown = await page2.locator('[data-testid="recent-signals"] [data-testid="signal-note"]').count();
-  if (notesShown < 2) h.fail(where, `the record shows ${notesShown} signals with details, expected the 2 sent from the first browser`);
-  // The notebook's unlock also opened the session: the open trade shows, with the close's details.
-  await page2.locator('[data-testid="open-trade"] [data-testid="trade-notes"]').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the open trade shows no details in the fresh browser"));
-  await expectText(h, page2, where, '[data-testid="open-trade"] [data-testid="trade-notes"]', /Signal 251: .*Sell 100% of XLM for USDC/);
+  if (notesShown < 3) h.fail(where, `the record shows ${notesShown} signals with details, expected the 3 sent from the first browser`);
+  await page2.locator('[data-testid="open-trade"] [data-testid="trade-notes"] [data-testid="signal-note"]').first().waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the open trade shows no details in the fresh browser"));
+  await expectText(h, page2, where, '[data-testid="open-trade"] [data-testid="trade-notes"]', /Signal 253: .*Buy XLM with 10% of USDC/);
   await both(h, page2, where, "leader-mocked-fresh-notebook");
   await ctx2.close();
 
-  // A browser that kept a note locally, and a leader who declines the notebook signature: the
-  // details stay here, still shown, and the page says why. Nothing is committed.
+  // A browser that kept a note locally, and a leader who declines the notebook key (the second
+  // prompt): the trades open, the details stay here, still shown, and the page says why.
   where = "leader mocked declined";
   const ctx3 = await h.context(1280, { wallet: true });
   const page3 = await h.page(ctx3, () => where);
@@ -274,37 +439,32 @@ async function mockedStudio(h: Harness) {
   const kept = { commitment: (1).toString(16).padStart(64, "a"), kind: "entry", base: "XLM", quote: "USDC", sizeBps: 1000, takeProfit: "0.45", at: Date.now() - 3_600_000 };
   await ctx3.addInitScript({
     content: `localStorage.setItem(${JSON.stringify(`sigmax.notes.${address}`)}, ${JSON.stringify(JSON.stringify([kept]))});
-      window.__sigmaxTestWallet.signMessage = () => Promise.reject(new Error("declined by the user"));`,
+      { const sign = window.__sigmaxTestWallet.signMessage;
+        window.__sigmaxTestWallet.signMessage = (m) => m.startsWith("Sigmax notebook key") ? Promise.reject(new Error("declined by the user")) : sign(m); }`,
   });
   await page3.goto(`${h.baseUrl}/studio`, { waitUntil: "domcontentloaded" });
   await page3.locator('[data-testid="leader-stats"]').waitFor({ timeout: 30_000 });
   await expectText(h, page3, where, '[data-testid="recent-signals"] > li:has-text("Signal 250") [data-testid="signal-note"]', /Buy XLM with 10% of USDC · Take profit 0\.45/);
-  await page3.locator('[data-testid="notebook-unlock"]').click();
-  await page3.locator('[data-testid="notes-local"][data-reason="declined"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "declining the notebook signature is not said"));
+  await page3.locator('[data-testid="unlock-private"]').click();
+  await page3.locator('[data-testid="notes-local"][data-reason="declined"]').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "declining the notebook signature is not said"));
   await expectText(h, page3, where, '[data-testid="notes-local"]', /1 signal with details kept in this browser only: you declined the notebook signature\./);
   await expectText(h, page3, where, '[data-testid="recent-signals"] > li:has-text("Signal 250") [data-testid="signal-note"]', /Buy XLM with 10% of USDC/);
   if ((await page3.locator('[data-testid="notebook-bar"]').getAttribute("data-state")) !== "locked") h.fail(where, "the notebook opened without the signature");
+  await page3.locator('[data-testid="open-trades"][data-view="trades"]').waitFor({ timeout: 15_000 }).catch(() => h.fail(where, "the trades did not open after the session signature"));
+  await expectText(h, page3, where, '[data-testid="private-view-status"]', /Trades shown, signal details locked/);
+  if (!(await page3.locator('[data-testid="trade-notes-unlock"]').count())) h.fail(where, "the open trade does not offer Show my signal details while the notebook is locked");
   await both(h, page3, where, "leader-mocked-declined");
   await ctx3.close();
 }
 
-/** The relay's job for whatever is posted: waiting for the commit, then done with one vault that sold and one that skipped. Amounts only with the leader's token. */
+/** The relay's job for whatever is posted, from the journey's plan: waiting for the commit, then done. Amounts only with the leader's token. */
 async function mockJob(ctx: BrowserContext, state: MockState) {
-  const vault = () => StrKey.encodeContract(randomBytes(32));
-  const [sold, skipped] = [vault(), vault()];
-  const jobs = new Map<string, number>();
+  const received = new Map<string, number>();
   const job = (commitment: string, done: boolean, own: boolean) => ({
     commitment,
-    receivedAt: jobs.get(commitment) ?? Date.now(),
+    receivedAt: received.get(commitment) ?? Date.now(),
     status: done ? "done" : "waiting-for-commit",
-    results: done
-      ? [
-          own
-            ? { vault: sold, status: "submitted", attempts: 1, tx: randomBytes(32).toString("hex"), tokenIn: XLM_TOKEN, tokenOut: USDC_TOKEN, amountIn: "167238000", amountOut: "18911000" }
-            : { vault: sold, status: "submitted", attempts: 1 },
-          { vault: skipped, status: "skipped", reason: "no_balance", attempts: 1 },
-        ]
-      : [],
+    results: done ? (state.plans.get(commitment)?.results(own) ?? []) : [],
   });
   const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   await ctx.route(
@@ -314,21 +474,28 @@ async function mockJob(ctx: BrowserContext, state: MockState) {
       if (req.method() === "OPTIONS") return route.fallback();
       if (req.method() === "POST") {
         const { commitment } = JSON.parse(req.postData() ?? "{}") as { commitment: string };
-        if (!jobs.has(commitment)) state.committed.push(commitment);
-        jobs.set(commitment, Date.now());
+        if (!received.has(commitment)) {
+          state.committed.push(commitment);
+          state.plans.set(commitment, state.next ?? PLANS.closeAll());
+          state.next = null;
+        }
+        received.set(commitment, Date.now());
         return route.fulfill(json(job(commitment, false, authed(req))));
       }
       const commitment = new URL(req.url()).pathname.split("/").pop() ?? "";
-      return jobs.has(commitment) ? route.fulfill(json(job(commitment, true, authed(req)))) : route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"unknown"}' });
+      if (!received.has(commitment)) return route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"unknown"}' });
+      if (!state.doneAt.has(commitment)) state.doneAt.set(commitment, Date.now());
+      return route.fulfill(json(job(commitment, true, authed(req))));
     },
   );
 }
 
 /**
  * The relay's answers for `address`, under its access rules: a busy leader (25 listed of 250, plus
- * the signals posted during the journey), a verified domain, `holdings` and the open XLM trade only
+ * the signals posted during the journey), a verified domain, `holdings` and the open trades only
  * with the leader's token (401 for open trades without it), finished trades for anyone, and a
- * stand-in card image. The session and notebook routes are not mocked: they reach the relay.
+ * stand-in card image. The index lags the jobs by `INDEX_LAG_MS`: `copiedTrades` and the positions
+ * change only then. The session and notebook routes are not mocked: they reach the relay.
  */
 async function mockRelay(ctx: BrowserContext, address: string, state: MockState) {
   const now = Date.now();
@@ -342,15 +509,19 @@ async function mockRelay(ctx: BrowserContext, address: string, state: MockState)
   }));
   const posted = () =>
     state.committed
-      .map((commitment, i) => ({
-        commitment,
-        seq: 251 + i,
-        committedAt: new Date(now + i * 1_000).toISOString(),
-        ledger: 1_000_001 + i,
-        tx: randomBytesHex(i),
-        vaults: { submitted: 1, skipped: 1, failed: 0, source: "relay" },
-        reasons: { no_balance: 1 },
-      }))
+      .map((commitment, i) => {
+        const results = state.plans.get(commitment)?.results(false) ?? [];
+        const skipped = results.filter((r) => r.status === "skipped");
+        return {
+          commitment,
+          seq: 251 + i,
+          committedAt: new Date(now + i * 1_000).toISOString(),
+          ledger: 1_000_001 + i,
+          tx: randomBytesHex(i),
+          vaults: { submitted: results.length - skipped.length, skipped: skipped.length, failed: 0, source: "relay" },
+          reasons: Object.fromEntries(skipped.map((r) => [r.reason as string, 1])),
+        };
+      })
       .reverse();
   const detail = (own: boolean) => {
     const recentSignals = [...posted(), ...fake];
@@ -362,7 +533,7 @@ async function mockRelay(ctx: BrowserContext, address: string, state: MockState)
       lastSignalAt: recentSignals[0]!.committedAt,
       followers: 2,
       delegatedUsd: "412500000",
-      copiedTrades: 7,
+      copiedTrades: copiedCount(state),
       homeDomain: MOCK_DOMAIN,
       verified: true,
       ...(own ? { holdings: { [XLM_TOKEN]: { vaults: 2 }, [USDC_TOKEN]: { vaults: 2 } } } : {}),
@@ -385,9 +556,10 @@ async function mockRelay(ctx: BrowserContext, address: string, state: MockState)
       const req = route.request();
       if (req.method() === "OPTIONS") return route.fallback();
       const which = new URL(req.url()).searchParams.get("state") ?? "closed";
-      if (which === "closed") return route.fulfill(json({ leader: address, state: "closed", positions: [closedPosition(address, now)] }));
+      const book = positionsOf(address, now, state);
+      if (which === "closed") return route.fulfill(json({ leader: address, state: "closed", positions: book.closed }));
       if (!authed(req)) return route.fulfill(json({ error: "open positions are served only to the leader: sign in with the leader's wallet" }, 401));
-      return route.fulfill(json({ leader: address, state: "open", positions: [openPosition(address, now, state)], holdings: { [XLM_TOKEN]: { vaults: 2 }, [USDC_TOKEN]: { vaults: 2 } } }));
+      return route.fulfill(json({ leader: address, state: "open", positions: book.open, holdings: { [XLM_TOKEN]: { vaults: 2 }, [USDC_TOKEN]: { vaults: 2 } } }));
     },
   );
   const png = readFileSync(fileURLToPath(new URL("../../../web/public/og.png", import.meta.url)));
@@ -396,14 +568,36 @@ async function mockRelay(ctx: BrowserContext, address: string, state: MockState)
 
 const randomBytesHex = (i: number) => (0xc0 + i).toString(16).padStart(64, "c");
 
-/** The leader's open XLM trade: two entries (Signals 247 and 250); after the first close posted here, its sell (Signal 251) and one vault still in it. */
-function openPosition(leader: string, now: number, state: MockState) {
-  const closed = state.committed.length > 0;
+/**
+ * The leader's trades as the mocked index sees them: an open XLM trade (Signals 247 and 250) that
+ * the first indexed close ends; an indexed entry opens a new one. Finished: one older trade, plus
+ * the one a close ended.
+ */
+function positionsOf(leader: string, now: number, state: MockState) {
+  let open: ReturnType<typeof openPosition> | null = openPosition(leader, now);
+  const closed: Record<string, unknown>[] = [closedPosition(leader, now)];
+  for (const c of indexed(state)) {
+    const seq = 251 + state.committed.indexOf(c);
+    const at = new Date(state.doneAt.get(c) ?? now).toISOString();
+    if (state.plans.get(c)?.kind === "close") {
+      if (open) closed.unshift({ ...open, id: `${open.id}-closed`, state: "closed", closedAt: at, exits: [{ signalSeq: seq, at, vaults: 1, amountIn: open.holding, amountOut: "209030100" }], sold: open.holding, received: "209030100", avgExitPrice: "0.1250000", holding: "0", currentValue: "0", vaultsOpen: 0, resultPct: "3.46" });
+      open = null;
+    } else {
+      const leg = { signalSeq: seq, at, vaults: 1, amountIn: "19884000", amountOut: "166363000" };
+      open = open
+        ? { ...open, entries: [...open.entries, leg] }
+        : { ...openPosition(leader, now), id: `mock-open-xlm-${seq}`, openedAt: at, entries: [leg], spent: "19884000", bought: "166363000", holding: "166363000", currentValue: "20795375", avgEntryPrice: "0.1195200", resultPct: "4.58", vaults: 1, vaultsOpen: 1 };
+    }
+  }
+  return { open: open ? [open] : [], closed };
+}
+
+/** The leader's first open XLM trade: two entries (Signals 247 and 250), 2 vaults in it. */
+function openPosition(leader: string, now: number) {
   const entries = [
     { signalSeq: 247, at: new Date(now - 4 * 3_600_000).toISOString(), vaults: 2, amountIn: "100000000", amountOut: "836120400" },
     { signalSeq: 250, at: new Date(now - 3_600_000).toISOString(), vaults: 2, amountIn: "100000000", amountOut: "836120400" },
   ];
-  const exits = closed ? [{ signalSeq: 251, at: new Date(now).toISOString(), vaults: 1, amountIn: "836120400", amountOut: "104515050" }] : [];
   return {
     id: "mock-open-xlm",
     leader,
@@ -411,26 +605,26 @@ function openPosition(leader: string, now: number, state: MockState) {
     fundingAsset: USDC_TOKEN,
     assetDecimals: 7,
     fundingDecimals: 7,
+    poolFeeBps: 100,
     state: "open",
-    openedAt: entries[0]!.at,
+    openedAt: entries[0]!.at as string | null,
     complete: true,
     priced: true,
     spent: "200000000",
     bought: "1672240800",
-    sold: closed ? "836120400" : "0",
-    received: closed ? "104515050" : "0",
+    sold: "0",
+    received: "0",
     avgEntryPrice: "0.1196000",
-    avgExitPrice: closed ? "0.1250000" : null,
-    holding: closed ? "836120400" : "1672240800",
+    avgExitPrice: null as string | null,
+    holding: "1672240800",
     currentPrice: "0.1250000",
-    currentValue: closed ? "104515050" : "209030100",
+    currentValue: "209030100",
     resultPct: "4.51",
-    ...(closed ? { realizedPct: "4.51" } : {}),
     vaults: 2,
-    vaultsOpen: closed ? 1 : 2,
+    vaultsOpen: 2,
     exitedByWithdrawal: 0,
     entries,
-    exits,
+    exits: [] as Record<string, unknown>[],
   };
 }
 
@@ -443,6 +637,7 @@ function closedPosition(leader: string, now: number) {
     fundingAsset: USDC_TOKEN,
     assetDecimals: 7,
     fundingDecimals: 7,
+    poolFeeBps: 100,
     state: "closed",
     openedAt: new Date(now - 48 * 3_600_000).toISOString(),
     closedAt: new Date(now - 40 * 3_600_000).toISOString(),
@@ -652,7 +847,8 @@ async function followRun(h: Harness, page: Page, where: string, name: string): P
   }
   if (!(await panel.getByRole("link", { name: /^[0-9a-f]{6}…[0-9a-f]{6}/ }).count())) h.fail(where, "no link to the commit transaction");
   const outcome = await panel.getAttribute("data-outcome");
-  if (outcome === "reached-none" && !(await panel.locator('[data-testid="reached-none"]').count())) h.fail(where, "a signal that reached no vault is not called out");
+  // An entry that reached no vault is called out; a close says from its rows whether any vault still holds the asset.
+  if (outcome === "reached-none" && !(await panel.locator('[data-testid="reached-none"], [data-testid="close-verdict"]').count())) h.fail(where, "a signal that reached no vault is not called out");
   await expectOnePrimary(h, page, where);
   console.log(`  ${where}: job ${job ?? "lost"}, outcome ${outcome}, ${n} vault row(s); "${status}"`);
   await both(h, page, where, `${name}-settled`);
