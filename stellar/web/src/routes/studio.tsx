@@ -24,6 +24,7 @@ import { cardClass } from "@/components/ui/card";
 import { IS_TESTNET } from "@/lib/deployment";
 import { shortAddress } from "@/lib/format";
 import { titled } from "@/lib/meta";
+import { useMediaQuery, WIDE } from "@/lib/media";
 import { useNotebook, type SignalNote } from "@/lib/notebook";
 import { assetSymbol, POSITIONS_LIMIT, useLeaderPositions } from "@/lib/positions";
 import { cn } from "@/lib/utils";
@@ -39,13 +40,11 @@ import {
   pairPosition,
   relayFinishedTrades,
   tradeClosing,
-  useMediaQuery,
   useOpenTrades,
   usePrivateView,
   usePublish,
   useStudioLeader,
   useStudioRecord,
-  WIDE,
   type PublishInput,
 } from "@/lib/studio";
 import { useWallet } from "@/lib/wallet/context";
@@ -122,8 +121,8 @@ function GuestStudio() {
             What you get
           </h2>
           <Hint label="what you get">
-            Once connected, you also see your open trades and each signal&apos;s full details, after two wallet signatures that move no funds. Only you see
-            those.
+            Once connected, you also see your open trades and each signal&apos;s full details, after two wallet signatures that move no funds. Sigmax shows
+            those only to you.
           </Hint>
           <Badge variant="outline" className="gap-1 font-normal text-muted-foreground">
             <EyeIcon aria-hidden="true" />
@@ -325,22 +324,15 @@ function Studio({ address }: { address: string }) {
       reset();
       setClosing(null);
       setForm({ ...initialPublishInput(), base: pair.base, quote: pair.quote, kind: "close", closeAll: false, closePct: "50" });
-      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      formRef.current?.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
-      requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('[data-testid="close-pct"]')?.focus({ preventScroll: true }));
+      // A frame later: the form has rendered as a partial close, with its share field.
+      requestAnimationFrame(() => focusInForm(formRef.current, '[data-testid="close-pct"]'));
     },
     [reset],
   );
 
   /** "New signal" (phones, when the trades come first): the form, with its first control in focus (after a publish, "Publish another signal"). */
   const newSignal = useCallback(() => {
-    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    formRef.current?.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
-    requestAnimationFrame(() =>
-      formRef.current
-        ?.querySelector<HTMLElement>('[data-testid="kind-entry"]:not(:disabled), [data-testid="publish-unlock"]')
-        ?.focus({ preventScroll: true }),
-    );
+    requestAnimationFrame(() => focusInForm(formRef.current, '[data-testid="kind-entry"]:not(:disabled), [data-testid="publish-unlock"]'));
   }, []);
 
   const blocked = !wallet.networkOk
@@ -495,4 +487,20 @@ function Studio({ address }: { address: string }) {
       />
     </>
   );
+}
+
+/**
+ * Focus the form's control that `selector` names and scroll it to the middle of the screen, clear of
+ * the sticky header and of a phone's bottom dock (the form's top alone can leave it under the dock).
+ * Without that control, the form's top comes into view.
+ */
+function focusInForm(form: HTMLElement | null, selector: string) {
+  const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  const control = form?.querySelector<HTMLElement>(selector);
+  if (!control) {
+    form?.scrollIntoView({ block: "start", behavior });
+    return;
+  }
+  control.focus({ preventScroll: true });
+  control.scrollIntoView({ block: "center", behavior });
 }

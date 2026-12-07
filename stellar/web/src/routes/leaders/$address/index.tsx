@@ -241,7 +241,7 @@ function Record({ leader }: { leader: LeaderDetail }) {
           />
         </TabsContent>
         <TabsContent value="signals" className="flex flex-col gap-6">
-          {leader.recentSignals.length > 0 && (
+          {leader.recentSignals.length > 0 ? (
             <>
               <SignalStrip signals={leader.recentSignals} />
               {/* The tab's badge owns the count. */}
@@ -251,6 +251,16 @@ function Record({ leader }: { leader: LeaderDetail }) {
                 heading={leader.recentSignals.length < (leader.signalsTotal ?? leader.signals) ? "Latest signals" : "All signals"}
               />
             </>
+          ) : (
+            <EmptyState
+              title="No signals listed yet"
+              description={
+                (leader.signalsTotal ?? leader.signals) > 0
+                  ? "The index has counted this leader's signals but not listed them yet. Check again in a minute."
+                  : "This leader has not published a signal yet."
+              }
+              className="border-dashed p-8"
+            />
           )}
         </TabsContent>
         <TabsContent value="trust">

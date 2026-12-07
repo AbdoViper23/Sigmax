@@ -59,14 +59,51 @@ function NetworkPage() {
       return;
     }
     if (!hash) return;
-    const el = document.getElementById(hash);
-    if (!el) return;
-    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
-    // A frame later: a native fragment link (the live checks) ends by focusing the document, since a
-    // section is not focusable, and would undo a focus set now.
-    const frame = requestAnimationFrame(() => document.getElementById(`${hash}-title`)?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(frame);
+    const titleId = `${hash}-title`;
+    const focusTitle = () => document.getElementById(titleId)?.focus({ preventScroll: true });
+    let frame = 0;
+    let waited = 0;
+    /** Until when focus that drops to the page is given back to the heading (0: not now). */
+    let holdUntil = 0;
+    const arrive = () => {
+      const el = document.getElementById(hash);
+      // The tab's panel can render a frame or more after the page: wait for the section (about a second at most).
+      if (!el) {
+        if (++waited < 60) frame = requestAnimationFrame(arrive);
+        return;
+      }
+      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      el.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+      // A frame later: a native fragment link (the live checks) ends by focusing the document, since a
+      // section is not focusable, and would undo a focus set now.
+      frame = requestAnimationFrame(() => {
+        focusTitle();
+        holdUntil = performance.now() + 2_000;
+      });
+    };
+    arrive();
+    // On a cold load the browser scrolls to the fragment again when the page finishes loading, and
+    // that too moves focus to the document: for a short while, and until the reader clicks or types,
+    // focus that leaves the heading for nothing goes back to it.
+    const onFocusOut = (e: FocusEvent) => {
+      if ((e.target as Element | null)?.id !== titleId || e.relatedTarget !== null || performance.now() > holdUntil) return;
+      frame = requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) focusTitle();
+      });
+    };
+    const release = () => {
+      holdUntil = 0;
+    };
+    document.addEventListener("focusout", onFocusOut);
+    document.addEventListener("pointerdown", release, true);
+    document.addEventListener("keydown", release, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("focusout", onFocusOut);
+      document.removeEventListener("pointerdown", release, true);
+      document.removeEventListener("keydown", release, true);
+    };
   }, [hash, visit]);
 
   const onTab = (next: unknown) => {

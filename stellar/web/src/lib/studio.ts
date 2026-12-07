@@ -631,10 +631,6 @@ export function usePrivateView(session: Pick<Session, "status" | "start">, noteb
   return { state, step, busy, unlock };
 }
 
-// -- layout --------------------------------------------------------------------------------------
-
-export { useMediaQuery, WIDE } from "@/lib/media";
-
 // -- the publish run -----------------------------------------------------------------------------
 
 /** How often a sealed signal is posted again when the relay did not finish it. */

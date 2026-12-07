@@ -89,7 +89,7 @@ export function RecordStats({
  * The leader's recent signals with what is proven about each, and the notebook's bar above them.
  * Also where the record's states are said: loading, the relay still reading the chain, an error,
  * or the first-signal steps. The list shows 3 rows on phones and 10 on wider screens until "Show
- * all", and says "Latest N of M" whenever the relay lists fewer than all.
+ * all", and says "Latest N" whenever the relay lists fewer than all (the total is in `RecordStats`).
  */
 export function RecentSignals({
   leader,
@@ -149,7 +149,7 @@ export function RecentSignals({
         </h2>
         {partial && (
           <p className="text-sm text-muted-foreground tabular-nums" data-testid="signals-window">
-            Latest {rows.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+            Latest {rows.length.toLocaleString("en-US")}
           </p>
         )}
       </div>
