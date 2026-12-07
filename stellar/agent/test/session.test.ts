@@ -47,13 +47,15 @@ describe("SEP-53 verification", () => {
   });
 });
 
-describe("leader sessions", () => {
+describe("sessions", () => {
   it("issues an address-bound challenge and a token for its signature", () => {
     const s = sessions();
     const kp = Keypair.random();
     const c = s.challenge(kp.publicKey());
     if (!c.ok) throw new Error(c.error);
     const lines = c.value.message.split("\n");
+    // One generic first line for every account, leader or vault owner.
+    expect(CHALLENGE_HEADER).toBe("Sigmax session");
     expect(lines[0]).toBe(CHALLENGE_HEADER);
     expect(lines.slice(1, 5)).toEqual([`Address: ${kp.publicKey()}`, `Web: ${WEB}`, `Relay: ${RELAY}`, "Network: testnet"]);
     expect(lines[5]).toMatch(/^Nonce: [0-9a-f]{64}$/);
@@ -203,10 +205,36 @@ describe("session and notebook routes", () => {
     expect((await call({ method: "GET", url: `/leaders/${kp.publicKey()}/session/challenge` })).status).toBe(405);
   });
 
+  it("serves the generic session routes, and the leader routes as aliases issuing the same challenge", async () => {
+    const { s, call } = setup();
+    const kp = Keypair.random();
+    const a = kp.publicKey();
+    for (const [challenge, session] of [
+      [`/sessions/${a}/challenge`, `/sessions/${a}`],
+      [`/leaders/${a}/session/challenge`, `/leaders/${a}/session`],
+      // A challenge from one name is good at the other.
+      [`/leaders/${a}/session/challenge`, `/sessions/${a}`],
+    ] as const) {
+      const c = await call({ method: "POST", url: challenge });
+      expect(c.status).toBe(200);
+      expect(c.headers["cache-control"]).toBe("no-store");
+      const { message } = c.body as { message: string };
+      expect(message.split("\n")[0]).toBe("Sigmax session");
+      const res = await call({ method: "POST", url: session, json: { message, signature: sep53(kp, message).toString("base64") } });
+      expect(res.status).toBe(200);
+      expect(s.verify(`Bearer ${(res.body as { token: string }).token}`)).toBe(a);
+    }
+    expect((await call({ method: "GET", url: `/sessions/${a}/challenge` })).status).toBe(405);
+    expect((await call({ method: "POST", url: `/sessions/not-an-address/challenge` })).status).toBe(400);
+    // A contract address cannot sign in.
+    expect((await call({ method: "POST", url: `/sessions/CA4V3EHSYANKQZ5X54WSHZVCTAATUHQPA2OIHLU4U3GGZG6ZJM7OYI64/challenge` })).status).toBe(400);
+  });
+
   it("requires JSON on the session routes", async () => {
     const { call } = setup();
     const a = Keypair.random().publicKey();
     expect((await call({ method: "POST", url: `/leaders/${a}/session/challenge`, contentType: "text/plain" })).status).toBe(415);
+    expect((await call({ method: "POST", url: `/sessions/${a}/challenge`, contentType: "text/plain" })).status).toBe(415);
   });
 
   it("serves and stores the notebook only for its leader's session, as opaque bytes, atomically", async () => {

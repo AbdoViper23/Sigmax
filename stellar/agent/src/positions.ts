@@ -10,7 +10,10 @@
  * - Each further buy is another entry; each sell (a swap whose input is the asset) is an exit.
  * - It closes when a sell leaves the vault's holding at dust or below (`closedBy: "signal"`), or when
  *   the owner's `withdraw` does (`closedBy: "withdrawal"`; no realized result, as the asset left
- *   the vault unsold).
+ *   the vault unsold), or when that withdrawal is one the owner reported with the sale of the asset
+ *   from the wallet (`closedBy: "owner_exit"`, see `exits.ts`): the sale is the position's last exit,
+ *   `via: "wallet"`, and the result is realized with it. A reported withdrawal that leaves more
+ *   than dust adds its wallet exit and the position stays open.
  * - A sell while no position is open opens one with no entries: the vault sold asset that was
  *   deposited, or that it held before the indexed history (`complete: false`).
  * - Deposits and withdrawals of the asset while open count in `deposited` and `withdrawn`.
@@ -50,7 +53,14 @@
  * Leader position: one leader, one asset, one funding asset. It opens with the first vault
  * position the leader's signals opened while the leader had none open in the asset, takes in every
  * vault position that opens while it is open, and closes when all of them are closed. Entries and
- * exits are summed per signal (`signalSeq`) across the vaults.
+ * exits are summed per signal (`signalSeq`) across the vaults. Owners' wallet exits are not the
+ * leader's: they are left out of its exits, `sold`, `received` and results, and the vaults that
+ * left that way are counted in `exitedByOwner` (their entries stay in the leader's entries, as those
+ * of vaults that left by withdrawal do).
+ *
+ * Fees. `poolFeeBps` is the fee of the pool the position's swaps went through, from the
+ * deployment's venue list (`feeBpsOf`): every entry and exit paid it, so results include it. Null
+ * when a pool is not listed there or the swaps went through pools with different fees.
  */
 
 import { createHash } from "node:crypto";
@@ -83,8 +93,14 @@ export interface PositionEntry {
 }
 
 export interface PositionExit {
+  /** `signal`: the vault sold by a signal. `wallet`: the owner withdrew and sold from the wallet. */
+  via: "signal" | "wallet";
+  /** Null for a wallet exit, or a signal outside the indexed history. */
   signalSeq: number | null;
+  /** The sale: the vault's swap, or the owner's own swap for a wallet exit. */
   tx: string;
+  /** Wallet exits only: the withdrawal from the vault that came before the sale. */
+  withdrawTx?: string;
   at: string;
   /** Base units of the asset. */
   sold: string;
@@ -121,12 +137,17 @@ export interface PositionFigures {
   resultPct: string | null;
   /** Open with priced exits: the realized result of what was sold so far. */
   realizedPct?: string | null;
+  /** The pool fee every swap of the position paid, basis points; null when unknown (see the file comment). */
+  poolFeeBps: number | null;
 }
 
 export interface VaultPosition extends PositionFigures {
   vault: string;
-  /** Set when closed: by a sell (`signal`) or by the owner's withdrawal. */
-  closedBy?: "signal" | "withdrawal";
+  /**
+   * Set when closed: by a signal's sell (`signal`), by the owner's withdrawal (`withdrawal`), or by
+   * the owner's withdrawal and sale from the wallet (`owner_exit`).
+   */
+  closedBy?: "signal" | "withdrawal" | "owner_exit";
   entries: PositionEntry[];
   exits: PositionExit[];
   /** Base units of the asset the owner deposited while open (or held when it opened). */
@@ -151,8 +172,10 @@ export interface LeaderPosition extends PositionFigures {
   vaults: number;
   /** Of them, still open. */
   vaultsOpen: number;
-  /** Of them, closed by the owner's withdrawal. */
+  /** Of them, closed by the owner's withdrawal, the asset kept. */
   exitedByWithdrawal: number;
+  /** Of them, closed by the owner's withdrawal and sale from the wallet: not in the leader's results. */
+  exitedByOwner: number;
   /** Per signal, oldest first: `amountIn` is the funding spent, `amountOut` the asset bought. */
   entries: SignalLeg[];
   /** Per signal, oldest first: `amountIn` is the asset sold, `amountOut` the funding received. */
@@ -166,6 +189,23 @@ export interface PositionBook {
   byLeader: Map<string, LeaderPosition[]>;
   /** Ids of the swaps that belong to an open leader position. */
   openSwaps: Set<string>;
+  /** Ids of the vault positions that belong to an open leader position (open or not themselves). */
+  openMembers: Set<string>;
+  /** Withdrawal transaction -> id of the vault position open when it took the asset out. */
+  withdrawals: Map<string, string>;
+}
+
+/** An owner's verified exit, as the position model reads it (`OwnerExit` in `index-store.ts`). */
+export interface WalletExit {
+  vault: string;
+  asset: string;
+  pool: string;
+  withdrawTx: string;
+  saleTx: string;
+  /** The sale's ledger close time, ISO-8601. */
+  saleAt: string;
+  sold: string;
+  received: string;
 }
 
 export interface PositionInputs {
@@ -184,6 +224,10 @@ export interface PositionInputs {
   /** True when the indexed history covers the vault's whole life. */
   covered(vault: string): boolean;
   dustUsd?: bigint;
+  /** Owners' verified exits, matched to the indexed withdrawal of the same transaction. */
+  walletExits?: readonly WalletExit[];
+  /** A pool's fee in basis points from the deployment, or null when it is not listed. */
+  feeBpsOf?(pool: string): number | null;
 }
 
 // -- arithmetic ------------------------------------------------------------------------------
@@ -233,9 +277,15 @@ interface Working {
   received: bigint;
   deposited: bigint;
   withdrawn: bigint;
-  /** The leader's signal commitments, for the per-signal legs. */
+  /** The leader's signal commitments, for the per-signal legs ("" for a wallet exit). */
   entrySignals: string[];
   exitSignals: string[];
+  /** What the owner sold from the wallet and got for it (not in `sold` and `received`). */
+  walletSold: bigint;
+  walletReceived: bigint;
+  /** Pools of the vault's swaps, and of the owner's wallet sales. */
+  pools: Set<string>;
+  walletPools: Set<string>;
 }
 
 type Ev = { kind: "swap"; e: StoredSwap } | { kind: "transfer"; e: StoredTransfer };
@@ -264,6 +314,10 @@ export function buildPositions(o: PositionInputs): PositionBook {
     }
     return f;
   };
+
+  const wallet = new Map<string, WalletExit>();
+  for (const x of o.walletExits ?? []) wallet.set(x.withdrawTx, x);
+  const withdrawals = new Map<string, string>();
 
   const balance = new Map<string, bigint>();
   const open = new Map<string, Working>();
@@ -306,6 +360,7 @@ export function buildPositions(o: PositionInputs): PositionBook {
         currentPrice: null,
         currentValue: null,
         resultPct: null,
+        poolFeeBps: null,
       },
       openKey: id,
       closeKey: null,
@@ -320,6 +375,10 @@ export function buildPositions(o: PositionInputs): PositionBook {
       withdrawn: 0n,
       entrySignals: [],
       exitSignals: [],
+      walletSold: 0n,
+      walletReceived: 0n,
+      pools: new Set(),
+      walletPools: new Set(),
     };
     open.set(k, w);
     return w;
@@ -332,7 +391,7 @@ export function buildPositions(o: PositionInputs): PositionBook {
     return remaining * 10_000n <= peak * PEAK_DUST_BPS;
   };
 
-  const close = (w: Working, by: "signal" | "withdrawal", id: string, at: string, remaining: bigint) => {
+  const close = (w: Working, by: NonNullable<VaultPosition["closedBy"]>, id: string, at: string, remaining: bigint) => {
     w.pos.state = "closed";
     w.pos.closedBy = by;
     w.pos.closedAt = at;
@@ -369,7 +428,18 @@ export function buildPositions(o: PositionInputs): PositionBook {
       if (!w) continue;
       w.withdrawn += amount;
       w.lastAt = t.at;
-      if (isDust(after, rates.get(t.token), w.peak)) close(w, "withdrawal", t.id, t.at, after);
+      withdrawals.set(t.tx, w.pos.id);
+      const x = wallet.get(t.tx);
+      const sale = x && x.vault === t.vault && x.asset === t.token ? x : undefined;
+      if (sale) {
+        w.pos.exits.push({ via: "wallet", signalSeq: null, tx: sale.saleTx, withdrawTx: t.tx, at: sale.saleAt, sold: sale.sold, received: sale.received, exact: true });
+        w.exitSignals.push("");
+        w.walletSold += BigInt(sale.sold);
+        w.walletReceived += BigInt(sale.received);
+        w.walletPools.add(sale.pool);
+        if (sale.saleAt > w.lastAt) w.lastAt = sale.saleAt;
+      }
+      if (isDust(after, rates.get(t.token), w.peak)) close(w, sale ? "owner_exit" : "withdrawal", t.id, sale ? sale.saleAt : t.at, after);
       continue;
     }
 
@@ -401,9 +471,10 @@ export function buildPositions(o: PositionInputs): PositionBook {
       }
       balance.set(k, after);
       const received = s.tokenOut === f && out !== null ? BigInt(out) : null;
-      w.pos.exits.push({ signalSeq: seq, tx: s.tx, at: s.at, sold: s.amountIn, received: received === null ? null : received.toString(), exact: out !== null });
+      w.pos.exits.push({ via: "signal", signalSeq: seq, tx: s.tx, at: s.at, sold: s.amountIn, received: received === null ? null : received.toString(), exact: out !== null });
       w.exitSignals.push(s.signal);
       w.swapIds.push(s.id);
+      w.pools.add(s.pool);
       w.lastAt = s.at;
       if (received === null) w.pos.priced = false;
       else {
@@ -432,6 +503,7 @@ export function buildPositions(o: PositionInputs): PositionBook {
       w.pos.entries.push({ signalSeq: seq, tx: s.tx, at: s.at, spent: spent === null ? null : spent.toString(), bought: bought.toString(), exact: out !== null });
       w.entrySignals.push(s.signal);
       w.swapIds.push(s.id);
+      w.pools.add(s.pool);
       w.lastAt = s.at;
       if (spent === null || out === null) w.pos.priced = false;
       else {
@@ -458,20 +530,35 @@ export function buildPositions(o: PositionInputs): PositionBook {
   const sorted = done.sort((a, b) => (a.openKey < b.openKey ? -1 : a.openKey > b.openKey ? 1 : 0));
   for (const w of sorted) push(byVault, w.pos.vault, w.pos);
 
-  const { byLeader, openSwaps } = leaderPositions(sorted, o);
-  return { byVault, byLeader, openSwaps };
+  const { byLeader, openSwaps, openMembers } = leaderPositions(sorted, o);
+  return { byVault, byLeader, openSwaps, openMembers, withdrawals };
+}
+
+/** The one fee of `pools` in the deployment, or null when one is unlisted, they differ, or there is none. */
+function feeOf(pools: Iterable<string>, o: PositionInputs): number | null {
+  let fee: number | null = null;
+  for (const pool of pools) {
+    const f = o.feeBpsOf?.(pool) ?? null;
+    if (f === null || (fee !== null && f !== fee)) return null;
+    fee = f;
+  }
+  return fee;
 }
 
 /** Fill in the totals, prices and results of a vault position. */
 function finish(w: Working, o: PositionInputs): void {
   const p = w.pos;
+  // The vault's own figures count the owner's wallet sales: they are how this vault's trade ended.
+  const sold = w.sold + w.walletSold;
+  const received = w.received + w.walletReceived;
   p.spent = w.spent.toString();
   p.bought = w.bought.toString();
-  p.sold = w.sold.toString();
-  p.received = w.received.toString();
+  p.sold = sold.toString();
+  p.received = received.toString();
   p.deposited = w.deposited.toString();
   p.withdrawn = w.withdrawn.toString();
-  Object.assign(p, figures(p, o, w.spent, w.bought, w.sold, w.received, p.state === "open" && p.holding !== null ? BigInt(p.holding) : null));
+  p.poolFeeBps = feeOf([...w.pools, ...w.walletPools], o);
+  Object.assign(p, figures(p, o, w.spent, w.bought, sold, received, p.state === "open" && p.holding !== null ? BigInt(p.holding) : null));
   if (p.state === "closed" && p.closedBy === "withdrawal") p.resultPct = null;
 }
 
@@ -515,12 +602,16 @@ function figures(
 
 // -- leader positions ------------------------------------------------------------------------
 
-function leaderPositions(vaultPositions: Working[], o: PositionInputs): { byLeader: Map<string, LeaderPosition[]>; openSwaps: Set<string> } {
+function leaderPositions(
+  vaultPositions: Working[],
+  o: PositionInputs,
+): { byLeader: Map<string, LeaderPosition[]>; openSwaps: Set<string>; openMembers: Set<string> } {
   const groups = new Map<string, Working[]>();
   for (const w of vaultPositions) push(groups, `${w.pos.leader} ${w.pos.asset} ${w.pos.fundingAsset}`, w);
 
   const byLeader = new Map<string, LeaderPosition[]>();
   const openSwaps = new Set<string>();
+  const openMembers = new Set<string>();
   for (const list of groups.values()) {
     // Already in open-key order. A vault position joins the current cluster when it opens before
     // the cluster's last member closed (or while one is still open).
@@ -530,7 +621,12 @@ function leaderPositions(vaultPositions: Working[], o: PositionInputs): { byLead
       if (cluster.length === 0) return;
       const lp = merge(cluster, o);
       push(byLeader, lp.leader, lp);
-      if (lp.state === "open") for (const w of cluster) for (const id of w.swapIds) openSwaps.add(id);
+      if (lp.state === "open") {
+        for (const w of cluster) {
+          openMembers.add(w.pos.id);
+          for (const id of w.swapIds) openSwaps.add(id);
+        }
+      }
       cluster = [];
     };
     for (const w of list) {
@@ -545,7 +641,7 @@ function leaderPositions(vaultPositions: Working[], o: PositionInputs): { byLead
     flush();
   }
   for (const list of byLeader.values()) list.sort((a, b) => (a.openedAt ?? "").localeCompare(b.openedAt ?? "") || a.id.localeCompare(b.id));
-  return { byLeader, openSwaps };
+  return { byLeader, openSwaps, openMembers };
 }
 
 function merge(cluster: Working[], o: PositionInputs): LeaderPosition {
@@ -585,7 +681,10 @@ function merge(cluster: Working[], o: PositionInputs): LeaderPosition {
     sold += w.sold;
     received += w.received;
     w.pos.entries.forEach((e, i) => add(entries, w.entrySignals[i]!, e.signalSeq, w.pos.vault, e.at, e.spent, e.bought, e.exact));
-    w.pos.exits.forEach((e, i) => add(exits, w.exitSignals[i]!, e.signalSeq, w.pos.vault, e.at, e.sold, e.received, e.exact));
+    // The owner's wallet sales are not the leader's exits.
+    w.pos.exits.forEach((e, i) => {
+      if (e.via === "signal") add(exits, w.exitSignals[i]!, e.signalSeq, w.pos.vault, e.at, e.sold, e.received, e.exact);
+    });
     if (w.pos.state === "open" && w.pos.holding !== null) holding = (holding ?? 0n) + BigInt(w.pos.holding);
     if (w.pos.currentValue !== null) value = (value ?? 0n) + BigInt(w.pos.currentValue);
   }
@@ -610,6 +709,7 @@ function merge(cluster: Working[], o: PositionInputs): LeaderPosition {
     vaults: new Set(cluster.map((w) => w.pos.vault)).size,
     vaultsOpen: cluster.filter((w) => w.pos.state === "open").length,
     exitedByWithdrawal: cluster.filter((w) => w.pos.closedBy === "withdrawal").length,
+    exitedByOwner: cluster.filter((w) => w.pos.closedBy === "owner_exit").length,
     entries: legs(entries),
     exits: legs(exits),
     spent: spent.toString(),
@@ -622,13 +722,15 @@ function merge(cluster: Working[], o: PositionInputs): LeaderPosition {
     currentPrice: null,
     currentValue: null,
     resultPct: null,
+    poolFeeBps: feeOf(cluster.flatMap((w) => [...w.pools]), o),
   };
   Object.assign(lp, figures(lp, o, spent, bought, sold, received, state === "open" ? holding : null));
   if (state === "open") lp.currentValue = value === null ? null : value.toString();
   else {
     lp.holding = cluster.reduce((n, w) => n + BigInt(w.pos.holding ?? "0"), 0n).toString();
-    // Every vault left by withdrawal: nothing was realized.
-    if (lp.exitedByWithdrawal === lp.vaults) lp.resultPct = null;
+    // Every vault left on its owner's own (withdrawn, or sold from the wallet): the leader's
+    // signals realized nothing.
+    if (lp.exitedByWithdrawal + lp.exitedByOwner === lp.vaults) lp.resultPct = null;
   }
   return lp;
 }

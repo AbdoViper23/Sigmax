@@ -104,7 +104,7 @@ describe("indexer", () => {
     rpc.state.events.push(swapEvent({ ledger: 1_100, vault: V1, signal: SIG_B, leader: LEADER }));
     rpc.events.mockClear();
     const second = setup(rpc, chain, { file });
-    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001$/);
+    expect(await second.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes, 0 owners' exits; next ledger 1001$/);
     await catchUp(second.indexer);
 
     // One window: registry and factory, then the vaults' swaps.
@@ -409,7 +409,7 @@ describe("indexer", () => {
     rpc.state.events.push(transferEvent({ ledger: 1_050, vault: V2, kind: "withdraw", token: XLM, account: OWNER, amount: 10n }));
     rpc.events.mockClear();
     const next = setup(rpc, chain, { file, maxWindow: 300, maxRequestsPerTick: 1 });
-    expect(await next.store.load()).toMatch(/loaded 1 signals, 3 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001; migrated from schema 1, deposits and withdrawals to be back-filled; then from schema 2/);
+    expect(await next.store.load()).toMatch(/loaded 1 signals, 3 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes, 0 owners' exits; next ledger 1001; migrated from schema 1, deposits and withdrawals to be back-filled; then from schema 2.*; then from schema 3/);
     await next.snapshot.refresh();
 
     // The first tick reads one back-fill window and is not caught up: the read API keeps answering 503.
@@ -424,7 +424,7 @@ describe("indexer", () => {
     // A restart in the middle resumes the back-fill where it stopped.
     await next.indexer.stop();
     const resumed = setup(rpc, chain, { file, maxWindow: 300 });
-    expect(await resumed.store.load()).toMatch(/1 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001$/);
+    expect(await resumed.store.load()).toMatch(/1 deposits and withdrawals, 0 signals with per-vault outcomes, 0 owners' exits; next ledger 1001$/);
     expect(resumed.store.backfill).toMatchObject({ next: 462, until: 1_001 });
     await resumed.snapshot.refresh();
     await catchUp(resumed.indexer);
@@ -455,7 +455,7 @@ describe("indexer", () => {
 
     await resumed.indexer.stop();
     const saved = JSON.parse(await readFile(file, "utf-8")) as { schema: number; backfill: unknown; transfers: unknown[] };
-    expect(saved).toMatchObject({ schema: 3, backfill: null, outcomes: {} });
+    expect(saved).toMatchObject({ schema: 4, backfill: null, outcomes: {}, ownerExits: [] });
     expect(saved.transfers).toHaveLength(4);
   });
 
@@ -496,7 +496,7 @@ describe("indexer", () => {
 
     const raw = await readFile(file, "utf-8");
     expect(JSON.parse(raw)).toMatchObject({
-      schema: 3,
+      schema: 4,
       runs: { [SIG_A]: { submitted: 1, skipped: 1, failed: 0 } },
       outcomes: {
         [SIG_A]: {
@@ -558,7 +558,7 @@ describe("indexer", () => {
     await writeFile(file, JSON.stringify({ ...v2, schema: 2 }));
 
     const next = setup(rpc, chain, { file });
-    expect(await next.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes; next ledger 1001; migrated from schema 2/);
+    expect(await next.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 0 signals with per-vault outcomes, 0 owners' exits; next ledger 1001; migrated from schema 2.*; then from schema 3/);
     expect(next.store.run(SIG_A)).toEqual({ submitted: 1, skipped: 0, failed: 0 });
     expect(next.store.outcomesOf(SIG_A)).toBeUndefined();
     await catchUp(next.indexer);
@@ -572,7 +572,53 @@ describe("indexer", () => {
     // Both swaps are buys of positions still open: not listed publicly.
     expect(read.leader(LEADER).recentTrades).toEqual([]);
     await next.indexer.stop();
-    expect(JSON.parse(await readFile(file, "utf-8"))).toMatchObject({ schema: 3, outcomes: {}, runs: { [SIG_A]: { submitted: 1 } } });
+    expect(JSON.parse(await readFile(file, "utf-8"))).toMatchObject({ schema: 4, outcomes: {}, ownerExits: [], runs: { [SIG_A]: { submitted: 1 } } });
+  });
+
+  it("migrates a schema 3 file whole with no owners' exits, and keeps exits recorded after it across a restart", async () => {
+    const file = join(dir, "index.json");
+    const rpc = fakeRpc({ events: history() });
+    const chain = snapshotChain({ [V1]: { owner: OWNER, leader: LEADER }, [V2]: { owner: OWNER, leader: LEADER } });
+    const job: SignalJob = { commitment: SIG_A, receivedAt: 1, status: "done", finishedAt: 2, results: [{ vault: V1, status: "submitted", attempts: 1, at: 2 }] };
+    const first = setup(rpc, chain, { file, relay: { list: () => [job] } });
+    await catchUp(first.indexer);
+    await first.indexer.stop();
+    // The same file as the previous version wrote it: schema 3, no owners' exits.
+    const v3 = JSON.parse(await readFile(file, "utf-8")) as Record<string, unknown>;
+    delete v3.ownerExits;
+    await writeFile(file, JSON.stringify({ ...v3, schema: 3 }));
+
+    const next = setup(rpc, chain, { file });
+    expect(await next.store.load()).toMatch(/loaded 1 signals, 2 vaults, 2 swaps, 0 deposits and withdrawals, 1 signals with per-vault outcomes, 0 owners' exits; next ledger 1001; migrated from schema 3/);
+    expect(next.store.outcomesOf(SIG_A)).toEqual({ [V1]: { status: "copied", reason: null, at: new Date(2).toISOString() } });
+    expect(next.store.ownerExits).toEqual([]);
+    const exit = {
+      vault: V1,
+      owner: OWNER,
+      asset: XLM,
+      fundingAsset: USDC,
+      pool: "CPOOL",
+      withdrawTx: "a".repeat(64),
+      withdrawLedger: 1_000,
+      withdrawAt: new Date(1_000).toISOString(),
+      withdrawn: "5",
+      saleTx: "b".repeat(64),
+      saleLedger: 1_001,
+      saleAt: new Date(6_000).toISOString(),
+      sold: "5",
+      received: "1",
+      recordedAt: new Date(7_000).toISOString(),
+    };
+    expect(next.store.addOwnerExit(exit)).toBe(exit);
+    // Each transaction backs one exit: either hash again gives the kept record back.
+    expect(next.store.addOwnerExit({ ...exit, saleTx: "c".repeat(64) })).toBe(exit);
+    expect(next.store.addOwnerExit({ ...exit, withdrawTx: "d".repeat(64) })).toBe(exit);
+    await next.store.save();
+    expect(JSON.parse(await readFile(file, "utf-8"))).toMatchObject({ schema: 4, ownerExits: [exit] });
+
+    const third = setup(rpc, chain, { file });
+    expect(await third.store.load()).toMatch(/1 owners' exits; next ledger 1001$/);
+    expect(third.store.ownerExits).toEqual([exit]);
   });
 
   it("keeps only the newest events when a list is full, without losing the totals", async () => {

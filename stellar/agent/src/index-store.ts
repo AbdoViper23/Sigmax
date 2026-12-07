@@ -22,6 +22,12 @@
  * Schema 3 added per-vault outcomes (`outcomes`): for each signal this relay ran, each vault's
  * status and reason code (`outcomes.ts`), never the reason's text. A schema 1 or 2 file is kept
  * whole and migrated with no outcomes: signals run before then simply have none.
+ *
+ * Schema 4 added the owners' exits (`ownerExits`): a vault owner's withdrawal of a trade's asset and
+ * the sale of it from the owner's wallet, as `exits.ts` verified both on-chain. They are not events
+ * the indexer reads (the sale is the owner's own swap, outside the vault), so they cannot be read
+ * again: they are kept apart from the event lists, the newest 25,000 (`maxOwnerExits`). An older
+ * file is migrated with none.
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -29,8 +35,8 @@ import { basename, dirname, join } from "node:path";
 
 import type { OutcomeStatus, ReasonCode } from "./outcomes.js";
 
-/** Bumped when the file's shape changes. A schema 1 or 2 file is migrated; a file of any other version is ignored. */
-export const STORE_SCHEMA = 3;
+/** Bumped when the file's shape changes. A schema 1, 2 or 3 file is migrated; a file of any other version is ignored. */
+export const STORE_SCHEMA = 4;
 
 export interface StoredSignal {
   /** `getEvents` id: TOID and event index, fixed width, ascending in ledger order. */
@@ -132,6 +138,36 @@ export interface StoredOutcome {
   at: string;
 }
 
+/**
+ * A vault owner's exit from a trade, verified on-chain (`exits.ts`): the owner's `withdraw` of the
+ * asset from the vault, then the owner's sale of it through the vault's allowlisted pool for the
+ * vault's funding asset, from the owner's wallet. Amounts are base-unit integer strings.
+ */
+export interface OwnerExit {
+  vault: string;
+  /** The vault's owner who withdrew and sold (the withdrawal's `to` and the sale's `user`). */
+  owner: string;
+  asset: string;
+  fundingAsset: string;
+  /** The allowlisted pool the sale went through. */
+  pool: string;
+  withdrawTx: string;
+  withdrawLedger: number;
+  /** Close time of the withdrawal's ledger, ISO-8601. */
+  withdrawAt: string;
+  /** Base units of `asset` the withdrawal took out. */
+  withdrawn: string;
+  saleTx: string;
+  saleLedger: number;
+  saleAt: string;
+  /** Base units of `asset` the sale sold, at most `withdrawn`. */
+  sold: string;
+  /** Base units of `fundingAsset` the pool paid the owner. */
+  received: string;
+  /** When the relay recorded it, ISO-8601. */
+  recordedAt: string;
+}
+
 export interface StoreStamp {
   network: string;
   signalRegistry: string;
@@ -164,6 +200,8 @@ interface StoreFile extends StoreStamp {
   runs: Record<string, RunCounts>;
   /** Commitment -> vault -> outcome, for signals in `signals` this relay ran (schema 3). */
   outcomes: Record<string, Record<string, StoredOutcome>>;
+  /** Owners' verified exits, oldest recorded first (schema 4). */
+  ownerExits: OwnerExit[];
   gaps: Gap[];
 }
 
@@ -172,6 +210,7 @@ export interface StoreLimits {
   maxVaults?: number;
   maxSwaps?: number;
   maxTransfers?: number;
+  maxOwnerExits?: number;
 }
 
 const MAX_GAPS = 50;
@@ -188,6 +227,7 @@ export class IndexStore {
   private readonly maxVaults: number;
   private readonly maxSwaps: number;
   private readonly maxTransfers: number;
+  private readonly maxOwnerExits: number;
 
   constructor(
     private readonly stamp: StoreStamp,
@@ -199,6 +239,7 @@ export class IndexStore {
     this.maxVaults = limits.maxVaults ?? 10_000;
     this.maxSwaps = limits.maxSwaps ?? 25_000;
     this.maxTransfers = limits.maxTransfers ?? 25_000;
+    this.maxOwnerExits = limits.maxOwnerExits ?? 25_000;
   }
 
   /**
@@ -221,7 +262,7 @@ export class IndexStore {
       return "data file is not JSON; starting fresh";
     }
     if (
-      (parsed.schema !== STORE_SCHEMA && parsed.schema !== 1 && parsed.schema !== 2) ||
+      (parsed.schema !== STORE_SCHEMA && parsed.schema !== 1 && parsed.schema !== 2 && parsed.schema !== 3) ||
       parsed.network !== this.stamp.network ||
       parsed.signalRegistry !== this.stamp.signalRegistry ||
       parsed.vaultFactory !== this.stamp.vaultFactory
@@ -245,8 +286,13 @@ export class IndexStore {
     }
     if (parsed.schema === 2) {
       // Schema 2 had no per-vault outcomes: keep everything; signals run before have none.
-      parsed = { ...parsed, schema: STORE_SCHEMA, outcomes: {} };
+      parsed = { ...parsed, schema: 3, outcomes: {} };
       migrated += `${migrated ? "; then" : "; migrated"} from schema 2, per-vault outcomes kept from now on`;
+    }
+    if (parsed.schema === 3) {
+      // Schema 3 had no owners' exits: keep everything; none was recorded before.
+      parsed = { ...parsed, schema: STORE_SCHEMA, ownerExits: [] };
+      migrated += `${migrated ? "; then" : "; migrated"} from schema 3, owners' exits kept from now on`;
     }
     this.data = { ...empty(this.stamp), ...parsed };
     this.ids = new Set([...this.data.signals, ...this.data.vaults, ...this.data.swaps, ...this.data.transfers].map((e) => e.id));
@@ -254,7 +300,8 @@ export class IndexStore {
     if (migrated) this.dirty = true;
     return (
       `loaded ${this.data.signals.length} signals, ${this.data.vaults.length} vaults, ${this.data.swaps.length} swaps, ` +
-      `${this.data.transfers.length} deposits and withdrawals, ${Object.keys(this.data.outcomes).length} signals with per-vault outcomes; ` +
+      `${this.data.transfers.length} deposits and withdrawals, ${Object.keys(this.data.outcomes).length} signals with per-vault outcomes, ` +
+      `${this.data.ownerExits.length} owners' exits; ` +
       `next ledger ${this.data.nextLedger}${migrated}`
     );
   }
@@ -484,6 +531,25 @@ export class IndexStore {
     this.touch();
   }
 
+  /**
+   * Keep an owner's verified exit. Returns the record already kept for its withdrawal or its sale,
+   * if any (each transaction backs one exit only), else stores `e` and returns it.
+   */
+  addOwnerExit(e: OwnerExit): OwnerExit {
+    const kept = this.ownerExitOf(e.withdrawTx, e.saleTx);
+    if (kept) return kept;
+    this.data.ownerExits.push(e);
+    const over = this.data.ownerExits.length - this.maxOwnerExits;
+    if (over > 0) this.data.ownerExits.splice(0, over);
+    this.touch();
+    return e;
+  }
+
+  /** The kept exit whose withdrawal is `withdrawTx` or whose sale is `saleTx`, if any. */
+  ownerExitOf(withdrawTx: string, saleTx: string): OwnerExit | undefined {
+    return this.data.ownerExits.find((x) => x.withdrawTx === withdrawTx || x.saleTx === saleTx || x.withdrawTx === saleTx || x.saleTx === withdrawTx);
+  }
+
   // -- reads -------------------------------------------------------------------------------
 
   get signals(): readonly StoredSignal[] {
@@ -514,6 +580,11 @@ export class IndexStore {
   /** Each vault's outcome of a signal this relay ran; undefined when none is kept. */
   outcomesOf(commitment: string): Readonly<Record<string, StoredOutcome>> | undefined {
     return this.data.outcomes[commitment];
+  }
+
+  /** Owners' verified exits, oldest recorded first. */
+  get ownerExits(): readonly OwnerExit[] {
+    return this.data.ownerExits;
   }
 
   /** Every kept outcome, by commitment then vault. */
@@ -584,6 +655,7 @@ function empty(stamp: StoreStamp): StoreFile {
     signalsByLeader: {},
     runs: {},
     outcomes: {},
+    ownerExits: [],
     gaps: [],
   };
 }

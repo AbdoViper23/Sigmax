@@ -119,40 +119,45 @@ export function maskCode<T extends ReasonCode | null>(code: T, copied: boolean):
   return !copied && code !== null && MASKED_WITHOUT_COPY.has(code) ? "other" : code;
 }
 
-/** A vault's result as `GET /signals` serves it: the reason is a code, never the text. */
+/** A vault's result as `GET /signals` serves it to the job's leader: the reason is a code, never the text. */
 export type PublicVaultResult = Omit<VaultResult, "reason"> & { reason: ReasonCode | null };
+
+/** A vault's result as served to anyone but the job's leader: no vault, nothing of the trade. */
+export interface AnonymousVaultResult {
+  status: VaultResult["status"];
+  reason: ReasonCode | null;
+}
 
 /** A job's fan-out as served: plan skips counted by code; per-pool budgets only to the job's leader. */
 export type PublicFanOut = Omit<FanOut, "planSkips"> & { planSkips: Partial<Record<ReasonCode, number>> };
 
-export type PublicSignalJob = Omit<SignalJob, "results" | "fanOut"> & { results: PublicVaultResult[]; fanOut?: PublicFanOut };
+export type PublicSignalJob = Omit<SignalJob, "results" | "fanOut"> & { results: PublicVaultResult[] | AnonymousVaultResult[]; fanOut?: PublicFanOut };
 
 /** Job errors that name nothing of the signal (`relay.ts`). */
 const SAFE_ERRORS: ReadonlySet<string> = new Set([CIPHERTEXT_MISMATCH, "commitment never appeared in the Signal Registry"]);
 
-/** What a vault's result keeps for anyone but the job's leader: nothing that names the trade. */
-const ANYONE: readonly (keyof VaultResult)[] = ["vault", "status", "attempts", "order", "channel", "at"];
+const STATUS_ORDER: Record<VaultResult["status"], number> = { submitted: 0, skipped: 1, failed: 2 };
 
 /**
  * A job as the HTTP API serves it. Every vault's `reason` is its code (null for a submitted swap),
  * masked while no vault of the job has copied; the raw texts stay in the relay's log. The plan's
  * skips are counted by code the same way.
  *
- * `own` is true only for the job's leader (its session token, `session.ts`). For anyone else each
- * result drops what names the trade: the tokens, amounts, transaction and ledger; and the plan's
- * per-pool budgets (they name the pool) are left out. A copied entry is an open position until its
- * close, and Sigmax does not surface a leader's open positions to others (the swap itself is public
- * on-chain; finished trades are served by the positions routes).
+ * `own` is true only for the job's leader (its session token, `session.ts`). Anyone else gets each
+ * result's `status` and `reason` code only, sorted by status then code, so neither a field nor the
+ * order names a vault: a vault that copied a signal holds the trade's asset until the close, and a
+ * vault's address leads to its trades. The plan's per-pool budgets (they name the pool) are left
+ * out too. Sigmax does not surface a leader's open positions to others, at the leader level or the
+ * vault level (the swaps themselves are public on-chain; finished trades are served by the
+ * positions routes).
  */
 export function publicJob(job: SignalJob, own = false): PublicSignalJob {
   const copied = job.results.some((r) => r.status === "submitted");
-  const results = job.results.map((r): PublicVaultResult => {
-    const reason = maskCode(outcomeOf(r).reason, copied);
-    if (own) return { ...r, reason };
-    const kept: Partial<VaultResult> = {};
-    for (const k of ANYONE) if (r[k] !== undefined) (kept as Record<string, unknown>)[k] = r[k];
-    return { ...(kept as Pick<VaultResult, "vault" | "status" | "attempts">), reason };
-  });
+  const results = own
+    ? job.results.map((r): PublicVaultResult => ({ ...r, reason: maskCode(outcomeOf(r).reason, copied) }))
+    : job.results
+        .map((r): AnonymousVaultResult => ({ status: r.status, reason: maskCode(outcomeOf(r).reason, copied) }))
+        .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || (a.reason ?? "").localeCompare(b.reason ?? ""));
   const { fanOut, ...rest } = job;
   const out: PublicSignalJob = { ...rest, results };
   // A run's error is the relay's or the enclave's text, which can name an asset: only fixed texts

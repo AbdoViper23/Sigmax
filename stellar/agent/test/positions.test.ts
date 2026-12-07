@@ -130,7 +130,22 @@ describe("vault positions", () => {
       currentValue: null,
     });
     expect(p!.entries).toEqual([{ signalSeq: 1, tx: expect.any(String), at: p!.openedAt, spent: (100n * U).toString(), bought: (400n * U).toString(), exact: true }]);
-    expect(p!.exits).toEqual([{ signalSeq: 2, tx: expect.any(String), at: p!.closedAt, sold: (400n * U).toString(), received: (110n * U).toString(), exact: true }]);
+    expect(p!.exits).toEqual([{ via: "signal", signalSeq: 2, tx: expect.any(String), at: p!.closedAt, sold: (400n * U).toString(), received: (110n * U).toString(), exact: true }]);
+    // No fee table: the pool's fee is unknown.
+    expect(p!.poolFeeBps).toBeNull();
+  });
+
+  it("carries the pool fee of the position's swaps from the deployment's venues", () => {
+    const fees = (pool: string) => (pool === contractId(90) ? 100 : pool === contractId(91) ? 30 : null);
+    const events = [buy(VA, 1, 100n * U, 400n * U), sell(VA, 2, 400n * U, 110n * U)];
+    const book = buildPositions(inputs(events, { feeBpsOf: fees }));
+    expect(book.byVault.get(VA)![0]!.poolFeeBps).toBe(100);
+    expect(book.byLeader.get(LEADER)![0]!.poolFeeBps).toBe(100);
+    // Swaps through pools with different fees, or a pool the deployment does not list: unknown.
+    const other = { ...sell(VA, 2, 400n * U, 110n * U), pool: contractId(91) };
+    expect(buildPositions(inputs([events[0]!, other], { feeBpsOf: fees })).byVault.get(VA)![0]!.poolFeeBps).toBeNull();
+    const unlisted = { ...sell(VA, 2, 400n * U, 110n * U), pool: contractId(92) };
+    expect(buildPositions(inputs([events[0]!, unlisted], { feeBpsOf: fees })).byVault.get(VA)![0]!.poolFeeBps).toBeNull();
   });
 
   it("matches the live Testnet vault: two entries, one full close, -1.99%", () => {
@@ -218,6 +233,92 @@ describe("vault positions", () => {
     // The snapshot was read before the buy and shows 0.
     const [p] = vaultPositions(inputs(events, { snapAt: Date.parse(at(1)), balances: { [VA]: 0n } }));
     expect(p).toMatchObject({ state: "open", holding: (400n * U).toString() });
+  });
+});
+
+describe("owners' exits (withdraw, then sell from the wallet)", () => {
+  /** The owner's verified sale of what `w` withdrew: `sold` of it for `received` USDC. */
+  const saleOf = (w: StoredTransfer, sold: bigint, received: bigint, vault = VA) => ({
+    vault,
+    asset: w.token,
+    pool: contractId(90),
+    withdrawTx: w.tx,
+    saleTx: `sale-of-${w.tx}`,
+    saleAt: at(w.ledger + 1),
+    sold: sold.toString(),
+    received: received.toString(),
+  });
+
+  it("ends the position as an owner exit with the wallet sale as its last exit and a realized result", () => {
+    const b = buy(VA, 1, 100n * U, 400n * U);
+    const w = transfer(VA, "withdraw", XLM, 400n * U);
+    const book = buildPositions(inputs([b, w], { walletExits: [saleOf(w, 400n * U, 99n * U)], feeBpsOf: () => 100 }));
+    const [p] = book.byVault.get(VA)!;
+    expect(p).toMatchObject({
+      state: "closed",
+      closedBy: "owner_exit",
+      closedAt: at(w.ledger + 1),
+      withdrawn: (400n * U).toString(),
+      sold: (400n * U).toString(),
+      received: (99n * U).toString(),
+      avgExitPrice: "0.2475000",
+      resultPct: "-1.00",
+      poolFeeBps: 100,
+    });
+    expect(p!.exits).toEqual([{ via: "wallet", signalSeq: null, tx: `sale-of-${w.tx}`, withdrawTx: w.tx, at: at(w.ledger + 1), sold: (400n * U).toString(), received: (99n * U).toString(), exact: true }]);
+    expect(book.withdrawals.get(w.tx)).toBe(p!.id);
+    // The same withdrawal without a reported sale: the asset was kept.
+    const [kept] = vaultPositions(inputs([b, w]));
+    expect(kept).toMatchObject({ closedBy: "withdrawal", resultPct: null, sold: "0" });
+    expect(kept!.exits).toEqual([]);
+  });
+
+  it("keeps a wallet sale of part of a withdrawal: it realizes only what was sold", () => {
+    const b = buy(VA, 1, 100n * U, 400n * U);
+    const w = transfer(VA, "withdraw", XLM, 400n * U);
+    const [p] = vaultPositions(inputs([b, w], { walletExits: [saleOf(w, 200n * U, 55n * U)] }));
+    expect(p).toMatchObject({ closedBy: "owner_exit", sold: (200n * U).toString(), received: (55n * U).toString(), resultPct: "10.00" });
+  });
+
+  it("adds a wallet exit to a position a partial withdrawal leaves open", () => {
+    const b = buy(VA, 1, 100n * U, 400n * U);
+    const w = transfer(VA, "withdraw", XLM, 100n * U);
+    const [p] = vaultPositions(inputs([b, w], { walletExits: [saleOf(w, 100n * U, 30n * U)], balances: { [VA]: 300n * U } }));
+    expect(p).toMatchObject({ state: "open", sold: (100n * U).toString(), received: (30n * U).toString(), realizedPct: "20.00" });
+    expect(p!.exits.map((e) => e.via)).toEqual(["wallet"]);
+  });
+
+  it("ignores a reported sale whose withdrawal is of another vault or asset", () => {
+    const b = buy(VA, 1, 100n * U, 400n * U);
+    const w = transfer(VA, "withdraw", XLM, 400n * U);
+    const [p] = vaultPositions(inputs([b, w], { walletExits: [saleOf(w, 400n * U, 99n * U, VB)] }));
+    expect(p).toMatchObject({ closedBy: "withdrawal" });
+  });
+
+  it("leaves owners' exits out of the leader's results and counts them apart", () => {
+    // Both vaults buy 400 XLM for 100 USDC. VA's owner exits from the wallet at 99; VB sells by signal at 120.
+    const a1 = buy(VA, 1, 100n * U, 400n * U);
+    const b1 = buy(VB, 1, 100n * U, 400n * U);
+    const wa = transfer(VA, "withdraw", XLM, 400n * U);
+    const exits = [saleOf(wa, 400n * U, 99n * U)];
+    const open = buildPositions(inputs([a1, b1, wa], { walletExits: exits, balances: { [VB]: 400n * U } }));
+    const [lp] = open.byLeader.get(LEADER)!;
+    expect(lp).toMatchObject({ state: "open", vaults: 2, vaultsOpen: 1, exitedByOwner: 1, exitedByWithdrawal: 0, sold: "0", received: "0", exits: [] });
+    expect(lp).not.toHaveProperty("realizedPct");
+    // The owner-exited vault belongs to an open leader position.
+    expect(open.openMembers.has(open.byVault.get(VA)![0]!.id)).toBe(true);
+
+    const b2 = sell(VB, 2, 400n * U, 120n * U);
+    const done = buildPositions(inputs([a1, b1, wa, b2], { walletExits: exits }));
+    const [closed] = done.byLeader.get(LEADER)!;
+    expect(closed).toMatchObject({ state: "closed", exitedByOwner: 1, sold: (400n * U).toString(), received: (120n * U).toString(), resultPct: "20.00" });
+    expect(closed!.exits.map((e) => [e.signalSeq, e.vaults])).toEqual([[2, 1]]);
+    expect(done.openMembers.size).toBe(0);
+
+    // Every vault left on its owner's own: the leader's signals realized nothing.
+    const wb = transfer(VB, "withdraw", XLM, 400n * U);
+    const none = buildPositions(inputs([a1, b1, wa, wb], { walletExits: exits }));
+    expect(none.byLeader.get(LEADER)![0]).toMatchObject({ state: "closed", exitedByOwner: 1, exitedByWithdrawal: 1, resultPct: null });
   });
 });
 

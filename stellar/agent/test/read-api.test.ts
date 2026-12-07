@@ -1,10 +1,11 @@
-import { Keypair, nativeToScVal } from "@stellar/stellar-sdk";
+import { Keypair, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 
 import { createApi, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
 import { Indexer } from "../src/indexer.js";
 import { IdentityVerifier } from "../src/identity.js";
+import { OwnerLookup } from "../src/owners.js";
 import {
   ReadApi,
   type LeaderDetail,
@@ -20,7 +21,7 @@ import { Sessions } from "../src/session.js";
 import { SharePages } from "../src/share.js";
 import type { RawEvent } from "../src/indexer.js";
 import type { SignalJob } from "../src/relay.js";
-import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER, USDC, XLM } from "./fakes.js";
+import { contractId, DEPLOYMENT, LEADER, OTHER_LEADER, POOL, USDC, XLM } from "./fakes.js";
 import {
   at,
   fakeRpc,
@@ -36,8 +37,11 @@ import {
 } from "./index-fakes.js";
 import { signIn } from "./session-fakes.js";
 
-const ALICE = "GBEFRRTN7A5C47S243CK4FHBHOXNNMZECPBGJABMEOSFHSIPWPXDYE3H";
-const BOB = "GB4V3MKXUF2MVNV3D3UKYE6YSG5TZ6D35GYXHLR6CAFGCXEC5LFMI3D5";
+/** Vault owners, with keys: they sign in for their vaults' owner-only routes. */
+const ALICE_KP = Keypair.random();
+const BOB_KP = Keypair.random();
+const ALICE = ALICE_KP.publicKey();
+const BOB = BOB_KP.publicKey();
 /** A leader with signals and no followers. */
 const LONER = "GAAA4X5NKXYJCXSBFPBGSBJZAXJC6YOTEGKE6XND2EEFLVINP3WZKYNN";
 const [V1, V2, V3, LATE] = [contractId(11), contractId(12), contractId(13), contractId(14)];
@@ -107,10 +111,14 @@ function world(
     while (await indexer.tick());
     await snapshot.refresh(store.signals.map((s) => s.leader));
   };
-  return { rpc, chain, store, snapshot, indexer, read, sync, vaults: vaults as Record<string, ChainVault>, jobs };
+  const sessions = new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" });
+  return { rpc, chain, store, snapshot, indexer, read, sync, sessions, vaults: vaults as Record<string, ChainVault>, jobs };
 }
 
-function api(read: ReadApi, perMinute = 300) {
+/** `Authorization` for `kp`'s session. */
+const bearer = async (sessions: Sessions, kp: Keypair) => ({ authorization: `Bearer ${await signIn(sessions, kp)}` });
+
+function api(read: ReadApi, perMinute = 300, sessions?: Sessions) {
   const handler = createApi({
     relay: { accept: vi.fn(), get: vi.fn(), list: vi.fn(() => []) },
     health: async () => ({ ok: true }),
@@ -118,6 +126,7 @@ function api(read: ReadApi, perMinute = 300) {
     rateLimit: new RateLimiter(2),
     read,
     readRateLimit: new RateLimiter(perMinute),
+    sessions,
   });
   return (url: string, req: Partial<ApiRequest> = {}) =>
     handler({ method: "GET", url, ip: "203.0.113.7", body: async () => "", ...req });
@@ -305,16 +314,21 @@ describe("read API", () => {
     expect(w.read.leaders().find((l) => l.address === OTHER_LEADER)).toBeUndefined();
   });
 
-  it("shows one vault's copied trades, and refuses addresses that are not factory vaults", async () => {
+  it("shows one vault's copied trades, those of open trades to its owner only, and refuses addresses that are not factory vaults", async () => {
     const w = world();
     await w.sync();
-    const get = api(w.read);
-    const res = await get(`/vaults/${V1}/activity`);
+    const get = api(w.read, 300, w.sessions);
+    // Both buys are of a trade still open: only the vault's owner sees them.
+    const guest = await get(`/vaults/${V1}/activity`);
+    expect(guest).toMatchObject({ status: 200, body: [] });
+    const res = await get(`/vaults/${V1}/activity`, await bearer(w.sessions, ALICE_KP));
     expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
     expect((res.body as Trade[]).map((t) => [t.signal, t.tx])).toEqual([
       [SIG_B, "t3"],
       [SIG_A, "t1"],
     ]);
+    expect((await get(`/vaults/${V1}/activity`, await bearer(w.sessions, BOB_KP))).body).toEqual([]);
     expect((await get(`/vaults/${V3}/activity`)).body).toEqual([]);
     expect((await get(`/vaults/${contractId(77)}/activity`)).status).toBe(404);
     expect((await get(`/vaults/${ALICE}/activity`)).status).toBe(400);
@@ -501,18 +515,23 @@ describe("read API: outcomes, reasons and completeness", () => {
     const w = world({ jobs: jobs() });
     await w.sync();
     w.jobs.clear();
-    const get = api(w.read);
-    expect((await get(`/vaults/${V2}/outcomes`)).body).toEqual([
+    const get = api(w.read, 300, w.sessions);
+    const bob = await bearer(w.sessions, BOB_KP);
+    const alice = await bearer(w.sessions, ALICE_KP);
+    // The vault's owner only: 401 for a guest and for anyone else.
+    expect((await get(`/vaults/${V2}/outcomes`)).status).toBe(401);
+    expect((await get(`/vaults/${V2}/outcomes`, alice)).status).toBe(401);
+    expect((await get(`/vaults/${V2}/outcomes`, bob)).body).toEqual([
       { signal: SIG_B, signalSeq: 2, status: "skipped", reason: "unsupported", at: new Date(T2 + 1_000).toISOString() },
       { signal: SIG_A, signalSeq: 1, status: "copied", reason: null, at: new Date(T1 + 1_000).toISOString() },
     ]);
-    expect((await get(`/vaults/${V3}/outcomes`)).body).toEqual([
+    expect((await get(`/vaults/${V3}/outcomes`, alice)).body).toEqual([
       { signal: SIG_B, signalSeq: 2, status: "failed", reason: "other", at: new Date(T2 + 2_000).toISOString() },
     ]);
     // The signal summary reads the same kept outcomes.
     expect(w.read.leader(LEADER).recentSignals[0]!.reasons).toEqual({ unsupported: 1, other: 1 });
     // Never the relay's or the enclave's text.
-    const all = JSON.stringify([(await get(`/leaders/${LEADER}`)).body, (await get(`/vaults/${V2}/outcomes`)).body, (await get(`/vaults/${V3}/outcomes`)).body]);
+    const all = JSON.stringify([(await get(`/leaders/${LEADER}`)).body, (await get(`/vaults/${V2}/outcomes`, bob)).body, (await get(`/vaults/${V3}/outcomes`, alice)).body]);
     expect(all).not.toMatch(/vault policy|XLM is|trapped|0\.1234/);
   });
 
@@ -521,12 +540,14 @@ describe("read API: outcomes, reasons and completeness", () => {
     await w.sync();
     const capped = new ReadApi({ store: w.store, snapshot: w.snapshot, indexer: w.indexer, vaultOutcomes: 1 });
     expect(capped.outcomes(V1).map((o) => o.signal)).toEqual([SIG_B]);
-    const get = api(w.read);
-    expect((await get(`/vaults/${LATE}/outcomes`)).status).toBe(404);
+    const get = api(w.read, 300, w.sessions);
+    const alice = await bearer(w.sessions, ALICE_KP);
+    expect((await get(`/vaults/${LATE}/outcomes`)).status).toBe(401);
+    expect((await get(`/vaults/${LATE}/outcomes`, alice)).status).toBe(404);
     expect((await get("/vaults/nope/outcomes")).status).toBe(400);
     const fresh = world();
     await fresh.sync();
-    expect((await api(fresh.read)(`/vaults/${V1}/outcomes`)).body).toEqual([]);
+    expect((await api(fresh.read, 300, fresh.sessions)(`/vaults/${V1}/outcomes`, await bearer(fresh.sessions, ALICE_KP))).body).toEqual([]);
   });
 
   it("gives every trade its signal's seq, null for a signal outside the indexed history", async () => {
@@ -595,12 +616,14 @@ describe("read API: masking while a signal has no copy", () => {
   it("serves no_balance and unsupported as other in reasons and in a vault's outcomes, from the job and from the kept data", async () => {
     const w = world({ jobs: [zeroCopy()] });
     await w.sync();
-    const get = api(w.read);
+    const get = api(w.read, 300, w.sessions);
+    const alice = await bearer(w.sessions, ALICE_KP);
+    const bob = await bearer(w.sessions, BOB_KP);
     const reasons = () => w.read.leader(LONER).recentSignals.find((s) => s.commitment === SIG_C)!.reasons;
     expect(reasons()).toEqual({ other: 2, paused: 1 });
-    expect((await get(`/vaults/${V1}/outcomes`)).body).toEqual([{ signal: SIG_C, signalSeq: 1, status: "skipped", reason: "other", at: new Date(T).toISOString() }]);
-    expect(((await get(`/vaults/${V2}/outcomes`)).body as { reason: string }[])[0]!.reason).toBe("other");
-    expect(((await get(`/vaults/${V3}/outcomes`)).body as { reason: string }[])[0]!.reason).toBe("paused");
+    expect((await get(`/vaults/${V1}/outcomes`, alice)).body).toEqual([{ signal: SIG_C, signalSeq: 1, status: "skipped", reason: "other", at: new Date(T).toISOString() }]);
+    expect(((await get(`/vaults/${V2}/outcomes`, bob)).body as { reason: string }[])[0]!.reason).toBe("other");
+    expect(((await get(`/vaults/${V3}/outcomes`, alice)).body as { reason: string }[])[0]!.reason).toBe("paused");
     w.jobs.clear();
     expect(reasons()).toEqual({ other: 2, paused: 1 });
     // The true codes are what is kept.
@@ -626,8 +649,15 @@ describe("positions: access and no leak of a leader's open positions", () => {
   const [SIG1, SIG2, SIG3, SIG4] = ["01", "02", "03", "04"].map((b) => b.repeat(32)) as [string, string, string, string];
   /** Transactions of the open position: none may show at the leader level to anyone but the leader. */
   const OPEN_TXS = ["open-buy-v1", "open-buy-v2", "open-partial-v1"];
+  const V2_WITHDRAW = "v2-withdraws-its-xlm";
+  const V2_SALE = "v2-owner-sells-from-the-wallet";
 
-  async function leaderWorld() {
+  /**
+   * `v2Left`: V2's owner takes its 400 XLM of the open trade out (ledger 650), unsold
+   * (`withdrawal`) or sold from the wallet (`owner_exit`), while V1 is still in it: V2's own
+   * position is then closed, inside a leader position that is still open.
+   */
+  async function leaderWorld(o: { v2Left?: "withdrawal" | "owner_exit" } = {}) {
     const kp = Keypair.random();
     const K = kp.publicKey();
     const buyOf = (ledger: number, n: number, vault: string, signal: string, tx: string) =>
@@ -650,6 +680,7 @@ describe("positions: access and no leak of a leader's open positions", () => {
       buyOf(501, 1, V2, SIG3, OPEN_TXS[1]!),
       signalEvent({ ledger: 600, leader: K, commitment: SIG4, seq: 4 }),
       sellOf(601, 0, V1, SIG4, OPEN_TXS[2]!, 100n * UNIT),
+      ...(o.v2Left ? [transferEvent({ ledger: 650, vault: V2, kind: "withdraw", token: XLM, account: BOB, amount: 400n * UNIT, tx: V2_WITHDRAW })] : []),
     ];
     const rpc = fakeRpc({ events });
     // Every swap filled: a buy 400 XLM, a sell 0.3 USDC per XLM.
@@ -657,8 +688,30 @@ describe("positions: access and no leak of a leader's open positions", () => {
     for (const tx of ["done-buy-v1", "done-buy-v2", OPEN_TXS[0]!, OPEN_TXS[1]!]) rpc.state.txs.set(tx, fill(400n * UNIT));
     for (const tx of ["done-sell-v1", "done-sell-v2"]) rpc.state.txs.set(tx, fill(120n * UNIT));
     rpc.state.txs.set(OPEN_TXS[2]!, fill(30n * UNIT));
-    const chain = snapshotChain({ [V1]: { owner: ALICE, leader: K, usdc: 30n * UNIT, xlm: 300n * UNIT }, [V2]: { owner: BOB, leader: K, xlm: 400n * UNIT } }, { [K]: 4 });
+    const chain = snapshotChain(
+      { [V1]: { owner: ALICE, leader: K, usdc: 30n * UNIT, xlm: 300n * UNIT }, [V2]: { owner: BOB, leader: K, xlm: o.v2Left ? 0n : 400n * UNIT } },
+      { [K]: 4 },
+    );
     const store = newStore();
+    if (o.v2Left === "owner_exit") {
+      store.addOwnerExit({
+        vault: V2,
+        owner: BOB,
+        asset: XLM,
+        fundingAsset: USDC,
+        pool: POOL,
+        withdrawTx: V2_WITHDRAW,
+        withdrawLedger: 650,
+        withdrawAt: at(650),
+        withdrawn: (400n * UNIT).toString(),
+        saleTx: V2_SALE,
+        saleLedger: 651,
+        saleAt: at(651),
+        sold: (400n * UNIT).toString(),
+        received: (99n * UNIT).toString(),
+        recordedAt: at(652),
+      });
+    }
     const snapshot = newSnapshot(chain);
     // The relay's job of the open entry: what it shows publicly is checked too.
     const job: SignalJob = {
@@ -673,7 +726,9 @@ describe("positions: access and no leak of a leader's open positions", () => {
     };
     const relay = { get: vi.fn((c: string) => (c === SIG3 ? job : undefined)), list: () => [job], accept: vi.fn() };
     const indexer = new Indexer(DEPLOYMENT, rpc, store, snapshot, relay, { log: () => {} });
-    const read = new ReadApi({ store, snapshot, indexer, relay });
+    // Owners are read from the chain on every request (no cache), as a handover needs.
+    const owners = new OwnerLookup({ read: async (v) => scValToNative(await chain.read(v, "owner")) as string, ttlMs: 0 });
+    const read = new ReadApi({ store, snapshot, indexer, relay, owners, feeBpsOf: (pool) => DEPLOYMENT.venues.find((v) => v.pool === pool)?.feeBps ?? null });
     while (await indexer.tick());
     await snapshot.refresh([K]);
     const sessions = new Sessions({ webOrigin: WEB, relayOrigin: "http://relay", network: "testnet" });
@@ -690,7 +745,7 @@ describe("positions: access and no leak of a leader's open positions", () => {
     });
     const get = (url: string, token?: string) =>
       handler({ method: "GET", url, ip: "203.0.113.7", authorization: token === undefined ? undefined : `Bearer ${token}`, body: async () => "" });
-    return { kp, K, read, sessions, get };
+    return { kp, K, read, sessions, get, chain };
   }
 
   it("serves a leader's closed positions to anyone, newest first, and the open ones only to its session", async () => {
@@ -701,7 +756,7 @@ describe("positions: access and no leak of a leader's open positions", () => {
     expect(body).toMatchObject({ leader: w.K, state: "closed" });
     expect(body).not.toHaveProperty("holdings");
     expect(body.positions).toHaveLength(1);
-    expect(body.positions[0]).toMatchObject({ state: "closed", asset: XLM, fundingAsset: USDC, vaults: 2, spent: "2000000000", received: "2400000000", resultPct: "20.00", avgEntryPrice: "0.2500000", avgExitPrice: "0.3000000" });
+    expect(body.positions[0]).toMatchObject({ state: "closed", asset: XLM, fundingAsset: USDC, vaults: 2, poolFeeBps: 100, exitedByOwner: 0, spent: "2000000000", received: "2400000000", resultPct: "20.00", avgEntryPrice: "0.2500000", avgExitPrice: "0.3000000" });
     expect(body.positions[0]!.entries.map((e) => [e.signalSeq, e.vaults])).toEqual([[1, 2]]);
     // `state` defaults to closed, never to both; anything else is refused.
     expect((await w.get(`/leaders/${w.K}/positions`)).body).toEqual(body);
@@ -740,24 +795,87 @@ describe("positions: access and no leak of a leader's open positions", () => {
     expect(ob.positions[0]!.exits.map((e) => [e.signalSeq, e.vaults])).toEqual([[4, 1]]);
   });
 
-  it("serves a vault's open and closed positions publicly, with signal seqs only", async () => {
+  it("serves a vault's open positions to its owner only, and closed ones of finished leader positions to anyone", async () => {
     const w = await leaderWorld();
-    const open = (await w.get(`/vaults/${V1}/positions?state=open`)).body as VaultPositions;
+    const alice = await signIn(w.sessions, ALICE_KP);
+    // Open: 401 for a guest, a forged token, another owner, and the leader of the vault's trades.
+    expect((await w.get(`/vaults/${V1}/positions?state=open`)).status).toBe(401);
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, "v1.AAAA.BBBB")).status).toBe(401);
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, await signIn(w.sessions, BOB_KP))).status).toBe(401);
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, await signIn(w.sessions, w.kp))).status).toBe(401);
+    const res = await w.get(`/vaults/${V1}/positions?state=open`, alice);
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const open = res.body as VaultPositions;
     expect(open.positions).toHaveLength(1);
-    expect(open.positions[0]).toMatchObject({ vault: V1, state: "open", holding: "3000000000", entries: [{ signalSeq: 3 }], exits: [{ signalSeq: 4 }] });
+    expect(open.positions[0]).toMatchObject({ vault: V1, state: "open", holding: "3000000000", entries: [{ signalSeq: 3 }], exits: [{ signalSeq: 4, via: "signal" }], poolFeeBps: 100 });
+    // Closed: anyone, the same list as the owner's while the vault has no closed trade inside an open one.
     const closed = (await w.get(`/vaults/${V1}/positions?state=closed`)).body as VaultPositions;
     expect(closed.positions.map((p) => [p.state, p.closedBy, p.resultPct])).toEqual([["closed", "signal", "20.00"]]);
+    expect((await w.get(`/vaults/${V1}/positions`, alice)).body).toEqual(closed);
     // No signal commitment: only the seq.
     expect(JSON.stringify([open, closed])).not.toMatch(new RegExp(`${SIG3}|${SIG4}|${SIG1}`));
     expect((await w.get(`/vaults/${contractId(77)}/positions`)).status).toBe(404);
+    expect((await w.get(`/vaults/${contractId(77)}/positions?state=open`, alice)).status).toBe(404);
+    // The owner's open activity, the guest's finished trades only.
+    expect(((await w.get(`/vaults/${V1}/activity`, alice)).body as Trade[]).map((t) => t.tx)).toEqual([OPEN_TXS[2], OPEN_TXS[0], "done-sell-v1", "done-buy-v1"]);
+    expect(((await w.get(`/vaults/${V1}/activity`)).body as Trade[]).map((t) => t.tx)).toEqual(["done-sell-v1", "done-buy-v1"]);
   });
 
-  it("never shows the open position at the leader level on a public route", async () => {
+  it("moves the owner's rights with the vault: a handover is read from the chain, before the next snapshot", async () => {
     const w = await leaderWorld();
+    const alice = await signIn(w.sessions, ALICE_KP);
+    const bob = await signIn(w.sessions, BOB_KP);
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, alice)).status).toBe(200);
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, bob)).status).toBe(401);
+    // Alice hands V1 to Bob on-chain; the snapshot still says Alice.
+    w.chain.vaults[V1]!.owner = BOB;
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, alice)).status).toBe(401);
+    expect((await w.get(`/vaults/${V1}/outcomes`, alice)).status).toBe(401);
+    expect(((await w.get(`/vaults/${V1}/activity`, alice)).body as Trade[]).map((t) => t.tx)).not.toContain(OPEN_TXS[0]);
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, bob)).status).toBe(200);
+    expect((await w.get(`/vaults/${V1}/outcomes`, bob)).status).toBe(200);
+    // The chain cannot be read: the snapshot's owner (Alice, as last read) is used.
+    w.chain.read.mockRejectedValueOnce(new Error("rpc down"));
+    expect((await w.get(`/vaults/${V1}/positions?state=open`, alice)).status).toBe(200);
+  });
+
+  for (const how of ["withdrawal", "owner_exit"] as const) {
+    it(`hides a vault's trade that ended by ${how} while the leader's position is still open, from anyone but the owner`, async () => {
+      const w = await leaderWorld({ v2Left: how });
+      const bob = await signIn(w.sessions, BOB_KP);
+      // Bob's own view: the trade ended, with the wallet sale when he reported one.
+      const own = (await w.get(`/vaults/${V2}/positions?state=closed`, bob)).body as VaultPositions;
+      const mine = own.positions.find((p) => p.entries.some((e) => e.signalSeq === 3))!;
+      expect(mine).toMatchObject({ state: "closed", closedBy: how });
+      if (how === "owner_exit") {
+        expect(mine.exits).toEqual([{ via: "wallet", signalSeq: null, tx: V2_SALE, withdrawTx: V2_WITHDRAW, at: at(651), sold: (400n * UNIT).toString(), received: (99n * UNIT).toString(), exact: true }]);
+        expect(mine.resultPct).toBe("-1.00");
+      }
+      // Anyone else: only the finished leader position's trade.
+      for (const token of [undefined, await signIn(w.sessions, ALICE_KP), await signIn(w.sessions, w.kp)]) {
+        const closed = (await w.get(`/vaults/${V2}/positions?state=closed`, token)).body as VaultPositions;
+        expect(closed.positions.map((p) => p.entries.map((e) => e.signalSeq))).toEqual([[1]]);
+        const text = JSON.stringify([closed, (await w.get(`/vaults/${V2}/activity`, token)).body, (await w.get(`/vaults/${V2}/summary`, token)).body]);
+        for (const tx of [OPEN_TXS[1]!, V2_SALE, mine.id]) expect(text).not.toContain(tx);
+      }
+      // The leader's open position counts the vault apart, and keeps the owner's sale out of its results.
+      const lp = ((await w.get(`/leaders/${w.K}/positions?state=open`, await signIn(w.sessions, w.kp))).body as LeaderPositions).positions[0]!;
+      expect(lp).toMatchObject({ vaults: 2, vaultsOpen: 1, exitedByWithdrawal: how === "withdrawal" ? 1 : 0, exitedByOwner: how === "owner_exit" ? 1 : 0, sold: "1000000000", realizedPct: "20.00" });
+      expect(JSON.stringify(lp)).not.toContain(V2_SALE);
+    });
+  }
+
+  it("never shows an open trade on a public route, at the leader level or the vault level, whatever the token", async () => {
+    const w = await leaderWorld({ v2Left: "owner_exit" });
     const own = await signIn(w.sessions, w.kp);
     const openId = ((await w.get(`/leaders/${w.K}/positions?state=open`, own)).body as LeaderPositions).positions[0]!.id;
-    const other = await signIn(w.sessions, Keypair.random());
+    const vaultOpenIds = [V1, V2].flatMap((v) => w.read.vaultPositions(v, "open", true).positions.map((p) => p.id));
+    const insideOpen = w.read.vaultPositions(V2, "closed", true).positions.filter((p) => p.entries.some((e) => e.signalSeq === 3)).map((p) => p.id);
+    expect(vaultOpenIds).toHaveLength(1);
+    expect(insideOpen).toHaveLength(1);
     const routes = [
+      "/index/status",
       "/leaders",
       `/leaders/${w.K}`,
       `/leaders/${w.K}/positions`,
@@ -766,14 +884,41 @@ describe("positions: access and no leak of a leader's open positions", () => {
       "/signals",
       `/signals/${SIG3}`,
       `/l/${w.K}`,
+      `/vaults?owner=${ALICE}`,
+      `/vaults?owner=${BOB}`,
+      ...[V1, V2].flatMap((v) => [
+        `/vaults/${v}/activity`,
+        `/vaults/${v}/summary`,
+        `/vaults/${v}/outcomes`,
+        `/vaults/${v}/positions`,
+        `/vaults/${v}/positions?state=closed`,
+        `/vaults/${v}/positions?state=open`,
+      ]),
     ];
-    for (const token of [undefined, other]) {
-      for (const url of routes) {
+    // A guest, a forged token, a stranger, the leader on vault routes, and each owner on the other's vault.
+    const stranger = await signIn(w.sessions, Keypair.random());
+    const alice = await signIn(w.sessions, ALICE_KP);
+    const bob = await signIn(w.sessions, BOB_KP);
+    const viewers: [string, string | undefined, (url: string) => boolean][] = [
+      ["guest", undefined, () => true],
+      ["forged", "v1.AAAA.BBBB", () => true],
+      ["stranger", stranger, () => true],
+      ["leader", own, (url) => url.startsWith("/vaults")],
+      ["alice", alice, (url) => url.startsWith(`/vaults/${V2}`)],
+      ["bob", bob, (url) => url.startsWith(`/vaults/${V1}`)],
+    ];
+    for (const [who, token, applies] of viewers) {
+      for (const url of routes.filter(applies)) {
         const res = await w.get(url, token);
         const text = res.raw !== undefined ? Buffer.from(res.raw).toString("utf-8") : JSON.stringify(res.body);
-        for (const tx of OPEN_TXS) expect(text, `${url} shows ${tx}`).not.toContain(tx);
-        expect(text, `${url} shows the open position`).not.toContain(openId);
-        expect(text, `${url} shows holdings`).not.toContain("holdings");
+        for (const tx of [...OPEN_TXS, V2_SALE, V2_WITHDRAW]) {
+          // The withdrawal itself is a public vault event (the summary lists it); the trade is not.
+          if (tx === V2_WITHDRAW && url === `/vaults/${V2}/summary`) continue;
+          expect(text, `${who}: ${url} shows ${tx}`).not.toContain(tx);
+        }
+        for (const id of [openId, ...vaultOpenIds, ...insideOpen]) expect(text, `${who}: ${url} shows an open position`).not.toContain(id);
+        expect(text, `${who}: ${url} shows holdings`).not.toContain("holdings");
+        expect(text, `${who}: ${url} names a vault of the open job`).not.toMatch(url.startsWith("/signals") ? new RegExp(`${V1}|${V2}`) : /^$/);
       }
     }
     // Counts stay honest: every copied swap counts, the open ones included.
@@ -782,9 +927,13 @@ describe("positions: access and no leak of a leader's open positions", () => {
     expect(detail.recentTrades.map((t) => t.tx)).toEqual(["done-sell-v2", "done-sell-v1", "done-buy-v2", "done-buy-v1"]);
     // The leader itself sees its own trades and its own run in full.
     expect(((await w.get(`/leaders/${w.K}`, own)).body as LeaderDetail).recentTrades.map((t) => t.tx)).toEqual([OPEN_TXS[2], OPEN_TXS[1], OPEN_TXS[0], "done-sell-v2", "done-sell-v1", "done-buy-v2", "done-buy-v1"]);
-    const job = (await w.get(`/signals/${SIG3}`, own)).body as { results: { tx?: string }[] };
-    expect(job.results.map((r) => r.tx)).toEqual([OPEN_TXS[0], OPEN_TXS[1]]);
-    // Vault-level pages are the vault's own and stay public.
-    expect(w.read.activity(V1).map((t) => t.tx)).toContain(OPEN_TXS[0]);
+    const job = (await w.get(`/signals/${SIG3}`, own)).body as { results: { vault?: string; tx?: string }[] };
+    expect(job.results.map((r) => [r.vault, r.tx])).toEqual([
+      [V1, OPEN_TXS[0]],
+      [V2, OPEN_TXS[1]],
+    ]);
+    // Each owner sees its own vault's open trade.
+    expect(((await w.get(`/vaults/${V1}/activity`, alice)).body as Trade[]).map((t) => t.tx)).toContain(OPEN_TXS[0]);
+    expect(((await w.get(`/vaults/${V2}/positions?state=closed`, bob)).body as VaultPositions).positions.map((p) => p.id)).toContain(insideOpen[0]);
   });
 });

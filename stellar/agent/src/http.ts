@@ -9,15 +9,21 @@
  *   GET  /signals/:commitment  one job with per-vault results
  *                              (jobs are served by `publicJob`: each vault's reason is a code from
  *                              `outcomes.ts`, masked while no vault copied; never the reason text.
- *                              Tokens, amounts, transactions and pool budgets only to the job's
- *                              leader, with its session token)
+ *                              Vault addresses, tokens, amounts, transactions and pool budgets only
+ *                              to the job's leader, with its session token; anyone else gets each
+ *                              result's status and reason code only)
  *   GET  /leaders, /leaders/:address, /leaders/:address/positions, /vaults?owner=,
  *        /vaults/:vault/activity, /vaults/:vault/summary, /vaults/:vault/outcomes,
  *        /vaults/:vault/positions, /index/status
  *                              read-only chain data (see `read-api.ts`), when a read API is given;
- *                              a leader's open positions and holdings need its session token
- *   POST /leaders/:address/session/challenge, POST /leaders/:address/session
- *                              leader sign-in by a SEP-53 signed challenge (see `session.ts`)
+ *                              a leader's open positions and holdings need its session token, a
+ *                              vault's open positions and outcomes its owner's
+ *   POST /sessions/:address/challenge, POST /sessions/:address
+ *                              sign-in of any account by a SEP-53 signed challenge (see
+ *                              `session.ts`); `/leaders/:address/session/challenge` and
+ *                              `/leaders/:address/session` are the same routes under their old names
+ *   POST /vaults/:vault/exits  { withdrawTx, saleTx } with the vault owner's session token: record
+ *                              the owner's exit from a trade, checked on-chain (see `exits.ts`)
  *   GET, PUT /leaders/:address/notebook
  *                              the leader's encrypted notebook (see `notebook.ts`), with its session token
  *   GET  /leaders/:address/identity
@@ -34,18 +40,21 @@
  * The read routes have a token bucket per remote address of their own (`readRateLimit`), so page
  * loads never use up a leader's allowance for `POST /signals`. The `/l/` routes have a third one
  * (`shareRateLimit`): link-preview crawlers fetch in bursts and must not use up readers' reads.
- * The two session routes have a fourth (`sessionRateLimit`), and notebook writes a bucket per
- * leader address (`notebookRateLimit`) besides the read bucket of the remote address.
+ * The session routes have a fourth (`sessionRateLimit`), notebook writes a bucket per leader
+ * address (`notebookRateLimit`) besides the read bucket of the remote address, and exit records a
+ * bucket per remote address (`exitRateLimit`): each one costs the relay RPC reads.
  *
- * Leader sessions. `Authorization: Bearer <token>` (from `POST /leaders/:address/session`) names the
- * caller's address; a missing, expired or forged token is the same as none. Every answer that
- * depends on it, and every session and notebook answer, is sent `cache-control: no-store`. The
- * session and notebook routes require `content-type: application/json` on POST and PUT, as
- * `POST /signals` does.
+ * Sessions. `Authorization: Bearer <token>` (from `POST /sessions/:address`) names the caller's
+ * address; a missing, expired or forged token is the same as none. A token gives no role by
+ * itself: each route checks the address against the one it serves (the leader, or the vault's
+ * owner). Every answer that depends on it, and every session, notebook and exit answer, is sent
+ * `cache-control: no-store`. The session, notebook and exit routes require
+ * `content-type: application/json` on POST and PUT, as `POST /signals` does.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import type { ExitRecorder } from "./exits.js";
 import type { IdentityVerifier } from "./identity.js";
 import { MAX_NOTEBOOK_BYTES, type Notebooks } from "./notebook.js";
 import { publicJob } from "./outcomes.js";
@@ -72,7 +81,7 @@ export interface ApiRequest {
   ip: string;
   /** The `If-None-Match` header, for the share image's ETag. */
   ifNoneMatch?: string;
-  /** The `Authorization` header: a leader session token (`Bearer ...`). */
+  /** The `Authorization` header: a session token (`Bearer ...`, `session.ts`). */
   authorization?: string;
   /** Reads the request body. Rejects when it is larger than `max` bytes (default 32 KiB). */
   body: (max?: number) => Promise<string>;
@@ -105,10 +114,14 @@ export interface ApiOptions {
   share?: Pick<SharePages, "route">;
   /** Limits the `/l/` routes per remote address (default: unlimited). */
   shareRateLimit?: RateLimiter;
-  /** Leader sessions; absent, the session routes answer 404 and no token is honoured. */
+  /** Sessions; absent, the session routes answer 404 and no token is honoured. */
   sessions?: Pick<Sessions, "challenge" | "open" | "verify">;
-  /** Limits the two session routes per remote address (default: unlimited). */
+  /** Limits the session routes per remote address (default: unlimited). */
   sessionRateLimit?: RateLimiter;
+  /** `POST /vaults/:vault/exits` (needs `sessions`); absent, that route answers 404. */
+  exits?: Pick<ExitRecorder, "record">;
+  /** Limits exit records per remote address (default: unlimited). */
+  exitRateLimit?: RateLimiter;
   /** Leader notebooks (needs `sessions`); absent, those routes answer 404. */
   notebooks?: Pick<Notebooks, "get" | "put">;
   /** Limits notebook writes per leader address (default: unlimited). */
@@ -221,7 +234,7 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
         return job ? reply(200, publicJob(job, job.leader !== undefined && viewer === job.leader)) : reply(404, { error: "unknown signal" });
       }
 
-      const session = opts.sessions ? /^\/leaders\/([^/]+)\/session(\/challenge)?$/.exec(path) : null;
+      const session = opts.sessions ? (/^\/sessions\/([^/]+)(\/challenge)?$/.exec(path) ?? /^\/leaders\/([^/]+)\/session(\/challenge)?$/.exec(path)) : null;
       if (session && opts.sessions) {
         personal = true;
         if (req.method !== "POST") return reply(405, { error: "use POST" });
@@ -255,6 +268,19 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
         return out.ok ? reply(200, { etag: out.etag, updatedAt: out.updatedAt }) : reply(out.status, { error: out.error, ...(out.etag !== undefined ? { etag: out.etag } : {}) });
       }
 
+      const exit = opts.sessions && opts.exits ? /^\/vaults\/([^/]+)\/exits$/.exec(path) : null;
+      if (exit && opts.exits) {
+        personal = true;
+        if (req.method !== "POST") return reply(405, { error: "use POST" });
+        if (opts.exitRateLimit && !opts.exitRateLimit.take(req.ip)) return reply(429, TOO_MANY);
+        if (!isJson(req.contentType)) return reply(415, { error: "content-type must be application/json" });
+        const vault = decodeURIComponent(exit[1]!);
+        if (viewer === null) return reply(401, { error: "recording an exit needs the vault owner's session: sign in with the owner's wallet", code: "no_session" });
+        const body = JSON.parse(await req.body()) as unknown;
+        const out = await opts.exits.record(vault, viewer, body);
+        return reply(out.status, out.body);
+      }
+
       const identity = req.method === "GET" ? opts.identity?.route(path) : undefined;
       if (identity) {
         if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
@@ -264,7 +290,7 @@ export function createApi(opts: ApiOptions): (req: ApiRequest) => Promise<ApiRes
       const read = req.method === "GET" ? opts.read?.route(path, url.searchParams, viewer) : undefined;
       if (read) {
         if (opts.readRateLimit && !opts.readRateLimit.take(req.ip)) return reply(429, TOO_MANY);
-        const out = read();
+        const out = await read();
         return reply(out.status, out.body);
       }
       return reply(404, { error: "not found" });

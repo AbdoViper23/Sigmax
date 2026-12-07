@@ -1,11 +1,17 @@
 /**
- * Leader sessions: a leader proves control of its address by signing a relay-issued challenge with
- * its wallet (SEP-53, `signMessage`), and gets a short-lived bearer token for the routes only that
- * leader may read (its open positions, its notebook, the full record of its own signal runs).
+ * Sessions: any account proves control of its address by signing a relay-issued challenge with its
+ * wallet (SEP-53, `signMessage`), and gets a short-lived bearer token. The token names the address
+ * and nothing else: each route checks the role it needs against that address, as a leader (its
+ * open positions, its notebook, the full record of its own signal runs) or as a vault's owner now
+ * (the vault's open trades and outcomes, recording an exit; see `read-api.ts`, `exits.ts`).
  *
- *   POST /leaders/:address/session/challenge  -> { message, expiresAt }
- *   POST /leaders/:address/session             { message, signature } -> { token, expiresAt }
- *   then `Authorization: Bearer <token>` on the leader's own routes.
+ *   POST /sessions/:address/challenge  -> { message, expiresAt }
+ *   POST /sessions/:address             { message, signature } -> { token, expiresAt }
+ *   then `Authorization: Bearer <token>` on the routes that need it.
+ *
+ * `POST /leaders/:address/session/challenge` and `POST /leaders/:address/session` are the same
+ * routes under their first names, kept for web apps that still call them; they issue the same
+ * challenge (first line `Sigmax session`).
  *
  * SEP-53 (Sign and Verify Messages): the wallet signs `sha256("Stellar Signed Message:\n" + message)`
  * with the account's ed25519 key, the message taken as its UTF-8 bytes. The relay checks it with
@@ -14,7 +20,7 @@
  * `signedMessage` from API version 4, the one `@stellar/freighter-api` 6.x speaks), or as hex; a
  * wallet that hands back bytes (Freighter's API version 3 gave a Buffer) must be base64-encoded first.
  *
- * The challenge (`challengeMessage`) is plain ASCII lines: a fixed first line, the address, the web
+ * The challenge is plain ASCII lines: a fixed first line (`CHALLENGE_HEADER`), the address, the web
  * app's origin and the relay's own (both from configuration, never from the request), the network,
  * a 32-byte random nonce and the expiry, five minutes ahead. The relay accepts only a message it
  * issued, unexpired, for the same address, and only once (any attempt uses it up); it keeps at most
@@ -22,8 +28,10 @@
  *
  * The token is `v1.<payload>.<mac>`, base64url: the payload is JSON `{ a: address, e: expiry ms,
  * n: random }` and the mac its HMAC-SHA256 under a key drawn at start and held only in memory, so a
- * restart signs every leader out (they sign a new challenge). Tokens last 12 hours and cannot be
- * revoked before; they carry no permission but reading the leader's own data.
+ * restart signs everyone out (they sign a new challenge). Tokens last 12 hours and cannot be
+ * revoked before; they carry no permission but reading the address's own data and recording its
+ * own vaults' exits. Only G... accounts can sign in: a vault owned by a contract (C...) has no
+ * session, so its open trades are served to no one.
  *
  * Notebook key. The leader's signal notes are encrypted in the browser under a key derived from the
  * wallet's signature of `notebookKeyMessage(address, network)`: ed25519 signatures are
@@ -39,7 +47,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 
 /** First line of every session challenge. */
-export const CHALLENGE_HEADER = "Sigmax leader session";
+export const CHALLENGE_HEADER = "Sigmax session";
 /** First line of the notebook key message: never a challenge's. */
 export const NOTEBOOK_HEADER = "Sigmax notebook key v1";
 

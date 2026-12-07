@@ -47,13 +47,16 @@
  *                                  withdrawal closes the position (default 10000000 = $1; keep it
  *                                  equal to the enclave's ENCLAVE_MIN_TRADE_USD)
  *
- * Leader sessions and notebooks (`session.ts`, `notebook.ts`):
+ * Sessions, notebooks and owners' exits (`session.ts`, `notebook.ts`, `exits.ts`):
  *   AGENT_SESSION_RATE_LIMIT_PER_MIN  sign-in requests (challenge and session) allowed per remote
  *                                  address per minute (default 20)
+ *   AGENT_EXIT_RATE_LIMIT_PER_MIN  exit records (`POST /vaults/:vault/exits`, each a few RPC reads)
+ *                                  allowed per remote address per minute (default 20)
  *   AGENT_NOTEBOOK_WRITES_PER_MIN  notebook writes allowed per leader per minute (default 20)
  *   AGENT_MAX_NOTEBOOKS            leaders whose notebook the relay keeps, at most (default 2000);
  *                                  they are files under SIGMAX_DATA_DIR/notebooks-<network>/
- *   The session key is drawn at start and kept in memory only: a restart signs every leader out.
+ *   The session key is drawn at start and kept in memory only: a restart signs everyone out.
+ *   Owners' exits are kept in the indexer's data file.
  *
  * The API itself is described in `http.ts`.
  */
@@ -64,14 +67,16 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Chain, keypairSigner, parseDeployment } from "@sigmax/stellar-client";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Keypair, scValToNative } from "@stellar/stellar-sdk";
 
 import { EnclaveClient } from "./enclave.js";
+import { ExitRecorder, rpcTxSource } from "./exits.js";
 import { createApi, nodeListener, parseCorsOrigins, RateLimiter } from "./http.js";
 import { IdentityVerifier, rpcAccountReader } from "./identity.js";
 import { IndexStore } from "./index-store.js";
 import { Indexer, rpcIndexerSource } from "./indexer.js";
 import { Notebooks } from "./notebook.js";
+import { OwnerLookup } from "./owners.js";
 import { ReadApi } from "./read-api.js";
 import { Relay } from "./relay.js";
 import { Sessions } from "./session.js";
@@ -183,7 +188,24 @@ function main(): void {
   const webOrigin = origin("WEB_ORIGIN", "http://localhost:5174");
   const publicOrigin = origin("PUBLIC_ORIGIN", `http://localhost:${port}`);
   const identity = new IdentityVerifier({ readAccount: rpcAccountReader(chain.server) });
-  const read = new ReadApi({ store, snapshot, indexer, relay, identity, dustUsd: BigInt(positiveInt("POSITION_DUST_USD", 10_000_000)) });
+  const owners = new OwnerLookup({ read: async (vault) => scValToNative(await chain.read(vault, "owner")) as string });
+  const read = new ReadApi({
+    store,
+    snapshot,
+    indexer,
+    relay,
+    identity,
+    dustUsd: BigInt(positiveInt("POSITION_DUST_USD", 10_000_000)),
+    owners,
+    feeBpsOf: (pool) => deployment.venues.find((v) => v.pool === pool)?.feeBps ?? null,
+  });
+  const exits = new ExitRecorder({
+    store,
+    read,
+    txs: rpcTxSource(chain.server),
+    policyOf: (vault) => chain.vaultPolicy(vault),
+    networkPassphrase: deployment.networkPassphrase,
+  });
   const sessions = new Sessions({ webOrigin, relayOrigin: publicOrigin, network: deployment.network });
   const notebooks = new Notebooks(join(dataDir, `notebooks-${deployment.network}`), { maxNotebooks: positiveInt("AGENT_MAX_NOTEBOOKS", 2_000) });
   const sessionRatePerMinute = positiveInt("AGENT_SESSION_RATE_LIMIT_PER_MIN", 20);
@@ -209,6 +231,8 @@ function main(): void {
     sessionRateLimit: new RateLimiter(sessionRatePerMinute),
     notebooks,
     notebookRateLimit: new RateLimiter(positiveInt("AGENT_NOTEBOOK_WRITES_PER_MIN", 20)),
+    exits,
+    exitRateLimit: new RateLimiter(positiveInt("AGENT_EXIT_RATE_LIMIT_PER_MIN", 20)),
     isLeader: (address) => read.summaryOf(address) !== undefined,
   });
 

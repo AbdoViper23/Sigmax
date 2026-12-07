@@ -285,17 +285,17 @@ describe("jobs as served: reason codes only, masked until a vault copied", () =>
     const job: SignalJob = { commitment: COMMITMENT, receivedAt: 1, status: "partial", results: skips, fanOut };
     const call = serve(job);
     for (const res of [await call(`/signals/${COMMITMENT}`), { body: ((await call("/signals")).body as unknown[])[0] }, await call("/signals", "POST")]) {
-      const body = res.body as { results: { vault: string; reason: string | null; order?: number }[]; fanOut: Record<string, unknown> };
-      expect(body.results.map((r) => [r.vault, r.reason])).toEqual([
-        [V(1), "other"],
-        [V(2), "other"],
-        [V(3), "paused"],
-        [V(4), "other"],
+      const body = res.body as { results: { status: string; reason: string | null }[]; fanOut: Record<string, unknown> };
+      // Status and code only, sorted by status then code: no vault, and no order that leads to one.
+      expect(body.results).toEqual([
+        { status: "skipped", reason: "other" },
+        { status: "skipped", reason: "other" },
+        { status: "skipped", reason: "paused" },
+        { status: "failed", reason: "other" },
       ]);
-      // Nothing else is renamed or dropped from a result.
-      expect(body.results[0]).toEqual({ vault: V(1), status: "skipped", attempts: 1, reason: "other", order: 0 });
       expect(body.fanOut).toEqual({ planned: true, budgets: [], planSkips: { other: 2, paused: 1 }, maxInFlight: 1 });
       expect(JSON.stringify(body)).not.toMatch(/asset|policy|XLM|trapped|0\.1234|1234567/);
+      expect(JSON.stringify(body)).not.toMatch(new RegExp([1, 2, 3, 4].map(V).join("|")));
     }
     // The relay's own job keeps the texts, for its log.
     expect(job.results[0]!.reason).toBe("vault holds none of the asset to sell");
@@ -310,23 +310,29 @@ describe("jobs as served: reason codes only, masked until a vault copied", () =>
 
     // Anyone: codes unmasked, but no token, amount, transaction or pool budget.
     for (const res of [await call(`/signals/${COMMITMENT}`), { body: ((await call("/signals")).body as unknown[])[0] }]) {
-      const body = res.body as { results: { reason: string | null }[]; fanOut: Record<string, unknown> };
-      expect(body.results.map((r) => r.reason)).toEqual(["no_balance", "unsupported", "paused", "other", null]);
-      expect(body.results[4]).toEqual({ vault: V(5), status: "submitted", attempts: 1, reason: null });
+      const body = res.body as { results: { status: string; reason: string | null }[]; fanOut: Record<string, unknown> };
+      expect(body.results).toEqual([
+        { status: "submitted", reason: null },
+        { status: "skipped", reason: "no_balance" },
+        { status: "skipped", reason: "paused" },
+        { status: "skipped", reason: "unsupported" },
+        { status: "failed", reason: "other" },
+      ]);
       expect(body.fanOut).toMatchObject({ budgets: [], planSkips: { no_balance: 1, paused: 1, unsupported: 1 } });
-      expect(JSON.stringify(body)).not.toMatch(new RegExp(`${V(7)}|${V(8)}|"tx"|1234567`));
+      expect(JSON.stringify(body)).not.toMatch(new RegExp(`${V(7)}|${V(8)}|"tx"|1234567|${[1, 2, 3, 4, 5].map(V).join("|")}`));
     }
 
     // Another address's session is anyone.
     const other = await signIn(sessions, Keypair.random());
-    expect(((await call(`/signals/${COMMITMENT}`, "GET", other)).body as { results: object[] }).results[4]).not.toHaveProperty("tx");
+    expect(((await call(`/signals/${COMMITMENT}`, "GET", other)).body as { results: object[] }).results[0]).toEqual({ status: "submitted", reason: null });
 
     // The leader's own session: everything.
     const own = await signIn(sessions, leader);
     const res = await call(`/signals/${COMMITMENT}`, "GET", own);
     expect(res.headers["cache-control"]).toBe("no-store");
     const body = res.body as { results: object[]; fanOut: Record<string, unknown> };
-    expect(body.results[4]).toMatchObject({ status: "submitted", tx: "tx", amountIn: "5", tokenIn: V(7), reason: null });
+    expect(body.results[4]).toMatchObject({ vault: V(5), status: "submitted", tx: "tx", amountIn: "5", tokenIn: V(7), reason: null });
+    expect(body.results[0]).toEqual({ vault: V(1), status: "skipped", attempts: 1, reason: "no_balance", order: 0 });
     expect(body.fanOut).toMatchObject({ budgets: fanOut.budgets });
   });
 

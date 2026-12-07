@@ -16,15 +16,29 @@
  *                                 `holdings`; only with that leader's session token (`session.ts`),
  *                                 401 otherwise. `state` defaults to `closed`, never to both
  *   GET /vaults?owner=G...        factory vaults the account owns now, with their net deposited in USD
- *   GET /vaults/:vault/activity   one vault's copied trades
- *   GET /vaults/:vault/summary    one vault's deposits, withdrawals and net deposited
+ *   GET /vaults/:vault/activity   one vault's copied trades. Anyone but the vault's owner gets only
+ *                                 the swaps of finished trades: a swap of a leader position still
+ *                                 open (in this vault or any other) is left out
+ *   GET /vaults/:vault/summary    one vault's deposits, withdrawals and net deposited; public
  *   GET /vaults/:vault/outcomes   one vault's outcome of each signal this relay ran: copied, skipped
- *                                 or failed, with a fixed reason code (`outcomes.ts`)
- *   GET /vaults/:vault/positions?state=open|closed
- *                                 one vault's positions (`positions.ts`), open ones newest opened
- *                                 first, closed ones newest closed first, at most 200; public, as the
- *                                 vault's balances and swaps are (default `closed`)
+ *                                 or failed, with a fixed reason code (`outcomes.ts`); only with the
+ *                                 vault owner's session token, 401 otherwise
+ *   GET /vaults/:vault/positions?state=closed
+ *                                 one vault's finished positions (`positions.ts`), newest closed
+ *                                 first, at most 200 (the default `state`). Anyone but the owner gets
+ *                                 those of finished leader positions only
+ *   GET /vaults/:vault/positions?state=open
+ *                                 one vault's open positions, newest opened first, at most 200; only
+ *                                 with the vault owner's session token, 401 otherwise
  *   GET /index/status             how far the indexer has read (always served)
+ *
+ * Who is asking. A session token (`session.ts`) names an address; each route checks the role
+ * itself: a leader's own routes compare it with the leader's address, a vault's owner-only routes
+ * with the vault's owner now (`isOwner`: read from the chain, `owners.ts`, falling back to the
+ * snapshot), so a handover moves the rights with the vault. Open trades are never served to
+ * anyone else, at the leader level or the vault level: the public job routes name no vault
+ * (`outcomes.ts`), and a vault's public routes leave out every trade of a leader position still
+ * open.
  *
  * Until the indexer has read up to the chain's tip once and the snapshot has been read once, every
  * route but `/index/status` answers 503, so partial counts are never served as fact.
@@ -71,6 +85,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 
 import type { IdentityVerifier } from "./identity.js";
+import type { OwnerLookup } from "./owners.js";
 import { buildPositions, DEFAULT_DUST_USD, type LeaderPosition, type PositionBook, type VaultPosition } from "./positions.js";
 import type { IndexStore, StoredOutcome, StoredSwap } from "./index-store.js";
 import type { Indexer } from "./indexer.js";
@@ -253,7 +268,14 @@ export interface ReadApiOptions {
   positions?: number;
   /** Dust threshold of the position model, 7-decimal USD (default $1; see `positions.ts`). */
   dustUsd?: bigint;
+  /** Vaults' owners read from the chain; absent, the snapshot's owner is used. */
+  owners?: Pick<OwnerLookup, "ownerOf">;
+  /** A pool's fee in basis points from the deployment (`poolFeeBps`); absent, every fee is null. */
+  feeBpsOf?: (pool: string) => number | null;
 }
+
+/** A read route's handler: an answer, or a promise of one for routes that check a vault's owner. */
+export type ReadHandler = () => ReadResult | Promise<ReadResult>;
 
 /** A vault as the read API sees it: the snapshot, or its `VaultCreated` event if newer than the snapshot. */
 interface VaultView {
@@ -275,7 +297,7 @@ export class ReadApi {
    * The handler for `path`, or undefined when the path is not a read route. Returning a thunk
    * lets the HTTP layer apply the rate limit before any work is done.
    */
-  route(path: string, query: URLSearchParams, viewer: string | null = null): (() => ReadResult) | undefined {
+  route(path: string, query: URLSearchParams, viewer: string | null = null): ReadHandler | undefined {
     if (path === "/index/status") return () => ({ status: 200, body: this.status() });
     if (path === "/leaders") return this.gate(() => ({ status: 200, body: this.leaders() }));
     let m = /^\/leaders\/([^/]+)$/.exec(path);
@@ -302,12 +324,12 @@ export class ReadApi {
     if (m) {
       const vault = decodeURIComponent(m[1]!);
       const state = query.get("state") ?? "closed";
-      return this.gate(() => {
+      return () => {
         if (!StrKey.isValidContract(vault)) return bad("not a C... contract address");
         if (state !== "open" && state !== "closed") return bad("state must be open or closed");
-        if (!this.isVault(vault)) return { status: 404, body: { error: "not a vault of this deployment's factory" } };
-        return { status: 200, body: this.vaultPositions(vault, state) };
-      });
+        if (state === "open") return this.ownerOnly(vault, viewer, () => this.vaultPositions(vault, "open", true));
+        return this.forViewer(vault, viewer, (own) => this.vaultPositions(vault, "closed", own));
+      };
     }
     if (path === "/vaults") {
       return this.gate(() => {
@@ -320,14 +342,58 @@ export class ReadApi {
     if (m) {
       const vault = decodeURIComponent(m[1]!);
       const what = m[2];
-      return this.gate(() => {
+      return () => {
         if (!StrKey.isValidContract(vault)) return bad("not a C... contract address");
-        if (!this.isVault(vault)) return { status: 404, body: { error: "not a vault of this deployment's factory" } };
-        const body = what === "summary" ? this.summary(vault) : what === "outcomes" ? this.outcomes(vault) : this.activity(vault);
-        return { status: 200, body };
-      });
+        if (what === "outcomes") return this.ownerOnly(vault, viewer, () => this.outcomes(vault));
+        if (what === "activity") return this.forViewer(vault, viewer, (own) => this.activity(vault, own));
+        return this.gate(() => (this.isVault(vault) ? { status: 200, body: this.summary(vault) } : notVault()))();
+      };
     }
     return undefined;
+  }
+
+  /**
+   * True when `address` owns `vault` now: the owner read from the chain (`owners`), or the
+   * snapshot's when the chain cannot be read or no reader is set. Never true for an unknown owner.
+   */
+  async isOwner(vault: string, address: string): Promise<boolean> {
+    let owner = this.views().get(vault)?.owner ?? null;
+    if (this.o.owners) {
+      try {
+        owner = await this.o.owners.ownerOf(vault);
+      } catch {
+        // the snapshot's owner, as read at most one snapshot interval ago
+      }
+    }
+    return owner !== null && owner === address;
+  }
+
+  /** True for a factory vault (as the snapshot or an indexed creation knows it). */
+  isVaultAddress(vault: string): boolean {
+    return this.isVault(vault);
+  }
+
+  /**
+   * For `exits.ts`: the vault position the withdrawal `withdrawTx` of `asset` took the asset out
+   * of, once the indexer has read past `ledger` (null when no position of the vault was open in the
+   * asset then); before that, the vault's position open in `asset` now, if any.
+   */
+  exitTarget(vault: string, asset: string, withdrawTx: string, ledger: number): { indexed: boolean; position: VaultPosition | null } {
+    const book = this.book();
+    const mine = book.byVault.get(vault) ?? [];
+    const next = this.o.store.nextLedger;
+    const indexed = this.o.store.transfers.some((t) => t.tx === withdrawTx && t.vault === vault && t.kind === "withdraw") || (next !== null && ledger < next);
+    if (indexed) {
+      const id = book.withdrawals.get(withdrawTx);
+      return { indexed, position: mine.find((p) => p.id === id && p.asset === asset) ?? null };
+    }
+    const open = mine.filter((p) => p.state === "open" && p.asset === asset);
+    return { indexed, position: open.at(-1) ?? null };
+  }
+
+  /** One vault position by id, as its owner sees it; null when there is none. */
+  vaultPosition(vault: string, id: string): VaultPosition | null {
+    return this.book().byVault.get(vault)?.find((p) => p.id === id) ?? null;
   }
 
   /** True once the indexer has read up to the chain's tip and the snapshot once. */
@@ -411,9 +477,14 @@ export class ReadApi {
     return state === "open" ? { leader: address, state, positions, holdings: this.holdingsOf(address) } : { leader: address, state, positions };
   }
 
-  /** A vault's positions in `state`, newest first, at most `positions`. */
-  vaultPositions(vault: string, state: "open" | "closed"): VaultPositions {
-    const all = (this.book().byVault.get(vault) ?? []).filter((p) => p.state === state);
+  /**
+   * A vault's positions in `state`, newest first, at most `positions`. `own` (the vault's owner):
+   * every one; anyone else: only those of finished leader positions (`route` serves open ones to
+   * the owner alone).
+   */
+  vaultPositions(vault: string, state: "open" | "closed", own = false): VaultPositions {
+    const { byVault, openMembers } = this.book();
+    const all = (byVault.get(vault) ?? []).filter((p) => p.state === state && (own || !openMembers.has(p.id)));
     return { vault, state, positions: newestFirst(all, state).slice(0, this.o.positions ?? 200) };
   }
 
@@ -456,9 +527,11 @@ export class ReadApi {
     };
   }
 
-  activity(vault: string): Trade[] {
+  /** A vault's copied trades, newest first; `own` (the owner) all, anyone else those of finished leader positions. */
+  activity(vault: string, own = false): Trade[] {
+    const { openSwaps } = this.book();
     return this.o.store.swaps
-      .filter((w) => w.vault === vault)
+      .filter((w) => w.vault === vault && (own || !openSwaps.has(w.id)))
       .slice(-(this.o.vaultActivity ?? 200))
       .reverse()
       .map((w) => this.trade(w));
@@ -501,6 +574,8 @@ export class ReadApi {
         return c !== undefined && this.historyComplete(c.ledger) && (horizon === null || c.id > horizon);
       },
       dustUsd: this.o.dustUsd ?? DEFAULT_DUST_USD,
+      walletExits: store.ownerExits,
+      feeBpsOf: this.o.feeBpsOf,
     });
     this.bookCache = { key, book };
     return book;
@@ -571,6 +646,22 @@ export class ReadApi {
   /** Answer 503 until the indexer is ready. */
   private gate(f: () => ReadResult): () => ReadResult {
     return () => (this.o.indexer.ready ? f() : { status: 503, body: { error: "the relay is still reading the chain; try again shortly", ...this.status() } });
+  }
+
+  /** `body()` for the vault's owner only: 401 without a session or for anyone else. */
+  private ownerOnly(vault: string, viewer: string | null, body: () => unknown): ReadResult | Promise<ReadResult> {
+    if (viewer === null) return notOwner();
+    if (!this.o.indexer.ready) return this.gate(() => notOwner())();
+    if (!this.isVault(vault)) return notVault();
+    return this.isOwner(vault, viewer).then((own) => (own ? { status: 200, body: body() } : notOwner()));
+  }
+
+  /** `body(own)`, `own` true for the vault's owner; a guest's answer needs no owner lookup. */
+  private forViewer(vault: string, viewer: string | null, body: (own: boolean) => unknown): ReadResult | Promise<ReadResult> {
+    if (!this.o.indexer.ready) return this.gate(() => notVault())();
+    if (!this.isVault(vault)) return notVault();
+    if (viewer === null) return { status: 200, body: body(false) };
+    return this.isOwner(vault, viewer).then((own) => ({ status: 200, body: body(own) }));
   }
 
   /** A vault's net deposited at the latest prices, or null when a token with a non-zero net is unpriced. */
@@ -684,6 +775,11 @@ const zero = (address: string): LeaderSummary => ({
 });
 
 const bad = (error: string): ReadResult => ({ status: 400, body: { error } });
+const notVault = (): ReadResult => ({ status: 404, body: { error: "not a vault of this deployment's factory" } });
+const notOwner = (): ReadResult => ({
+  status: 401,
+  body: { error: "open trades and outcomes of a vault are served only to its owner: sign in with the owner's wallet" },
+});
 
 function newestFirst<T extends { openedAt: string | null; closedAt?: string; id: string }>(list: T[], state: "open" | "closed"): T[] {
   const at = (p: T) => (state === "closed" ? (p.closedAt ?? "") : (p.openedAt ?? ""));
