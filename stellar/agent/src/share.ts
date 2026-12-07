@@ -10,14 +10,17 @@
  *
  * Both answer HEAD too. Rules:
  * - Every number is chain-proven (`ReadApi`'s definitions) and dated in the description, since a
- *   crawler keeps a card for days.
+ *   crawler keeps a card for days: sealed signals, vaults following, finished trades (closed
+ *   positions a signal ended, `ReadApi.finishedOf`) and copied trades.
  * - An invalid address gets a 404 page; a valid address no leader data names gets a "New leader"
  *   page and the generic card; until the indexer has read the chain once both routes answer 503
  *   with `no-store`, so a crawler never keeps zeros that were never counted.
  * - The page has no script, style or image of its own: its CSP is `default-src 'none'`.
  * - A per-leader PNG is rendered only for a leader the read API knows, and cached in memory per
  *   leader, keyed by that leader's current counts and verified domain. The `?v=` on the `og:image`
- *   URL only busts crawler caches; it is never read here, so a client cannot force a render.
+ *   URL only busts crawler caches; it is never read here, so a client cannot force a render. It is
+ *   `<signals>-<followers>-<copied trades>-<finished trades>` (`new` for a new leader), so it moves
+ *   with every count the image shows.
  * - A leader whose `home_domain`'s stellar.toml lists the address (`identity.ts`) gets
  *   "<domain> (verified)" in the title, description, image alt text and image, the domain in full.
  *   For a leader the read API knows, both routes wait for that check (cached, never rejects), so the
@@ -50,7 +53,7 @@ export interface ShareResult {
 }
 
 export interface ShareOptions {
-  read: Pick<ReadApi, "ready" | "summaryOf">;
+  read: Pick<ReadApi, "ready" | "summaryOf" | "finishedOf">;
   /** Origin of the web app, for example `https://app.sigmax.example`. */
   webOrigin: string;
   /** Origin this relay is reached at from the internet, for absolute `og:url` and `og:image`. */
@@ -83,6 +86,9 @@ export function networkName(network: string): string {
   if (n === "futurenet") return "Stellar Futurenet";
   return "Stellar";
 }
+
+/** What a leader's page and card show: the summary's counts and its finished trades. */
+type ShareStats = LeaderSummary & { finishedTrades: number };
 
 interface CachedImage {
   key: string;
@@ -119,7 +125,8 @@ export class SharePages {
     const image = m[2] !== undefined;
     return async () => {
       if (!this.o.read.ready) return html(503, "no-store", pendingPage(), { "retry-after": "30" });
-      const summary = this.o.read.summaryOf(address);
+      const found = this.o.read.summaryOf(address);
+      const summary: ShareStats | undefined = found && { ...found, finishedTrades: this.o.read.finishedOf(address).finishedTrades };
       const { domain, known } = summary ? await this.verifiedDomain(address) : { domain: null, known: true };
       const out = image ? this.image(address, summary, domain, ifNoneMatch) : html(200, PAGE_CACHE, this.page(address, summary, domain));
       if (!known) out.headers["cache-control"] = "no-store";
@@ -146,7 +153,7 @@ export class SharePages {
 
   // -- page --------------------------------------------------------------------------------
 
-  private page(address: string, s: LeaderSummary | undefined, domain: string | null): string {
+  private page(address: string, s: ShareStats | undefined, domain: string | null): string {
     const short = shortAddress(address);
     const net = networkName(this.o.network);
     const asOf = dateFormat.format(this.now());
@@ -159,7 +166,9 @@ export class SharePages {
     let version: string;
     if (s) {
       const l = countLabels(s);
-      const counts = `${formatCount(s.signals)} ${l.signals}, ${formatCount(s.followers)} ${l.followers}, ${formatCount(s.copiedTrades)} ${l.copiedTrades}`;
+      const counts =
+        `${formatCount(s.signals)} ${l.signals}, ${formatCount(s.followers)} ${l.followers}, ` +
+        `${formatCount(s.finishedTrades)} ${l.finishedTrades}, ${formatCount(s.copiedTrades)} ${l.copiedTrades}`;
       const verified = domain ? `${domain} (verified)` : null;
       title = verified ? `Leader ${short}, ${verified}, on Sigmax` : `Leader ${short} on Sigmax`;
       heading = `Leader ${short}`;
@@ -167,7 +176,7 @@ export class SharePages {
         ? `${verified}. As of ${asOf} on ${net}: ${counts}. Copy from a vault you own, inside limits only you can change.`
         : `As of ${asOf} on ${net}: ${counts}. Copy from a vault you own, inside limits only you can change.`;
       alt = verified ? `Sigmax leader ${short}, ${verified}: ${counts}.` : `Sigmax leader ${short}: ${counts}.`;
-      version = `${s.signals}-${s.followers}-${s.copiedTrades}`;
+      version = `${s.signals}-${s.followers}-${s.copiedTrades}-${s.finishedTrades}`;
     } else {
       title = `New leader ${short} on Sigmax`;
       heading = `New leader ${short}`;
@@ -212,15 +221,15 @@ export class SharePages {
 
   // -- image -------------------------------------------------------------------------------
 
-  private image(address: string, s: LeaderSummary | undefined, domain: string | null, ifNoneMatch: string | undefined): ShareResult {
+  private image(address: string, s: ShareStats | undefined, domain: string | null, ifNoneMatch: string | undefined): ShareResult {
     const img = s ? this.leaderImage(address, s, domain) : (this.generic ??= this.make("generic", genericCardSvg()));
     const headers = { "cache-control": IMAGE_CACHE, etag: img.etag, "x-content-type-options": "nosniff" };
     if (ifNoneMatch !== undefined && matches(ifNoneMatch, img.etag)) return { status: 304, headers, body: "" };
     return { status: 200, headers: { "content-type": "image/png", "content-length": String(img.png.length), ...headers }, body: img.png };
   }
 
-  private leaderImage(address: string, s: LeaderSummary, domain: string | null): CachedImage {
-    const key = `${s.signals}:${s.followers}:${s.copiedTrades}:${this.o.network}:${domain ?? ""}`;
+  private leaderImage(address: string, s: ShareStats, domain: string | null): CachedImage {
+    const key = `${s.signals}:${s.followers}:${s.copiedTrades}:${s.finishedTrades}:${this.o.network}:${domain ?? ""}`;
     let img = this.images.get(address);
     if (img?.key !== key) {
       img = this.make(
@@ -229,6 +238,7 @@ export class SharePages {
           address,
           signals: s.signals,
           followers: s.followers,
+          finishedTrades: s.finishedTrades,
           copiedTrades: s.copiedTrades,
           networkLine: `Live on ${networkName(this.o.network)}`,
           verifiedDomain: domain,

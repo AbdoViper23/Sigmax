@@ -305,20 +305,37 @@ describe("owners' exits (withdraw, then sell from the wallet)", () => {
     const [lp] = open.byLeader.get(LEADER)!;
     expect(lp).toMatchObject({ state: "open", vaults: 2, vaultsOpen: 1, exitedByOwner: 1, exitedByWithdrawal: 0, sold: "0", received: "0", exits: [] });
     expect(lp).not.toHaveProperty("realizedPct");
+    expect(lp).not.toHaveProperty("endedBy");
     // The owner-exited vault belongs to an open leader position.
     expect(open.openMembers.has(open.byVault.get(VA)![0]!.id)).toBe(true);
 
     const b2 = sell(VB, 2, 400n * U, 120n * U);
     const done = buildPositions(inputs([a1, b1, wa, b2], { walletExits: exits }));
     const [closed] = done.byLeader.get(LEADER)!;
-    expect(closed).toMatchObject({ state: "closed", exitedByOwner: 1, sold: (400n * U).toString(), received: (120n * U).toString(), resultPct: "20.00" });
+    expect(closed).toMatchObject({ state: "closed", endedBy: "signal", exitedByOwner: 1, sold: (400n * U).toString(), received: (120n * U).toString(), resultPct: "20.00" });
     expect(closed!.exits.map((e) => [e.signalSeq, e.vaults])).toEqual([[2, 1]]);
     expect(done.openMembers.size).toBe(0);
 
     // Every vault left on its owner's own: the leader's signals realized nothing.
     const wb = transfer(VB, "withdraw", XLM, 400n * U);
     const none = buildPositions(inputs([a1, b1, wa, wb], { walletExits: exits }));
-    expect(none.byLeader.get(LEADER)![0]).toMatchObject({ state: "closed", exitedByOwner: 1, exitedByWithdrawal: 1, resultPct: null });
+    expect(none.byLeader.get(LEADER)![0]).toMatchObject({ state: "closed", endedBy: "followers", exitedByOwner: 1, exitedByWithdrawal: 1, resultPct: null });
+  });
+
+  it("says a leader position ended by signal when a signal's sell closed any vault, even after a vault re-entered", () => {
+    // VA withdraws, buys again on a later entry while VB is still in, and withdraws again; VB sells by signal.
+    const a1 = buy(VA, 1, 100n * U, 400n * U);
+    const b1 = buy(VB, 1, 100n * U, 400n * U);
+    const wa1 = transfer(VA, "withdraw", XLM, 400n * U);
+    const a2 = buy(VA, 2, 100n * U, 400n * U);
+    const wa2 = transfer(VA, "withdraw", XLM, 400n * U);
+    const b3 = sell(VB, 3, 400n * U, 110n * U);
+    const book = buildPositions(inputs([a1, b1, wa1, a2, wa2, b3]));
+    const lps = book.byLeader.get(LEADER)!;
+    expect(lps).toHaveLength(1);
+    // Two of VA's positions left by withdrawal: as many as the leader position has vaults.
+    expect(lps[0]).toMatchObject({ state: "closed", vaults: 2, exitedByWithdrawal: 2, endedBy: "signal", sold: (400n * U).toString(), received: (110n * U).toString() });
+    expect(lps[0]!.resultPct).not.toBeNull();
   });
 });
 
@@ -338,9 +355,10 @@ describe("leader positions", () => {
     // Every swap of an open leader position is marked, the closed vault's included.
     expect([...first.openSwaps].sort()).toEqual([a1.id, b2.id, a3.id].sort());
 
+    expect(open).not.toHaveProperty("endedBy");
     const done = buildPositions(inputs([a1, b2, a3, b4]));
     const [closed] = done.byLeader.get(LEADER)!;
-    expect(closed).toMatchObject({ state: "closed", vaults: 2, vaultsOpen: 0, received: (180n * U).toString(), resultPct: "20.00", closedAt: b4.at });
+    expect(closed).toMatchObject({ state: "closed", endedBy: "signal", vaults: 2, vaultsOpen: 0, received: (180n * U).toString(), resultPct: "20.00", closedAt: b4.at });
     expect(done.openSwaps.size).toBe(0);
   });
 

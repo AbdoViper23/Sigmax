@@ -232,6 +232,8 @@ describe("read API", () => {
       homeDomain: null,
       verified: false,
       signalsTotal: 0,
+      finishedTrades: 0,
+      endedByFollowers: 0,
       recentSignals: [],
       recentTrades: [],
     });
@@ -657,7 +659,11 @@ describe("positions: access and no leak of a leader's open positions", () => {
    * (`withdrawal`) or sold from the wallet (`owner_exit`), while V1 is still in it: V2's own
    * position is then closed, inside a leader position that is still open.
    */
-  async function leaderWorld(o: { v2Left?: "withdrawal" | "owner_exit" } = {}) {
+  /**
+   * `v1Left`: then V1's owner withdraws its 300 XLM too (ledger 660): every vault of the open
+   * position has left on its own, which closes it as ended by its followers.
+   */
+  async function leaderWorld(o: { v2Left?: "withdrawal" | "owner_exit"; v1Left?: boolean } = {}) {
     const kp = Keypair.random();
     const K = kp.publicKey();
     const buyOf = (ledger: number, n: number, vault: string, signal: string, tx: string) =>
@@ -681,6 +687,7 @@ describe("positions: access and no leak of a leader's open positions", () => {
       signalEvent({ ledger: 600, leader: K, commitment: SIG4, seq: 4 }),
       sellOf(601, 0, V1, SIG4, OPEN_TXS[2]!, 100n * UNIT),
       ...(o.v2Left ? [transferEvent({ ledger: 650, vault: V2, kind: "withdraw", token: XLM, account: BOB, amount: 400n * UNIT, tx: V2_WITHDRAW })] : []),
+      ...(o.v1Left ? [transferEvent({ ledger: 660, vault: V1, kind: "withdraw", token: XLM, account: ALICE, amount: 300n * UNIT, tx: "v1-withdraws-its-xlm" })] : []),
     ];
     const rpc = fakeRpc({ events });
     // Every swap filled: a buy 400 XLM, a sell 0.3 USDC per XLM.
@@ -689,7 +696,7 @@ describe("positions: access and no leak of a leader's open positions", () => {
     for (const tx of ["done-sell-v1", "done-sell-v2"]) rpc.state.txs.set(tx, fill(120n * UNIT));
     rpc.state.txs.set(OPEN_TXS[2]!, fill(30n * UNIT));
     const chain = snapshotChain(
-      { [V1]: { owner: ALICE, leader: K, usdc: 30n * UNIT, xlm: 300n * UNIT }, [V2]: { owner: BOB, leader: K, xlm: o.v2Left ? 0n : 400n * UNIT } },
+      { [V1]: { owner: ALICE, leader: K, usdc: 30n * UNIT, xlm: o.v1Left ? 0n : 300n * UNIT }, [V2]: { owner: BOB, leader: K, xlm: o.v2Left ? 0n : 400n * UNIT } },
       { [K]: 4 },
     );
     const store = newStore();
@@ -793,6 +800,32 @@ describe("positions: access and no leak of a leader's open positions", () => {
       realizedPct: "20.00",
     });
     expect(ob.positions[0]!.exits.map((e) => [e.signalSeq, e.vaults])).toEqual([[4, 1]]);
+  });
+
+  it("says how each closed leader position ended: signal-ended first, and counts both on the public detail", async () => {
+    const before = await leaderWorld({ v2Left: "owner_exit" });
+    const open = (await before.get(`/leaders/${before.K}`)).body as LeaderDetail;
+    expect(open).toMatchObject({ finishedTrades: 1, endedByFollowers: 0, copiedTrades: 7 });
+
+    // Both followers leave the open trade on their own: it closes, ended by its followers.
+    const w = await leaderWorld({ v2Left: "owner_exit", v1Left: true });
+    const body = (await w.get(`/leaders/${w.K}/positions?state=closed`)).body as LeaderPositions;
+    expect(body.positions.map((p) => [p.endedBy, p.entries.map((e) => e.signalSeq), p.resultPct])).toEqual([
+      ["signal", [1], "20.00"],
+      ["followers", [3], null],
+    ]);
+    // The followers' one closed later, yet comes after the leader's own finished trade.
+    expect(body.positions[1]!.closedAt! > body.positions[0]!.closedAt!).toBe(true);
+    expect(body.positions[1]).toMatchObject({ vaults: 2, exitedByOwner: 1, exitedByWithdrawal: 1 });
+    for (const token of [undefined, await signIn(w.sessions, w.kp)]) {
+      const detail = (await w.get(`/leaders/${w.K}`, token)).body as LeaderDetail;
+      expect(detail).toMatchObject({ finishedTrades: 1, endedByFollowers: 1, copiedTrades: 7 });
+    }
+    // The share page counts the finished trades only, and keys its image by them.
+    const page = Buffer.from((await w.get(`/l/${w.K}`)).raw!).toString("utf-8");
+    expect(page).toContain("4 sealed signals, 2 vaults following, 1 finished trade, 7 copied trades.");
+    expect(page).toContain(`/l/${w.K}/og.png?v=4-2-7-1`);
+    expect(w.read.finishedOf(LONER)).toEqual({ finishedTrades: 0, endedByFollowers: 0 });
   });
 
   it("serves a vault's open positions to its owner only, and closed ones of finished leader positions to anyone", async () => {

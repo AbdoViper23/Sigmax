@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <!-- Per-leader share card, derived from og.svg (a copy of stellar/web/design/og.svg).
+  <!-- Per-leader share card, the per-leader variant of og.svg (the generic card).
        {{...}} placeholders are filled by src/og-image.ts with XML-escaped values, and the
        SUBLINE comment with an element it builds from escaped values. -->
   <defs>
@@ -24,23 +24,27 @@
   <text x="130" y="103" font-family="IBM Plex Sans" font-weight="600" font-size="34" fill="#1a1f26" letter-spacing="-0.5">Sigmax</text>
 
   <!-- the leader -->
-  <text x="72" y="196" font-family="IBM Plex Sans" font-weight="600" font-size="26" fill="#0a7f5c">Leader</text>
-  <text x="72" y="280" font-family="IBM Plex Sans" font-weight="600" font-size="76" fill="#1a1f26" letter-spacing="-1.5">{{ADDRESS}}</text>
-  <!--SUBLINE: the leader's verified domain, or the tagline; filled by src/og-image.ts-->
+  <text x="72" y="172" font-family="IBM Plex Sans" font-weight="600" font-size="26" fill="#0a7f5c">Leader</text>
+  <text x="72" y="254" font-family="IBM Plex Sans" font-weight="600" font-size="76" fill="#1a1f26" letter-spacing="-1.5">{{ADDRESS}}</text>
+  <!--SUBLINE: the leader's verified domain, if any, then the tagline; filled by src/og-image.ts-->
 
   <!-- chain-proven counts -->
   <g font-family="IBM Plex Sans">
-    <rect x="72" y="384" width="224" height="124" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
-    <text x="96" y="450" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{SIGNALS}}</text>
-    <text x="96" y="486" font-size="21" fill="#4a5361">{{SIGNALS_LABEL}}</text>
+    <rect x="72" y="392" width="252" height="112" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
+    <text x="96" y="452" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{SIGNALS}}</text>
+    <text x="96" y="485" font-size="21" fill="#4a5361">{{SIGNALS_LABEL}}</text>
 
-    <rect x="312" y="384" width="224" height="124" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
-    <text x="336" y="450" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{FOLLOWERS}}</text>
-    <text x="336" y="486" font-size="21" fill="#4a5361">{{FOLLOWERS_LABEL}}</text>
+    <rect x="340" y="392" width="252" height="112" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
+    <text x="364" y="452" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{FOLLOWERS}}</text>
+    <text x="364" y="485" font-size="21" fill="#4a5361">{{FOLLOWERS_LABEL}}</text>
 
-    <rect x="552" y="384" width="224" height="124" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
-    <text x="576" y="450" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{TRADES}}</text>
-    <text x="576" y="486" font-size="21" fill="#4a5361">{{TRADES_LABEL}}</text>
+    <rect x="608" y="392" width="252" height="112" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
+    <text x="632" y="452" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{FINISHED}}</text>
+    <text x="632" y="485" font-size="21" fill="#4a5361">{{FINISHED_LABEL}}</text>
+
+    <rect x="876" y="392" width="252" height="112" rx="14" fill="#ffffff" stroke="#e2e5e9"/>
+    <text x="900" y="452" font-size="46" font-weight="600" fill="#1a1f26" letter-spacing="-1">{{TRADES}}</text>
+    <text x="900" y="485" font-size="21" fill="#4a5361">{{TRADES_LABEL}}</text>
   </g>
 
   <g font-family="IBM Plex Sans" font-size="22" fill="#4a5361">
@@ -48,26 +52,22 @@
     <text x="96" y="561">{{NETWORK}}</text>
   </g>
 
-  <!-- sealed signal card -->
+  <!-- sealed signal card: what the leader seals, unreadable to anyone else -->
   <g filter="url(#shadow)">
-    <rect x="812" y="176" width="316" height="300" rx="18" fill="#ffffff" stroke="#e2e5e9"/>
+    <rect x="812" y="150" width="316" height="204" rx="18" fill="#ffffff" stroke="#e2e5e9"/>
   </g>
   <g font-family="IBM Plex Sans">
-    <g transform="translate(840 208)">
+    <g transform="translate(840 180)">
       <rect x="0" y="6" width="18" height="14" rx="3" fill="#0a7f5c"/>
       <path d="M4 7 v-4 a5 5 0 0 1 10 0 v4" fill="none" stroke="#0a7f5c" stroke-width="2.6"/>
       <text x="30" y="20" font-size="21" font-weight="600" fill="#1a1f26">Sealed signal</text>
     </g>
-    <rect x="840" y="252" width="260" height="196" rx="12" fill="#ecf5f0" stroke="#bfe0d1"/>
+    <rect x="840" y="224" width="260" height="104" rx="12" fill="#ecf5f0" stroke="#bfe0d1"/>
     <g font-size="19" fill="#4a5361">
-      <text x="860" y="290">Trade</text>
-      <text x="860" y="336">Size</text>
-      <text x="860" y="382">Take profit</text>
-      <text x="860" y="428">Stop loss</text>
+      <text x="860" y="262">Trade</text>
+      <text x="860" y="308">Size</text>
     </g>
-    <rect x="1000" y="277" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
-    <rect x="1000" y="323" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
-    <rect x="1000" y="369" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
-    <rect x="1000" y="415" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
+    <rect x="1000" y="249" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
+    <rect x="1000" y="295" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
   </g>
 </svg>

@@ -26,8 +26,8 @@
     <tspan x="72" y="378" fill="#0a7f5c">Without trusting them.</tspan>
   </text>
   <text font-family="IBM Plex Sans" font-size="27" fill="#4a5361">
-    <tspan x="72" y="446">Every sealed signal is committed before its trade.</tspan>
-    <tspan x="72" y="484">You copy it from a vault you own, inside your limits.</tspan>
+    <tspan x="72" y="446">A vault you own copies a trader's sealed signals,</tspan>
+    <tspan x="72" y="484">inside limits only you can change.</tspan>
   </text>
 
   <g font-family="IBM Plex Sans" font-size="22" fill="#4a5361">
@@ -35,26 +35,22 @@
     <text x="96" y="561">Live on Stellar Testnet</text>
   </g>
 
-  <!-- sealed signal card -->
+  <!-- sealed signal card: the pair a vault trades is public once copied; the size stays sealed -->
   <g filter="url(#shadow)">
-    <rect x="812" y="176" width="316" height="300" rx="18" fill="#ffffff" stroke="#e2e5e9"/>
+    <rect x="812" y="220" width="316" height="204" rx="18" fill="#ffffff" stroke="#e2e5e9"/>
   </g>
   <g font-family="IBM Plex Sans">
-    <g transform="translate(840 208)">
+    <g transform="translate(840 250)">
       <rect x="0" y="6" width="18" height="14" rx="3" fill="#0a7f5c"/>
       <path d="M4 7 v-4 a5 5 0 0 1 10 0 v4" fill="none" stroke="#0a7f5c" stroke-width="2.6"/>
       <text x="30" y="20" font-size="21" font-weight="600" fill="#1a1f26">Sealed signal</text>
     </g>
-    <rect x="840" y="252" width="260" height="196" rx="12" fill="#ecf5f0" stroke="#bfe0d1"/>
+    <rect x="840" y="294" width="260" height="104" rx="12" fill="#ecf5f0" stroke="#bfe0d1"/>
     <g font-size="19" fill="#4a5361">
-      <text x="860" y="290">Trade</text>
-      <text x="860" y="336">Size</text>
-      <text x="860" y="382">Take profit</text>
-      <text x="860" y="428">Stop loss</text>
+      <text x="860" y="332">Trade</text>
+      <text x="860" y="378">Size</text>
     </g>
-    <text x="1080" y="290" font-size="19" font-weight="600" fill="#1a1f26" text-anchor="end">XLM / USDC</text>
-    <rect x="1000" y="323" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
-    <rect x="1000" y="369" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
-    <rect x="1000" y="415" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
+    <text x="1080" y="332" font-size="19" font-weight="600" fill="#1a1f26" text-anchor="end">XLM / USDC</text>
+    <rect x="1000" y="365" width="80" height="10" rx="5" fill="url(#cipher)" opacity="0.65"/>
   </g>
 </svg>

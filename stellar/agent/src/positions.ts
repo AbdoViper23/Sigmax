@@ -56,7 +56,10 @@
  * exits are summed per signal (`signalSeq`) across the vaults. Owners' wallet exits are not the
  * leader's: they are left out of its exits, `sold`, `received` and results, and the vaults that
  * left that way are counted in `exitedByOwner` (their entries stay in the leader's entries, as those
- * of vaults that left by withdrawal do).
+ * of vaults that left by withdrawal do). A closed leader position says how it ended (`endedBy`):
+ * `signal` when the leader's signals sold in at least one of its vaults (the leader's result is
+ * from those sells), `followers` when every vault left on its owner's own, by withdrawal or wallet
+ * exit, so the leader's signals realized nothing and the position has no result.
  *
  * Fees. `poolFeeBps` is the fee of the pool the position's swaps went through, from the
  * deployment's venue list (`feeBpsOf`): every entry and exit paid it, so results include it. Null
@@ -176,6 +179,11 @@ export interface LeaderPosition extends PositionFigures {
   exitedByWithdrawal: number;
   /** Of them, closed by the owner's withdrawal and sale from the wallet: not in the leader's results. */
   exitedByOwner: number;
+  /**
+   * Closed only: `signal` when a signal's sell closed at least one of its vaults, `followers` when
+   * every vault left on its owner's own (withdrawn, or sold from the wallet). See the file comment.
+   */
+  endedBy?: "signal" | "followers";
   /** Per signal, oldest first: `amountIn` is the funding spent, `amountOut` the asset bought. */
   entries: SignalLeg[];
   /** Per signal, oldest first: `amountIn` is the asset sold, `amountOut` the funding received. */
@@ -728,9 +736,10 @@ function merge(cluster: Working[], o: PositionInputs): LeaderPosition {
   if (state === "open") lp.currentValue = value === null ? null : value.toString();
   else {
     lp.holding = cluster.reduce((n, w) => n + BigInt(w.pos.holding ?? "0"), 0n).toString();
-    // Every vault left on its owner's own (withdrawn, or sold from the wallet): the leader's
-    // signals realized nothing.
-    if (lp.exitedByWithdrawal + lp.exitedByOwner === lp.vaults) lp.resultPct = null;
+    // No signal's sell closed any of its vaults: every vault left on its owner's own (withdrawn,
+    // or sold from the wallet), and the leader's signals realized nothing.
+    lp.endedBy = cluster.some((w) => w.pos.closedBy === "signal") ? "signal" : "followers";
+    if (lp.endedBy === "followers") lp.resultPct = null;
   }
   return lp;
 }

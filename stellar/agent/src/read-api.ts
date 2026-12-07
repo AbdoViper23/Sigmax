@@ -9,8 +9,10 @@
  *                                 `identity.ts`); with that leader's session, also `holdings` and
  *                                 the trades of its open positions
  *   GET /leaders/:address/positions?state=closed
- *                                 the leader's finished positions (`positions.ts`), newest first,
- *                                 at most 200; public
+ *                                 the leader's finished positions (`positions.ts`), at most 200;
+ *                                 public. Each says how it ended (`endedBy`): those a signal ended
+ *                                 come first, then those that ended when every follower exited on
+ *                                 its own, each group newest closed first
  *   GET /leaders/:address/positions?state=open
  *                                 the leader's open positions, newest first, at most 200, and
  *                                 `holdings`; only with that leader's session token (`session.ts`),
@@ -53,6 +55,10 @@
  *   string (divide by 10^7), as of the last snapshot;
  * - `copiedTrades`: `SwapAuthorized` events of factory vaults that name the leader, all of them,
  *   open positions' included (a count says nothing of what is held);
+ * - `finishedTrades`: the leader's closed positions a signal ended (`endedBy: "signal"`), the
+ *   leader's finished trades; `endedByFollowers`: its closed positions that ended only because every
+ *   vault in them left on its owner's own (`endedBy: "followers"`), never in the leader's results.
+ *   Both count every closed position, not only the 200 a positions answer lists;
  * - `recentTrades`: the newest of those swaps that belong to finished leader positions only. A swap
  *   of a leader position still open (in any of its vaults) is never listed publicly: copied swaps
  *   are public on-chain, but Sigmax does not surface a leader's open positions to anyone else;
@@ -153,6 +159,10 @@ export interface LeaderDetail extends LeaderSummary {
   verified: boolean;
   /** Every signal of the leader: the same as `signals`. `recentSignals` lists the newest of them. */
   signalsTotal: number;
+  /** Closed leader positions a signal ended (see the file comment). */
+  finishedTrades: number;
+  /** Closed leader positions that ended only because every follower exited on its own. */
+  endedByFollowers: number;
   /** Newest first, at most `recentSignals` (default 200). */
   recentSignals: SignalSummary[];
   /**
@@ -406,6 +416,18 @@ export class ReadApi {
     return this.summaries().get(address);
   }
 
+  /** How many of the leader's closed positions a signal ended, and how many its followers did. */
+  finishedOf(address: string): { finishedTrades: number; endedByFollowers: number } {
+    let finishedTrades = 0;
+    let endedByFollowers = 0;
+    for (const p of this.book().byLeader.get(address) ?? []) {
+      if (p.state !== "closed") continue;
+      if (p.endedBy === "followers") endedByFollowers++;
+      else finishedTrades++;
+    }
+    return { finishedTrades, endedByFollowers };
+  }
+
   status() {
     const { store, snapshot, indexer } = this.o;
     return {
@@ -461,6 +483,7 @@ export class ReadApi {
       homeDomain: identity?.homeDomain ?? null,
       verified: identity?.verified ?? false,
       signalsTotal: summary.signals,
+      ...this.finishedOf(address),
       recentSignals,
       recentTrades: trades.map((w) => this.trade(w)),
       ...(own ? { holdings: this.holdingsOf(address) } : {}),
@@ -468,12 +491,16 @@ export class ReadApi {
   }
 
   /**
-   * A leader's positions in `state`: closed newest closed first, open newest opened first, at most
-   * `positions`. Open ones are for the leader alone: `route` serves them only to its session.
+   * A leader's positions in `state`, at most `positions`: open newest opened first; closed those a
+   * signal ended first, then those its followers ended, each newest closed first, so the leader's
+   * finished trades are never crowded out of the answer. Open ones are for the leader alone:
+   * `route` serves them only to its session.
    */
   leaderPositions(address: string, state: "open" | "closed"): LeaderPositions {
     const all = (this.book().byLeader.get(address) ?? []).filter((p) => p.state === state);
-    const positions = newestFirst(all, state).slice(0, this.o.positions ?? 200);
+    const sorted = newestFirst(all, state);
+    const ordered = state === "closed" ? [...sorted.filter((p) => p.endedBy !== "followers"), ...sorted.filter((p) => p.endedBy === "followers")] : sorted;
+    const positions = ordered.slice(0, this.o.positions ?? 200);
     return state === "open" ? { leader: address, state, positions, holdings: this.holdingsOf(address) } : { leader: address, state, positions };
   }
 

@@ -1,8 +1,10 @@
 /**
  * Share images: 1200x630 PNG cards for link previews (`/l/:address/og.png`, see `share.ts`).
  *
- * The cards are SVG templates in `assets/` (`og.svg` is a copy of `stellar/web/design/og.svg`, the
- * generic card; `og-leader.svg` is its per-leader variant) rendered to PNG with `@resvg/resvg-js`.
+ * The cards are SVG templates in `assets/` (`og.svg`, the generic card, derived from the web app's
+ * `stellar/web/design/og.svg`; `og-leader.svg`, its per-leader variant) rendered to PNG with
+ * `@resvg/resvg-js`. Their sealed-signal mock lists only what the product acts on (the trade and
+ * its size), never a take-profit or stop-loss, and each says what Sigmax does in plain words.
  *
  * Why `@resvg/resvg-js`: link-preview crawlers (X in particular) refuse SVG, so the card must be a
  * raster image, and the relay already holds the numbers. resvg-js renders SVG in Rust from a
@@ -44,10 +46,11 @@ export function shortAddress(address: string): string {
 const grouping = new Intl.NumberFormat("en-US");
 export const formatCount = (n: number) => grouping.format(n);
 
-/** The three chain-proven counts' labels, singular or plural. */
-export const countLabels = (c: { signals: number; followers: number; copiedTrades: number }) => ({
+/** The four chain-proven counts' labels, singular or plural. */
+export const countLabels = (c: { signals: number; followers: number; finishedTrades: number; copiedTrades: number }) => ({
   signals: c.signals === 1 ? "sealed signal" : "sealed signals",
   followers: c.followers === 1 ? "vault following" : "vaults following",
+  finishedTrades: c.finishedTrades === 1 ? "finished trade" : "finished trades",
   copiedTrades: c.copiedTrades === 1 ? "copied trade" : "copied trades",
 });
 
@@ -55,6 +58,8 @@ export interface LeaderCard {
   address: string;
   signals: number;
   followers: number;
+  /** Closed positions a signal ended (`ReadApi.finishedOf`). */
+  finishedTrades: number;
   copiedTrades: number;
   /** For example "Live on Stellar Testnet". */
   networkLine: string;
@@ -62,9 +67,13 @@ export interface LeaderCard {
   verifiedDomain?: string | null;
 }
 
-const TAGLINE = "Every signal is sealed on-chain before its trade.";
-/** Room for the line under the address: from x = 72 to the sealed-signal card at x = 812, less a margin. */
+/** What Sigmax does, in plain words: on every leader card, under the address (and the domain). */
+export const TAGLINE = "Copy this trader's sealed signals from a vault you own.";
+/** Room for the lines under the address: from x = 72 to the sealed-signal card at x = 812, less a margin. */
 const SUBLINE_WIDTH = 716;
+/** Baselines of the line under the address, and of the tagline under a verified domain. */
+const LINE_1 = 304;
+const LINE_2 = 346;
 const FONT_OPTIONS = { fontFiles: FONT_FILES, loadSystemFonts: false, defaultFontFamily: "IBM Plex Sans" };
 
 /** Width in px of `text` in IBM Plex Sans SemiBold at `size`, measured with the card's own fonts. */
@@ -76,24 +85,28 @@ function semiboldWidth(text: string, size: number): number {
   return new Resvg(svg, { font: FONT_OPTIONS }).getBBox()?.width ?? text.length * size * 0.9;
 }
 
+const tagline = (y: number) => `<text x="72" y="${y}" font-family="IBM Plex Sans" font-size="27" fill="#4a5361">${escapeXml(TAGLINE)}</text>`;
+
 /**
- * The line under the address: "<domain> (verified)" after a check mark, in full (never cut short),
- * its font made smaller when a long domain would reach the card on the right; else the tagline.
+ * The lines under the address: "<domain> (verified)" after a check mark, in full (never cut short),
+ * its font made smaller when a long domain would reach the card on the right, then the tagline;
+ * without a verified domain, the tagline alone.
  */
 function subline(domain: string | null | undefined): string {
-  if (!domain) return `<text x="72" y="334" font-family="IBM Plex Sans" font-size="27" fill="#4a5361">${escapeXml(TAGLINE)}</text>`;
+  if (!domain) return tagline(LINE_1);
   const label = `${domain} (verified)`;
   // The mark and its gap take about 1.5 em.
   const width = semiboldWidth(label, 27);
   const size = Math.max(12, Math.min(27, Math.floor((27 * SUBLINE_WIDTH) / (width + 27 * 1.5))));
   const r = Math.round(size * 0.5);
-  const cy = 334 - Math.round(size * 0.36);
+  const cy = LINE_1 - Math.round(size * 0.36);
   return (
     `<g font-family="IBM Plex Sans" font-weight="600" font-size="${size}" fill="#0a7f5c">` +
     `<circle cx="${72 + r}" cy="${cy}" r="${r}" fill="#0a7f5c"/>` +
     `<path d="M${72 + r * 0.5} ${cy} l${r * 0.35} ${r * 0.35} l${r * 0.65} ${-r * 0.7}" fill="none" stroke="#ffffff" stroke-width="${Math.max(2, Math.round(size / 10))}" stroke-linecap="round" stroke-linejoin="round"/>` +
-    `<text x="${72 + 2 * r + 12}" y="334">${escapeXml(label)}</text>` +
-    `</g>`
+    `<text x="${72 + 2 * r + 12}" y="${LINE_1}">${escapeXml(label)}</text>` +
+    `</g>` +
+    tagline(LINE_2)
   );
 }
 
@@ -106,6 +119,8 @@ export function leaderCardSvg(card: LeaderCard): string {
     SIGNALS_LABEL: labels.signals,
     FOLLOWERS: formatCount(card.followers),
     FOLLOWERS_LABEL: labels.followers,
+    FINISHED: formatCount(card.finishedTrades),
+    FINISHED_LABEL: labels.finishedTrades,
     TRADES: formatCount(card.copiedTrades),
     TRADES_LABEL: labels.copiedTrades,
     NETWORK: card.networkLine,
@@ -115,7 +130,7 @@ export function leaderCardSvg(card: LeaderCard): string {
     .replace(/<!--SUBLINE:[^>]*-->/, () => subline(card.verifiedDomain));
 }
 
-/** The generic Sigmax card's SVG, the same as the web app's static `og.png`. */
+/** The generic Sigmax card's SVG (see the file comment for how it relates to the web app's `og.png`). */
 export function genericCardSvg(): string {
   return load().generic;
 }

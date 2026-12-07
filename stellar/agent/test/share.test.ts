@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createApi, nodeListener, parseCorsOrigins, RateLimiter, type ApiRequest } from "../src/http.js";
 import type { Identity } from "../src/identity.js";
-import { escapeXml, leaderCardSvg, renderPng } from "../src/og-image.js";
+import { escapeXml, genericCardSvg, leaderCardSvg, renderPng, TAGLINE } from "../src/og-image.js";
 import type { LeaderSummary } from "../src/read-api.js";
 import { SHARE_PAGE_CSP, SharePages } from "../src/share.js";
 import { LEADER, OTHER_LEADER } from "./fakes.js";
@@ -26,6 +26,9 @@ const stats = (address: string, signals: number, followers: number, copiedTrades
   copiedTrades,
 });
 
+/** `ReadApi.finishedOf` over a map of finished-trade counts. */
+const finishedOf = (finished: Map<string, number>) => (a: string) => ({ finishedTrades: finished.get(a) ?? 0, endedByFollowers: 0 });
+
 /** An identity check that answers `identities[address]`, or "no home domain". */
 function fakeIdentity(identities: Record<string, Partial<Identity>>) {
   return {
@@ -45,7 +48,12 @@ function setup(opts: { webOrigin?: string; sharePerMinute?: number; readPerMinut
     [LEADER, stats(LEADER, 14, 3, 21)],
     [OTHER_LEADER, stats(OTHER_LEADER, 1, 1, 1)],
   ]);
-  const read = { ready: true, summaryOf: (a: string) => leaders.get(a) };
+  /** Finished trades (closed positions a signal ended) per leader. */
+  const finished = new Map<string, number>([
+    [LEADER, 4],
+    [OTHER_LEADER, 1],
+  ]);
+  const read = { ready: true, summaryOf: (a: string) => leaders.get(a), finishedOf: finishedOf(finished) };
   const render = vi.fn((svg: string) => renderPng(svg));
   const share = new SharePages({ read, webOrigin: opts.webOrigin ?? WEB, publicOrigin: PUBLIC, network: "testnet", render, now: () => NOW, identity: opts.identity });
   const reads = { route: vi.fn((path: string) => (path === "/index/status" ? () => ({ status: 200, body: { ready: true } }) : undefined)) };
@@ -60,7 +68,7 @@ function setup(opts: { webOrigin?: string; sharePerMinute?: number; readPerMinut
     shareRateLimit: new RateLimiter(opts.sharePerMinute ?? 120),
   });
   const get = (url: string, req: Partial<ApiRequest> = {}) => handler({ method: "GET", url, ip: "203.0.113.7", origin: "http://localhost:5174", body: async () => "", ...req });
-  return { leaders, read, render, share, handler, get };
+  return { leaders, finished, read, render, share, handler, get };
 }
 
 /** The content of `<meta property|name="key" content="...">`, unescaped. */
@@ -88,7 +96,7 @@ describe("HTML escaping", () => {
   });
 
   it("escapes values put into the SVG card", () => {
-    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "<Stellar & co>" });
+    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, finishedTrades: 0, copiedTrades: 0, networkLine: "<Stellar & co>" });
     expect(svg).toContain("&lt;Stellar &amp; co&gt;");
     expect(svg).not.toMatch(/\{\{[A-Z_]+\}\}/);
   });
@@ -111,7 +119,7 @@ describe("share page", () => {
 
     const html = text(res.raw);
     const short = `${LEADER.slice(0, 4)}…${LEADER.slice(-4)}`;
-    const description = "As of 7 Dec 2026 on Stellar Testnet: 14 sealed signals, 3 vaults following, 21 copied trades. Copy from a vault you own, inside limits only you can change.";
+    const description = "As of 7 Dec 2026 on Stellar Testnet: 14 sealed signals, 3 vaults following, 4 finished trades, 21 copied trades. Copy from a vault you own, inside limits only you can change.";
     expect(html).toContain(`<title>Leader ${short} on Sigmax</title>`);
     expect(meta(html, "description")).toBe(description);
     expect(meta(html, "og:type")).toBe("profile");
@@ -119,11 +127,11 @@ describe("share page", () => {
     expect(meta(html, "og:url")).toBe(`${PUBLIC}/l/${LEADER}`);
     expect(meta(html, "og:title")).toBe(`Leader ${short} on Sigmax`);
     expect(meta(html, "og:description")).toBe(description);
-    expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=14-3-21`);
+    expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=14-3-21-4`);
     expect(meta(html, "og:image:width")).toBe("1200");
     expect(meta(html, "og:image:height")).toBe("630");
     expect(meta(html, "og:image:type")).toBe("image/png");
-    expect(meta(html, "og:image:alt")).toBe(`Sigmax leader ${short}: 14 sealed signals, 3 vaults following, 21 copied trades.`);
+    expect(meta(html, "og:image:alt")).toBe(`Sigmax leader ${short}: 14 sealed signals, 3 vaults following, 4 finished trades, 21 copied trades.`);
     expect(meta(html, "twitter:card")).toBe("summary_large_image");
     expect(meta(html, "twitter:image")).toBe(meta(html, "og:image"));
     expect(meta(html, "twitter:image:alt")).toBe(meta(html, "og:image:alt"));
@@ -141,14 +149,14 @@ describe("share page", () => {
     const html = text((await get(`/l/${LEADER}`)).raw);
     const short = `${LEADER.slice(0, 4)}…${LEADER.slice(-4)}`;
     const title = `Leader ${short}, ${domain} (verified), on Sigmax`;
-    const description = `${domain} (verified). As of 7 Dec 2026 on Stellar Testnet: 14 sealed signals, 3 vaults following, 21 copied trades. Copy from a vault you own, inside limits only you can change.`;
-    const alt = `Sigmax leader ${short}, ${domain} (verified): 14 sealed signals, 3 vaults following, 21 copied trades.`;
+    const description = `${domain} (verified). As of 7 Dec 2026 on Stellar Testnet: 14 sealed signals, 3 vaults following, 4 finished trades, 21 copied trades. Copy from a vault you own, inside limits only you can change.`;
+    const alt = `Sigmax leader ${short}, ${domain} (verified): 14 sealed signals, 3 vaults following, 4 finished trades, 21 copied trades.`;
     expect(html).toContain(`<title>${title}</title>`);
     for (const key of ["og:title", "twitter:title"]) expect(meta(html, key)).toBe(title);
     for (const key of ["description", "og:description", "twitter:description"]) expect(meta(html, key)).toBe(description);
     for (const key of ["og:image:alt", "twitter:image:alt"]) expect(meta(html, key)).toBe(alt);
-    // The image URL's version is the counts alone, as the web app builds it.
-    expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=14-3-21`);
+    // The image URL's version is the counts alone: signals, followers, copied trades, finished trades.
+    expect(meta(html, "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=14-3-21-4`);
     expect(identity.check).toHaveBeenCalledWith(LEADER);
   });
 
@@ -166,7 +174,7 @@ describe("share page", () => {
   it("uses singular labels for counts of one", async () => {
     const { get } = setup();
     const html = text((await get(`/l/${OTHER_LEADER}`)).raw);
-    expect(meta(html, "og:description")).toContain(": 1 sealed signal, 1 vault following, 1 copied trade.");
+    expect(meta(html, "og:description")).toContain(": 1 sealed signal, 1 vault following, 1 finished trade, 1 copied trade.");
   });
 
   it("serves a 'New leader' page with the generic card for a valid address no data names", async () => {
@@ -239,8 +247,8 @@ describe("share image", () => {
   });
 
   it("renders once while the stats are unchanged, whatever the query string, and again when they change", async () => {
-    const { get, render, leaders } = setup();
-    const first = await get(`/l/${LEADER}/og.png?v=14-3-21`);
+    const { get, render, leaders, finished } = setup();
+    const first = await get(`/l/${LEADER}/og.png?v=14-3-21-4`);
     const again = await get(`/l/${LEADER}/og.png?v=anything-else`);
     const bare = await get(`/l/${LEADER}/og.png`);
     expect(render).toHaveBeenCalledTimes(1);
@@ -254,6 +262,14 @@ describe("share image", () => {
     expect(render.mock.calls[1]![0]).toContain(">15<");
     await get(`/l/${LEADER}/og.png`);
     expect(render).toHaveBeenCalledTimes(2);
+
+    // Only the finished trades change (a last vault left a signal-closed trade): a new image and URL.
+    finished.set(LEADER, 5);
+    const more = await get(`/l/${LEADER}/og.png`);
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(more.headers.etag).not.toBe(changed.headers.etag);
+    expect(render.mock.calls[2]![0]).toMatch(/>5<\/text>\s*<text[^>]*>finished trades</);
+    expect(meta(text((await get(`/l/${LEADER}`)).raw), "og:image")).toBe(`${PUBLIC}/l/${LEADER}/og.png?v=15-3-21-5`);
   });
 
   it("answers 304 to a matching If-None-Match", async () => {
@@ -279,7 +295,7 @@ describe("share image", () => {
   it("keeps at most the configured number of leader images", async () => {
     const leaders = new Map([LEADER, OTHER_LEADER].map((a) => [a, stats(a, 1, 1, 1)]));
     const render = vi.fn(() => Buffer.from("png"));
-    const share = new SharePages({ read: { ready: true, summaryOf: (a) => leaders.get(a) }, webOrigin: WEB, publicOrigin: PUBLIC, network: "testnet", render, maxCachedImages: 1 });
+    const share = new SharePages({ read: { ready: true, summaryOf: (a) => leaders.get(a), finishedOf: finishedOf(new Map()) }, webOrigin: WEB, publicOrigin: PUBLIC, network: "testnet", render, maxCachedImages: 1 });
     await share.route(`/l/${LEADER}/og.png`)!();
     await share.route(`/l/${OTHER_LEADER}/og.png`)!();
     await share.route(`/l/${LEADER}/og.png`)!();
@@ -288,19 +304,34 @@ describe("share image", () => {
 });
 
 describe("share image: verified domain", () => {
-  it("draws the verified domain in full on the card, in place of the tagline", () => {
+  it("draws the verified domain in full on the card, above the tagline that says what Sigmax does", () => {
     const domain = "abcdefghijklmnopqrstuvwxyz012.io";
-    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: domain });
+    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, finishedTrades: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: domain });
+    expect(TAGLINE).toBe("Copy this trader's sealed signals from a vault you own.");
     expect(svg).toContain(`>${domain} (verified)</text>`);
-    expect(svg).not.toContain("Every signal is sealed on-chain");
+    // Both lines, the domain first.
+    expect(svg.indexOf(`${domain} (verified)`)).toBeLessThan(svg.indexOf(escapeXml(TAGLINE)));
     expect(svg).not.toContain("<!--SUBLINE:");
-    const plain = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x" });
-    expect(plain).toContain("Every signal is sealed on-chain before its trade.");
+    const plain = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, finishedTrades: 0, copiedTrades: 0, networkLine: "x" });
+    expect(plain).toContain(`>${escapeXml(TAGLINE)}</text>`);
     expect(plain).not.toContain("(verified)");
   });
 
+  it("shows four counts, finished trades among them, and no take-profit or stop-loss on any card", () => {
+    const svg = leaderCardSvg({ address: LEADER, signals: 74, followers: 3, finishedTrades: 1, copiedTrades: 1234, networkLine: "x" });
+    for (const [n, label] of [["74", "sealed signals"], ["3", "vaults following"], ["1", "finished trade"], ["1,234", "copied trades"]]) {
+      expect(svg).toMatch(new RegExp(`>${n}</text>\\s*<text[^>]*>${label}</text>`));
+    }
+    for (const card of [svg, genericCardSvg()]) {
+      expect(card).not.toMatch(/take profit|stop loss|take-profit|stop-loss/i);
+      expect(card).toContain(">Trade</text>");
+      expect(card).toContain(">Size</text>");
+    }
+    expect(genericCardSvg()).toContain("A vault you own copies a trader's sealed signals,");
+  });
+
   it("makes the domain's font smaller only when the longest home domain would reach the card on the right", () => {
-    const size = (domain: string) => Number(/font-size="(\d+)" fill="#0a7f5c"><circle/.exec(leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: domain }))![1]);
+    const size = (domain: string) => Number(/font-size="(\d+)" fill="#0a7f5c"><circle/.exec(leaderCardSvg({ address: LEADER, signals: 1, followers: 0, finishedTrades: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: domain }))![1]);
     expect(size("sigmax.trade")).toBe(27);
     // `home_domain` holds at most 32 bytes; "w" is the widest glyph.
     const widest = size(`${"w".repeat(29)}.io`);
@@ -309,7 +340,7 @@ describe("share image: verified domain", () => {
   });
 
   it("escapes the domain on the card", () => {
-    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: "<b>&.example" });
+    const svg = leaderCardSvg({ address: LEADER, signals: 1, followers: 0, finishedTrades: 0, copiedTrades: 0, networkLine: "x", verifiedDomain: "<b>&.example" });
     expect(svg).toContain("&lt;b&gt;&amp;.example (verified)");
   });
 
@@ -317,7 +348,7 @@ describe("share image: verified domain", () => {
     const leaders = new Map([[LEADER, stats(LEADER, 14, 3, 21)]]);
     const identity = { check: vi.fn(() => new Promise<Identity>(() => {})) };
     const share = new SharePages({
-      read: { ready: true, summaryOf: (a) => leaders.get(a) },
+      read: { ready: true, summaryOf: (a) => leaders.get(a), finishedOf: finishedOf(new Map()) },
       webOrigin: WEB,
       publicOrigin: PUBLIC,
       network: "testnet",
