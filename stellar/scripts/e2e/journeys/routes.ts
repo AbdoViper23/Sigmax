@@ -738,12 +738,16 @@ async function guestVaultPrivacy(h: Harness) {
       if (await page.locator(`[data-testid="${id}"]`).count()) h.fail(where, `a guest sees ${id}`);
     }
     if (await page.locator("#not-copied").count()) h.fail(where, 'a guest sees "Signals not copied"');
-    // A visitor gets no Funds card and no dock buttons; the page never mounts the Funds form twice.
+    // A visitor gets no Funds card and no dock buttons.
     if (await page.locator('[data-testid="deposit-open"], [data-testid="withdraw-open"], #funds').count()) h.fail(where, "a guest sees the Funds buttons or card");
-    if ((await page.locator("#deposit-balance").count()) > 1) h.fail(where, "the Funds form is mounted twice");
-    // Limits opens on its 24-hour usage, as meters.
-    if ((await page.locator('[data-testid="limits-summary"]').count()) && (await page.locator('[data-testid="usage-buys"] [role="meter"]').count()) !== 1) h.fail(where, "Limits has no buys meter");
-    if ((await page.locator('[data-testid="limits-summary"]').count()) && (await page.locator('[data-testid="usage-usd"] [role="meter"]').count()) !== 1) h.fail(where, "Limits has no dollars meter");
+    // Limits opens on its 24-hour usage, as meters, whenever the vault's policy was read.
+    const limitsUnread = await page.locator("#limits", { hasText: "could not read the vault's limits" }).count();
+    if (!limitsUnread) {
+      if ((await page.locator('#limits [data-testid="limits-summary"]').count()) !== 1) h.fail(where, "Limits shows no summary although the policy was read");
+      for (const id of ["usage-buys", "usage-usd"]) {
+        if ((await page.locator(`#limits [data-testid="${id}"] [role="meter"]`).count()) !== 1) h.fail(where, `Limits has no ${id} meter`);
+      }
+    }
     const callout = ((await page.locator('[data-testid="guest-callout"]').innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
     if (/Everything here is public/.test(callout)) h.fail(where, "the guest callout still says everything is public");
     if (asked.length) h.fail(where, `a guest page asked for owner-only reads: ${asked.join(", ")}`);

@@ -143,7 +143,10 @@ export const portfolioJourney: Journey = {
       await page.locator('[data-testid="verified-badge"]').waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "the vault did not show as verified"));
       // The results sentence sits in the hint beside Total value.
       await page.locator('#balances h3 [data-testid="hint"]').click();
-      expect(await page.locator('[data-testid="results-note"]').isVisible(), "the results sentence is missing from the Total value hint");
+      await page
+        .locator('[data-testid="results-note"]')
+        .waitFor({ state: "visible", timeout: 10_000 })
+        .catch(() => h.fail(where, "the results sentence is missing from the Total value hint"));
       await page.keyboard.press("Escape");
       expect((await page.locator('[data-testid="getting-back"]').count()) === 1, "the getting-back explanation is missing");
       const endsAt = await page.locator('[data-testid="copying-ends"]').getAttribute("datetime");

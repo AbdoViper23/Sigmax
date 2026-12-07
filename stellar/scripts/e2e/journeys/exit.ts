@@ -44,7 +44,7 @@ import { Keypair, scValToNative } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page, Response } from "playwright-core";
 
 import { loadDeployment } from "../../lib.js";
-import { installWalletBridge, type Harness, type Journey } from "../harness.js";
+import { expandSection, installWalletBridge, type Harness, type Journey } from "../harness.js";
 
 const VAULT = process.env.E2E_EXIT_VAULT ?? "CA4V3EHSYANKQZ5X54WSHZVCTAATUHQPA2OIHLU4U3GGZG6ZJM7OYI64";
 const RELAY = (process.env.RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
@@ -129,6 +129,7 @@ export const exitJourney: Journey = {
         note(`precondition: resumed copying (${await waitTx(ownerPage, "resume")})`);
       }
       if (await chain.pendingOwner(VAULT)) {
+        await expandSection(ownerPage, "ownership");
         await ownerPage.locator('[data-testid="cancel-handover"]').click();
         note(`precondition: cancelled a pending owner (${await waitTx(ownerPage, "cancel")})`);
       }

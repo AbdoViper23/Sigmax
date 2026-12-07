@@ -101,7 +101,7 @@ export function BalancesCard({ view, owner = false }: { view: VaultView; /** The
           {assets.map((a, i) => (
             <TableRow key={a.token} data-asset={a.symbol}>
               <TableHead scope="row" className="font-medium">
-                {parts.length > 0 && <span aria-hidden="true" className="mr-2 inline-block size-2.5 rounded-full align-baseline" style={{ background: colour(i) }} />}
+                {parts.some((p) => p.symbol === a.symbol) && <span aria-hidden="true" className="mr-2 inline-block size-2.5 rounded-full align-baseline" style={{ background: colour(i) }} />}
                 {a.symbol}
                 {a.token === funding && <span className="ml-2 text-xs font-normal text-muted-foreground max-sm:ml-0 max-sm:block">funding asset</span>}
               </TableHead>

@@ -8,7 +8,7 @@ import { Meter } from "@/components/sigmax/Meter";
 import { Button } from "@/components/ui/button";
 import { COPY_TERMS, LIMIT_HINTS, LIMIT_LABELS } from "@/lib/copy";
 import { chain, symbolFor } from "@/lib/deployment";
-import { formatBps, formatUsd, plural } from "@/lib/format";
+import { formatBps, formatUsd } from "@/lib/format";
 import { buildPolicy, formFromPolicy, policyErrors, type PolicyForm } from "@/lib/policy";
 import { limitUsage } from "@/lib/portfolio";
 import { qk } from "@/lib/queries";
@@ -143,9 +143,15 @@ function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy })
   return (
     <div className="flex flex-col gap-5" data-testid="limits-summary">
       <div className="flex flex-col gap-3">
-        <Meter label="Buys, last 24 h" valueText={`${usage.buys.used} of ${usage.buys.max}`} ratio={usage.buys.ratio} tone={usage.buys.near ? "warning" : "default"} testId="usage-buys" />
         <Meter
-          label="Dollars, last 24 h"
+          label={<Labelled label="Buys, last 24 h" hint={LIMIT_LABELS.maxDailyTrades}>{LIMIT_HINTS.maxDailyTrades}</Labelled>}
+          valueText={`${usage.buys.used} of ${usage.buys.max}`}
+          ratio={usage.buys.ratio}
+          tone={usage.buys.near ? "warning" : "default"}
+          testId="usage-buys"
+        />
+        <Meter
+          label={<Labelled label="Dollars, last 24 h" hint={LIMIT_LABELS.maxDailyUsd}>{LIMIT_HINTS.maxDailyUsd}</Labelled>}
           valueText={`${formatUsd(usage.usd.used)} of ${formatUsd(usage.usd.max)}`}
           ratio={usage.usd.ratio}
           tone={usage.usd.near ? "warning" : "default"}
@@ -158,10 +164,6 @@ function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy })
           <span data-testid="limit-max-trade">
             <Usd value={policy.maxTradeUsd} />
           </span>
-        </Figure>
-        <Figure label={<Labelled label={LIMIT_LABELS.maxDailyTrades}>{LIMIT_HINTS.maxDailyTrades}</Labelled>}>{plural(policy.maxDailyTrades, "buy")}</Figure>
-        <Figure label={<Labelled label={LIMIT_LABELS.maxDailyUsd}>{LIMIT_HINTS.maxDailyUsd}</Labelled>}>
-          <Usd value={policy.maxDailyUsd} />
         </Figure>
         <Figure label={<Labelled label={LIMIT_LABELS.bandPct}>{LIMIT_HINTS.bandPct}</Labelled>}>{COPY_TERMS.band(formatBps(policy.maxSlippageBps))}</Figure>
         <Figure label={<Labelled label="Funding asset">{LIMIT_HINTS.funding(funding)}</Labelled>}>{funding}</Figure>
@@ -176,13 +178,13 @@ function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy })
   );
 }
 
-/** A figure's label with its explanation behind an info button. */
-function Labelled({ label, children }: { label: string; children: ReactNode }) {
+/** A label with its explanation behind an info button (`hint`: what the button is about, default the label). */
+function Labelled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <span>
       {label}{" "}
       <span className="inline-block align-middle">
-        <Hint label={label.toLowerCase()}>{children}</Hint>
+        <Hint label={(hint ?? label).toLowerCase()}>{children}</Hint>
       </span>
     </span>
   );
