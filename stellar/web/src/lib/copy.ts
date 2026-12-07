@@ -8,6 +8,7 @@
  */
 
 import { IS_TESTNET } from "./deployment";
+import { MAX_BAND_PCT, MAX_DAILY_TRADES } from "./policy";
 
 // -- vocabulary ----------------------------------------------------------------------------------
 
@@ -22,6 +23,17 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   bandPct: "Price band",
   days: "Copying period",
 };
+
+/** What each limit does, in one plain sentence: the edit form's field hints and the vault page's info buttons. */
+export const LIMIT_HINTS = {
+  maxTradePct: "The most of the vault's balance one copied buy may spend, like a fixed ratio on an exchange.",
+  maxTradeUsd: "A dollar ceiling on any single copied buy, like an amount per order.",
+  maxDailyUsd: "What all copied buys may add up to in any rolling 24 hours.",
+  maxDailyTrades: `How many buys the vault may copy in any rolling 24 hours, from 1 to ${MAX_DAILY_TRADES}.`,
+  bandPct: `How far below the Reflector price a copied trade may fill, pool fee included: the most one trade can lose to a pushed price. At most ${MAX_BAND_PCT}%.${IS_TESTNET ? " The Testnet pool charges 1%." : ""}`,
+  funding: (symbol: string) =>
+    `What you fund the vault with. A trade back into ${symbol} is an exit: the limits never limit an exit, so a close can leave a position in full.`,
+} as const;
 
 export const COPY_TERMS = {
   period: "Copying period",

@@ -16,7 +16,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
@@ -106,26 +105,20 @@ export function OwnershipCard({
       id="ownership"
       title="Ownership"
       description="The owner is the only account that can withdraw, pause or change the limits."
-      // Beside the title from sm up; on phones under it, so the description keeps the card's width.
-      action={
-        pending ? (
-          <StatusBadge tone="info" className="max-sm:hidden">
-            Handover pending
-          </StatusBadge>
-        ) : undefined
-      }
+      // Folded unless a handover is pending (the page mounts this card once that read has settled).
+      collapsible={{
+        defaultOpen: !!pending,
+        summary: (
+          <>
+            {me === view.owner ? "You" : shortAddress(view.owner)}
+            {pending && <StatusBadge tone="info">Handover pending</StatusBadge>}
+          </>
+        ),
+      }}
     >
-      {pending && (
-        <StatusBadge tone="info" className="-mt-2 self-start sm:hidden">
-          Handover pending
-        </StatusBadge>
-      )}
       <dl className="grid gap-4 sm:grid-cols-2">
         <Figure label="Owner">
-          <span className="flex flex-wrap items-center gap-2">
-            <Address value={view.owner} avatar />
-            {me === view.owner && <Badge variant="secondary">You</Badge>}
-          </span>
+          <Address value={view.owner} avatar />
         </Figure>
         <Figure label="Proposed new owner">
           {pending === undefined ? (

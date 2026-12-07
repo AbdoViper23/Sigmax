@@ -122,6 +122,12 @@ export const followJourney: Journey = {
       h.fail(where, "the 'already following' note is not compact after the first step");
     }
     await both("amount");
+    // The amount field's balance line exists once at either width.
+    for (const width of [1280, 390] as const) {
+      await page.setViewportSize({ width, height: HEIGHT[width] });
+      if ((await page.locator("#deposit-balance").count()) > 1) h.fail(`follow ${width}px amount`, "the deposit form is mounted twice");
+    }
+    await page.setViewportSize({ width: 1280, height: HEIGHT[1280] });
 
     // 6. Review.
     await page.locator('[data-testid="follow-continue"]').click();

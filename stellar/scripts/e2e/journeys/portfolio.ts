@@ -33,7 +33,7 @@ import { Address, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import type { Page } from "playwright-core";
 
 import { loadDeployment } from "../../lib.js";
-import type { Journey } from "../harness.js";
+import { expandSection, type Journey } from "../harness.js";
 
 /** The e2e leader the setup vault follows. */
 const E2E_LEADER = "GAWDI7743MHYYHXL3NXTQWQ76WZJOLQZXPC7DU4MORMRZT6TMK75JV4P";
@@ -141,7 +141,10 @@ export const portfolioJourney: Journey = {
       await page.locator("main h1", { hasText: "Vault" }).waitFor();
       await h.checkTitle(page, where, `Vault ${short(vault)} – Sigmax`);
       await page.locator('[data-testid="verified-badge"]').waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "the vault did not show as verified"));
-      expect((await page.locator('[data-testid="results-note"]').count()) === 1, "the results sentence is missing");
+      // The results sentence sits in the hint beside Total value.
+      await page.locator('#balances h3 [data-testid="hint"]').click();
+      expect(await page.locator('[data-testid="results-note"]').isVisible(), "the results sentence is missing from the Total value hint");
+      await page.keyboard.press("Escape");
       expect((await page.locator('[data-testid="getting-back"]').count()) === 1, "the getting-back explanation is missing");
       const endsAt = await page.locator('[data-testid="copying-ends"]').getAttribute("datetime");
       const p0 = await chain.vaultPolicy(vault);
@@ -174,6 +177,28 @@ export const portfolioJourney: Journey = {
       await page.locator('#open-trades [data-testid="vault-position"], #open-trades [data-testid="held-asset"], #open-trades [data-slot="empty"]').first().waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the unlocked open trades did not load"));
       await page.waitForFunction(() => !document.querySelector('#open-trades [role="status"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
       await step("vault");
+      // One Funds card at any width: the rail's from 1024 px, the sheet's (Deposit, Withdraw in the dock) on phones.
+      expect((await page.locator("#funds").count()) === 1 && (await page.locator('[data-testid="deposit-open"]').count()) === 0, "at 1280 px the Funds card is not the rail's one card");
+      expect((await page.locator("#deposit-balance").count()) <= 1, "at 1280 px the Funds form is mounted twice");
+      await page.setViewportSize({ width: 390, height: 844 });
+      where = "portfolio 390px funds sheet";
+      await page.locator('[data-testid="deposit-open"]').waitFor({ timeout: 10_000 });
+      expect((await page.locator("#funds").count()) === 0, "at 390 px a Funds card is mounted before Deposit is pressed");
+      for (const t of ["deposit", "withdraw"] as const) {
+        await page.locator(`[data-testid="${t}-open"]`).click();
+        await page.locator(`[data-testid="${t}-form"]`).waitFor({ timeout: 10_000 });
+        expect((await page.locator("#funds").count()) === 1, `at 390 px ${t} does not open one Funds card`);
+        expect((await page.locator("#deposit-balance").count()) <= 1, "at 390 px the Funds form is mounted twice");
+        if (t === "deposit") {
+          await h.checkA11y(page, where);
+          await h.shot(page, "portfolio-390-funds-sheet", { fullPage: false });
+        }
+        await page.keyboard.press("Escape");
+        await page.locator("#funds").waitFor({ state: "detached", timeout: 10_000 }).catch(() => h.fail(where, "the Funds sheet did not close"));
+      }
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.locator('[data-testid="deposit-form"]').waitFor({ timeout: 10_000 });
+      where = "portfolio 1280px vault";
 
       // "Signals not copied", the owner's alone: the relay's outcomes (stubbed, this relay ran none for the vault) in words.
       where = "portfolio 1280px not copied";
@@ -185,6 +210,7 @@ export const portfolioJourney: Journey = {
       });
       await page.reload({ waitUntil: "domcontentloaded" });
       const missed = page.locator('[data-testid="activity-missed"]');
+      await expandSection(page, "not-copied").catch(() => h.fail(where, '"Signals not copied" did not unfold'));
       await missed.waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the skipped and failed signals are not listed for the owner"));
       const missedText = (await missed.locator('[data-testid="missed-outcome"]').allInnerTexts()).map((r) => r.replace(/\s+/g, " ")).join(" | ");
       expect(/^Bearer \S+/.test(outcomesAuth), "the outcomes were asked for without the owner's session");
@@ -279,6 +305,7 @@ export const portfolioJourney: Journey = {
 
       // 9. Propose a new owner behind the confirmation dialog, 10. cancel the proposal.
       where = "portfolio 1280px propose";
+      await expandSection(page, "ownership");
       await page.locator('[data-testid="transfer-toggle"]').click();
       await page.locator('[data-testid="propose-form"] input[name="new-owner"]').fill(other);
       await page.locator('[data-testid="propose-submit"]').click();
@@ -337,12 +364,14 @@ export const portfolioJourney: Journey = {
           gexpect((await guest.locator(`[data-testid="${id}"]`).count()) === 0, `a guest sees ${id}`);
         }
         gexpect((await guest.getByText("Connect the owner's wallet").count()) <= 1, "the owner note repeats");
+        gexpect((await guest.locator('[data-testid="usage-buys"] [role="meter"]').count()) === 1, "Limits has no buys meter");
         await guest.mouse.move(0, 0);
         await h.checkA11y(guest, gwhere);
         await h.shot(guest, "portfolio-1280-guest-vault");
         await guest.setViewportSize({ width: 390, height: 844 });
         await guest.waitForTimeout(300);
         gwhere = "portfolio 390px guest vault";
+        gexpect((await guest.locator('[data-testid="deposit-open"], [data-testid="withdraw-open"], #funds').count()) === 0, "a guest sees the Funds buttons or card");
         await h.checkNoSideScroll(guest, gwhere);
         await h.checkA11y(guest, gwhere);
         await h.shot(guest, "portfolio-390-guest-vault");

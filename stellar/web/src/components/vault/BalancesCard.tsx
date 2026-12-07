@@ -3,10 +3,11 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { COMPARE_NET, formatDateOnly, netDeposited, plusTradesSentence, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
+import { allocation, COMPARE_NET, formatDateOnly, netDeposited, plusTradesSentence, useOraclePrices, useSummaryPending, useVaultSummary, valueUsd, viewAssets, type VaultSummary } from "@/lib/portfolio";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
 
+import { Hint } from "@/components/sigmax/Hint";
 import { Section } from "@/components/sigmax/Section";
 
 /**
@@ -20,6 +21,8 @@ import { Section } from "@/components/sigmax/Section";
 const TRADE_RESULTS_WHERE = "Each trade's entry price and result are under Open trades and History, from the pool's own fills.";
 /** The same for anyone but the owner, who cannot open Open trades. */
 const TRADE_RESULTS_WHERE_PUBLIC = "Each finished trade's prices and result are under History, from the pool's own fills.";
+/** The allocation bar's segments, in the order of the vault's assets. */
+const ALLOCATION_COLOURS = ["var(--chart-1)", "var(--chart-4)", "var(--chart-2)", "var(--chart-3)", "var(--chart-5)"];
 
 export function BalancesCard({ view, owner = false }: { view: VaultView; /** The viewer manages this vault (sees Open trades). */ owner?: boolean }) {
   const prices = useOraclePrices();
@@ -35,35 +38,52 @@ export function BalancesCard({ view, owner = false }: { view: VaultView; /** The
   // After an Exit now the net leaves out what trades returned ("plus trades"): no comparison then.
   const comparable = !!net && net.historyComplete && !updating && netDeposited(net, assets, funding).fromTrades.length === 0;
 
+  // The allocation bar needs every held asset priced; its colours follow the asset's place in the list.
+  const parts = value && value.unpriced.length === 0 ? allocation(assets.map((a) => ({ symbol: a.symbol, usd: value.byToken[a.token] ?? 0n }))) : [];
+  const colour = (i: number) => ALLOCATION_COLOURS[i % ALLOCATION_COLOURS.length]!;
+
   return (
     <Section id="balances" title="Balances">
       <div className="grid gap-x-8 gap-y-4 sm:grid-cols-[auto_1fr]">
         <div className="flex flex-col gap-1">
-          <h3 className="text-sm font-normal text-muted-foreground">Total value</h3>
+          <h3 className="flex items-center gap-1 text-sm font-normal text-muted-foreground">
+            Total value
+            <Hint label="total value">
+              <p>At the Reflector oracle price, the one the vault checks every trade against.</p>
+              <p data-testid="results-note">
+                {owner ? TRADE_RESULTS_WHERE : TRADE_RESULTS_WHERE_PUBLIC}
+                {comparable && ` ${COMPARE_NET}`}
+              </p>
+            </Hint>
+          </h3>
           <div className="text-4xl font-semibold tracking-tight tabular-nums" data-testid="vault-total">
             {value ? <Usd value={value.usd} /> : prices.isError ? <span className="text-muted-foreground">—</span> : <Skeleton className="h-10 w-40" />}
           </div>
-          <p className="text-xs text-muted-foreground">
-            {prices.isError ? (
-              <>
-                The Reflector price could not be read, so values are not shown.{" "}
-                <Button variant="link" size="xs" className="h-auto p-0 text-xs" onClick={() => void prices.refetch()}>
-                  Try again
-                </Button>
-              </>
-            ) : value?.unpriced.length ? (
-              `Partial: no Reflector price for ${value.unpriced.join(", ")}.`
-            ) : (
-              "At the Reflector oracle price, the one the vault checks every trade against."
-            )}
-          </p>
+          {prices.isError ? (
+            <p className="text-xs text-muted-foreground">
+              The Reflector price could not be read, so values are not shown.{" "}
+              <Button variant="link" size="xs" className="h-auto p-0 text-xs" onClick={() => void prices.refetch()}>
+                Try again
+              </Button>
+            </p>
+          ) : value?.unpriced.length ? (
+            <p className="text-xs text-muted-foreground">Partial: no Reflector price for {value.unpriced.join(", ")}.</p>
+          ) : null}
         </div>
         {(net || netPending || netIndexing) && <NetDeposited summary={net} pending={netPending} indexing={netIndexing} updating={updating} assets={assets} funding={funding} />}
       </div>
-      <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="results-note">
-        {owner ? TRADE_RESULTS_WHERE : TRADE_RESULTS_WHERE_PUBLIC}
-        {comparable && ` ${COMPARE_NET}`}
-      </p>
+      {parts.length > 0 && (
+        <div
+          role="img"
+          aria-label={`Allocation: ${parts.map((p) => `${p.symbol} ${Math.round(p.share * 100)}%`).join(", ")}`}
+          className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full"
+          data-testid="allocation-bar"
+        >
+          {parts.map((p) => (
+            <span key={p.symbol} className="h-full first:rounded-l-full last:rounded-r-full" style={{ width: `${p.share * 100}%`, background: colour(assets.findIndex((a) => a.symbol === p.symbol)) }} />
+          ))}
+        </div>
+      )}
       <Table data-testid="balances-table">
         <TableCaption className="sr-only">What the vault holds, per asset</TableCaption>
         <TableHeader>
@@ -78,9 +98,10 @@ export function BalancesCard({ view, owner = false }: { view: VaultView; /** The
           </TableRow>
         </TableHeader>
         <TableBody>
-          {assets.map((a) => (
+          {assets.map((a, i) => (
             <TableRow key={a.token} data-asset={a.symbol}>
               <TableHead scope="row" className="font-medium">
+                {parts.length > 0 && <span aria-hidden="true" className="mr-2 inline-block size-2.5 rounded-full align-baseline" style={{ background: colour(i) }} />}
                 {a.symbol}
                 {a.token === funding && <span className="ml-2 text-xs font-normal text-muted-foreground max-sm:ml-0 max-sm:block">funding asset</span>}
               </TableHead>

@@ -146,6 +146,17 @@ export async function openTab(page: Page, id: string, timeout = 30_000): Promise
 }
 
 /**
+ * Unfold a collapsible section (the vault page's Signals not copied and Ownership): click its
+ * `${id}-toggle` when the section is folded, then wait until it is open. Does nothing when open.
+ */
+export async function expandSection(page: Page, id: string, timeout = 30_000): Promise<void> {
+  const toggle = page.locator(`[data-testid="${id}-toggle"]`);
+  await toggle.waitFor({ timeout });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click({ timeout });
+  await page.waitForFunction((t) => document.querySelector(`[data-testid="${t}-toggle"]`)?.getAttribute("aria-expanded") === "true", id, { timeout });
+}
+
+/**
  * Install `window.__sigmaxTestWallet` in every page of `ctx`. Signing happens here, in Node, with
  * the client's own `keypairSigner`; the page only ever sees the public key and signed envelopes.
  * Messages are signed as SEP-53 (`ed25519(sha256("Stellar Signed Message:\n" + message))`, the

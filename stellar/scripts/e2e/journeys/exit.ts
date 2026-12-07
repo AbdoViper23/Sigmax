@@ -121,6 +121,8 @@ export const exitJourney: Journey = {
       await ownerPage.goto(`${h.baseUrl}/portfolio/${VAULT}`, { waitUntil: "domcontentloaded" });
       await ownerPage.locator('[data-testid="deposit-form"]').waitFor({ timeout: 60_000 });
       await ownerPage.locator('[data-testid="pause-toggle"]').waitFor({ timeout: 30_000 });
+      // One Funds form on the page (the rail's at 1280 px).
+      if ((await ownerPage.locator("#deposit-balance").count()) > 1) fail("the Funds form is mounted twice");
 
       if (scValToNative(await chain.read(VAULT, "paused"))) {
         await ownerPage.locator('[data-testid="pause-toggle"]', { hasText: "Resume" }).click();
@@ -269,6 +271,10 @@ export const exitJourney: Journey = {
         if (await guest.locator('[data-testid="vault-position"][data-state="open"], [data-testid="exit-now"], [data-testid="unlock-open-trades"]').count()) fail("a guest sees an open trade, Exit now or the owner's unlock");
         const asked = requests.filter((u) => u.includes("positions?state=open"));
         if (asked.length) fail(`the guest page asked for open positions: ${asked.join(", ")}`);
+        await guest.setViewportSize({ width: 390, height: 844 });
+        await guest.waitForTimeout(300);
+        if (await guest.locator('[data-testid="deposit-open"], [data-testid="withdraw-open"], #funds').count()) fail("a guest sees the Funds buttons or card at 390 px");
+        await guest.setViewportSize({ width: 1280, height: 900 });
         note(`guest vault page: no open-positions request (${requests.filter((u) => u.startsWith(RELAY)).length} relay requests seen); note "${noteText.slice(0, 60)}…"`);
         await both(h, guest, where, "exit-4-guest-vault");
       });

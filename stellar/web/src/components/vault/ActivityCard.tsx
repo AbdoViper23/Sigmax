@@ -1,6 +1,7 @@
 import { CircleAlertIcon, CircleSlashIcon } from "lucide-react";
 import { useState } from "react";
 
+import { Hint } from "@/components/sigmax/Hint";
 import { Section } from "@/components/sigmax/Section";
 import { Button } from "@/components/ui/button";
 import { formatDateTime, formatRelative, plural } from "@/lib/format";
@@ -18,11 +19,20 @@ export function ActivityCard({ vault, session }: { vault: string; session: Owner
   if (session.status !== "unlocked") return null;
   const missed = missedOutcomes(outcomes.data);
   if (missed.length === 0) return null;
+  const skipped = missed.filter((o) => o.status === "skipped").length;
+  const failed = missed.length - skipped;
+  const counts = [skipped && `${skipped} skipped`, failed && `${failed} failed`].filter(Boolean).join(", ");
   return (
     <Section
       id="not-copied"
       title="Signals not copied"
-      description="Recorded for the signals Sigmax's relay ran. A skip caused by this vault's own limits is the vault doing its job. Only you see this."
+      collapsible={{ defaultOpen: false, summary: counts }}
+      description={
+        <span className="inline-flex items-center gap-1">
+          Only you see this.
+          <Hint label="signals not copied">Recorded for the signals Sigmax&apos;s relay ran. A skip caused by this vault&apos;s own limits is the vault doing its job.</Hint>
+        </span>
+      }
     >
       <MissedList outcomes={missed} />
     </Section>
@@ -35,12 +45,8 @@ const MISSED_SHOWN = 5;
 function MissedList({ outcomes }: { outcomes: VaultOutcome[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? outcomes : outcomes.slice(0, MISSED_SHOWN);
-  const skipped = outcomes.filter((o) => o.status === "skipped").length;
-  const failed = outcomes.length - skipped;
-  const counts = [skipped && `${skipped} skipped`, failed && `${failed} failed`].filter(Boolean).join(", ");
   return (
     <div className="flex flex-col gap-3" data-testid="activity-missed">
-      <p className="text-sm font-medium">{counts}</p>
       <ul className="flex flex-col divide-y rounded-lg border">
         {shown.map((o) => (
           <li key={o.signal} className="flex items-start gap-3 px-3 py-2.5 text-sm" data-testid="missed-outcome" data-status={o.status} data-reason={o.reason ?? undefined}>

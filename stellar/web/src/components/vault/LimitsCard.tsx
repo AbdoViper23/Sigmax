@@ -1,15 +1,16 @@
 import type { Policy, VaultState } from "@sigmax/stellar-client";
 import { PencilIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { Address } from "@/components/sigmax/Address";
 import { Usd } from "@/components/sigmax/Amount";
+import { Hint } from "@/components/sigmax/Hint";
+import { Meter } from "@/components/sigmax/Meter";
 import { Button } from "@/components/ui/button";
-import { COPY_TERMS, LIMIT_LABELS } from "@/lib/copy";
+import { COPY_TERMS, LIMIT_HINTS, LIMIT_LABELS } from "@/lib/copy";
 import { chain, symbolFor } from "@/lib/deployment";
-import { formatBps, plural } from "@/lib/format";
+import { formatBps, formatUsd, plural } from "@/lib/format";
 import { buildPolicy, formFromPolicy, policyErrors, type PolicyForm } from "@/lib/policy";
-import { entriesLast24h } from "@/lib/portfolio";
+import { limitUsage } from "@/lib/portfolio";
 import { qk } from "@/lib/queries";
 import type { VaultView } from "@/lib/vault";
 
@@ -100,7 +101,7 @@ export function LimitsCard({
     <Section
       id="limits"
       title="Limits"
-      description={`Every copied buy must fit these, or the vault refuses it. ${COPY_TERMS.sellBack}.`}
+      description={`${manage ? "Enforced by your vault contract." : "Enforced by the vault contract."} ${COPY_TERMS.sellBack}.`}
       action={
         manage &&
         !editing && (
@@ -136,35 +137,53 @@ export function LimitsCard({
 }
 
 function LimitsSummary({ state, policy }: { state: VaultState; policy: Policy }) {
-  const used = entriesLast24h(state.recent);
+  const usage = limitUsage(state.recent, policy);
   const minutes = (s: bigint) => Math.round(Number(s) / 60);
+  const funding = symbolFor(policy.fundingAsset);
   return (
-    <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2" data-testid="limits-summary">
-      <Figure label="Leader">
-        <Address value={policy.leader} avatar leaderLink />
-      </Figure>
-      <Figure label="Funding asset">{symbolFor(policy.fundingAsset)}</Figure>
-      <Figure label={LIMIT_LABELS.maxTradePct}>{formatBps(policy.maxTradeBps)}</Figure>
-      <Figure label={LIMIT_LABELS.maxTradeUsd}>
-        <span data-testid="limit-max-trade">
-          <Usd value={policy.maxTradeUsd} />
-        </span>
-      </Figure>
-      <Figure label={LIMIT_LABELS.maxDailyTrades}>{plural(policy.maxDailyTrades, "buy")}</Figure>
-      <Figure label={LIMIT_LABELS.maxDailyUsd}>
-        <Usd value={policy.maxDailyUsd} />
-      </Figure>
-      <Figure label="Used in the last 24 hours">
-        <span className="tabular-nums">
-          {used.count} of {plural(policy.maxDailyTrades, "buy")}, <Usd value={used.usd} /> of <Usd value={policy.maxDailyUsd} />
-        </span>
-      </Figure>
-      <Figure label={LIMIT_LABELS.bandPct}>{COPY_TERMS.band(formatBps(policy.maxSlippageBps))}</Figure>
-      <Figure label="Freshness" className="sm:col-span-2">
-        <span className="font-normal text-muted-foreground">
+    <div className="flex flex-col gap-5" data-testid="limits-summary">
+      <div className="flex flex-col gap-3">
+        <Meter label="Buys, last 24 h" valueText={`${usage.buys.used} of ${usage.buys.max}`} ratio={usage.buys.ratio} tone={usage.buys.near ? "warning" : "default"} testId="usage-buys" />
+        <Meter
+          label="Dollars, last 24 h"
+          valueText={`${formatUsd(usage.usd.used)} of ${formatUsd(usage.usd.max)}`}
+          ratio={usage.usd.ratio}
+          tone={usage.usd.near ? "warning" : "default"}
+          testId="usage-usd"
+        />
+      </div>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
+        <Figure label={<Labelled label={LIMIT_LABELS.maxTradePct}>{LIMIT_HINTS.maxTradePct}</Labelled>}>{formatBps(policy.maxTradeBps)}</Figure>
+        <Figure label={<Labelled label={LIMIT_LABELS.maxTradeUsd}>{LIMIT_HINTS.maxTradeUsd}</Labelled>}>
+          <span data-testid="limit-max-trade">
+            <Usd value={policy.maxTradeUsd} />
+          </span>
+        </Figure>
+        <Figure label={<Labelled label={LIMIT_LABELS.maxDailyTrades}>{LIMIT_HINTS.maxDailyTrades}</Labelled>}>{plural(policy.maxDailyTrades, "buy")}</Figure>
+        <Figure label={<Labelled label={LIMIT_LABELS.maxDailyUsd}>{LIMIT_HINTS.maxDailyUsd}</Labelled>}>
+          <Usd value={policy.maxDailyUsd} />
+        </Figure>
+        <Figure label={<Labelled label={LIMIT_LABELS.bandPct}>{LIMIT_HINTS.bandPct}</Labelled>}>{COPY_TERMS.band(formatBps(policy.maxSlippageBps))}</Figure>
+        <Figure label={<Labelled label="Funding asset">{LIMIT_HINTS.funding(funding)}</Labelled>}>{funding}</Figure>
+      </dl>
+      <p className="flex items-center gap-1 text-sm text-muted-foreground">
+        Signals up to {minutes(policy.maxSignalAgeSecs)} min old, prices up to {minutes(policy.maxOracleAgeSecs)} min
+        <Hint label="freshness">
           Signals older than {minutes(policy.maxSignalAgeSecs)} minutes and prices older than {minutes(policy.maxOracleAgeSecs)} minutes are refused.
-        </span>
-      </Figure>
-    </dl>
+        </Hint>
+      </p>
+    </div>
+  );
+}
+
+/** A figure's label with its explanation behind an info button. */
+function Labelled({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span>
+      {label}{" "}
+      <span className="inline-block align-middle">
+        <Hint label={label.toLowerCase()}>{children}</Hint>
+      </span>
+    </span>
   );
 }

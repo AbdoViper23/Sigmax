@@ -20,6 +20,18 @@ import { Section } from "@/components/sigmax/Section";
 import { OwnerOnlyNote } from "./OwnerOnlyNote";
 import { TxStatus } from "@/components/sigmax/TxSteps";
 
+/** What the Funds card needs from the vault page (also what `FundsSheet` passes through). */
+export interface FundsProps {
+  view: VaultView;
+  me: string | null;
+  isOwner: boolean;
+  /** `chain.verifyVault` passed. Undefined while the check runs. */
+  verified: boolean | undefined;
+  /** Why this visitor cannot act, when they are not the owner. */
+  ownerReason: string | null;
+  tx: TxController;
+}
+
 /**
  * Deposit and withdraw, owner only. Deposits open only for a vault that passed verification;
  * withdrawals always work for the owner, paused or expired alike. Amounts are checked against the
@@ -32,22 +44,23 @@ export function FundsCard({
   verified,
   ownerReason,
   tx,
-}: {
-  view: VaultView;
-  me: string | null;
-  isOwner: boolean;
-  /** `chain.verifyVault` passed. Undefined while the check runs. */
-  verified: boolean | undefined;
-  /** Why this visitor cannot act, when they are not the owner. */
-  ownerReason: string | null;
-  tx: TxController;
+  tab: tabProp,
+  onTabChange,
+  className,
+}: FundsProps & {
+  /** The open tab, when the caller holds it (the phone sheet opens on the button pressed). */
+  tab?: FundsAction;
+  onTabChange?: (tab: FundsAction) => void;
+  className?: string;
 }) {
-  const [tab, setTab] = useState<FundsAction>("deposit");
+  const [ownTab, setOwnTab] = useState<FundsAction>("deposit");
+  const tab = tabProp ?? ownTab;
+  const setTab = (t: FundsAction) => (onTabChange ? onTabChange(t) : setOwnTab(t));
   const assets = viewAssets(view);
   const [token, setToken] = useState(view.state?.policy.fundingAsset ?? assets[0]!.token);
 
   return (
-    <Section id="funds" title="Funds" description="Move money between your wallet and this vault.">
+    <Section id="funds" title="Funds" description="Move money between your wallet and this vault." className={className}>
       <Tabs value={tab} onValueChange={(v) => setTab(v as FundsAction)}>
         <TabsList className="w-full">
           <TabsTrigger value="deposit">Deposit</TabsTrigger>
@@ -168,7 +181,7 @@ function FundsForm({
             value={text}
             onChange={(e) => setText(e.target.value)}
             aria-invalid={shownError ? true : undefined}
-            aria-describedby={`${fid}-hint${shownError ? ` ${fid}-error` : ""}`}
+            aria-describedby={`${action}-balance${shownError ? ` ${fid}-error` : ""}`}
             className="tabular-nums"
             disabled={!canAct}
           />
@@ -186,7 +199,7 @@ function FundsForm({
             )}
           </InputGroupAddon>
         </InputGroup>
-        <FieldDescription id={`${fid}-hint`} className="flex flex-wrap justify-between gap-x-2 text-xs">
+        <FieldDescription id={`${action}-balance`} className="flex flex-wrap justify-between gap-x-2 text-xs">
           <span>{action === "deposit" ? "In your wallet" : "In the vault"}</span>
           <span className="tabular-nums">
             {action === "deposit" && !isOwner ? (

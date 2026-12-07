@@ -1,15 +1,17 @@
-
 import { FinishedTradesTable } from "@/components/positions/FinishedTradesTable";
 import { NoFinishedTrades, PositionsBoundary } from "@/components/positions/PositionStates";
+import { ResultChart } from "@/components/positions/ResultChart";
+import { Hint } from "@/components/sigmax/Hint";
 import { FEE_NOTES } from "@/lib/copy";
 import { Section } from "@/components/sigmax/Section";
 import { EmptyState } from "@/components/sigmax/states";
-import { finishedHeading, POSITIONS_LIMIT, sharedFeeText, useVaultPositions } from "@/lib/positions";
+import { resultSeries, sharedFeeText, useVaultPositions } from "@/lib/positions";
 
 /**
  * A vault's finished trades (opened on a signal, then fully sold on a signal or by the owner's Exit
  * now, or withdrawn and kept), newest first, with chain-proven entry and exit prices and the
- * realized result, after the pool's fees. Public. Open trades are never listed here.
+ * realized result, after the pool's fees, under a running-total chart. Public. Open trades are
+ * never listed here. The pool-fee line stays visible; what counts as finished is behind the hint.
  */
 export function HistoryCard({ vault }: { vault: string }) {
   const q = useVaultPositions(vault, "closed");
@@ -17,8 +19,16 @@ export function HistoryCard({ vault }: { vault: string }) {
   return (
     <Section
       id="history"
-      title="History"
-      description={`${count ? `${finishedHeading(count, POSITIONS_LIMIT)}, newest first. ` : ""}Finished trades only: opened on a signal, then fully sold on a signal or with Exit now, or withdrawn and kept. Prices come from the pool's own fills, on-chain.${count ? ` ${FEE_NOTES.resultsLine(sharedFeeText(q.data ?? []))}` : ""}`}
+      title={
+        <span className="inline-flex items-center gap-1">
+          History
+          <Hint label="history">
+            Finished trades only, newest first: opened on a signal, then fully sold on a signal or with Exit now, or withdrawn and kept. Prices come from the
+            pool&apos;s own fills, on-chain.
+          </Hint>
+        </span>
+      }
+      description={count ? FEE_NOTES.resultsLine(sharedFeeText(q.data ?? [])) : undefined}
       data-testid="history"
     >
       <PositionsBoundary
@@ -34,15 +44,18 @@ export function HistoryCard({ vault }: { vault: string }) {
         }
       >
         {(positions) => (
-          <FinishedTradesTable
-            positions={positions}
-            perspective="vault"
-            heading={null}
-            label="Finished trades of this vault"
-            initial={{ wide: 10, narrow: 5 }}
-            empty={<NoFinishedTrades compact />}
-            data-testid="vault-history"
-          />
+          <>
+            <ResultChart series={resultSeries(positions)} />
+            <FinishedTradesTable
+              positions={positions}
+              perspective="vault"
+              heading={null}
+              label="Finished trades of this vault"
+              initial={{ wide: 10, narrow: 5 }}
+              empty={<NoFinishedTrades compact />}
+              data-testid="vault-history"
+            />
+          </>
         )}
       </PositionsBoundary>
     </Section>

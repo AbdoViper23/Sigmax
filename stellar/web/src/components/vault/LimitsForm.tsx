@@ -5,10 +5,9 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { LIMIT_LABELS } from "@/lib/copy";
-import { IS_TESTNET } from "@/lib/deployment";
+import { LIMIT_HINTS, LIMIT_LABELS } from "@/lib/copy";
 import { formatDateTime, toDate } from "@/lib/format";
-import { MAX_BAND_PCT, MAX_DAILY_TRADES, type FormErrors, type PolicyForm } from "@/lib/policy";
+import { type FormErrors, type PolicyForm } from "@/lib/policy";
 
 /**
  * The vault's limits as a form: every field of `PolicyForm`, each with one plain sentence that
@@ -80,7 +79,7 @@ export function LimitsForm({
   };
 
   return (
-    <FieldGroup className="gap-6">
+    <FieldGroup className="@container gap-6">
       {text("leader", "Leader to follow", "The Stellar account whose signals this vault copies. A new leader takes effect from their next signal.", {
         placeholder: "G…",
         mono: true,
@@ -105,34 +104,31 @@ export function LimitsForm({
             ))}
           </ToggleGroup>
         </div>
-        <FieldDescription id={`${id}-funding-hint`}>
-          What you fund the vault with. A trade back into {funding} is an exit: the limits below never limit an exit, so a close can leave a
-          position in full.
-        </FieldDescription>
+        <FieldDescription id={`${id}-funding-hint`}>{LIMIT_HINTS.funding(funding)}</FieldDescription>
         {errors.fundingAsset && <FieldError>{errors.fundingAsset}</FieldError>}
       </Field>
 
-      <div className="grid gap-6 md:grid-cols-2">
-        {text("maxTradePct", LIMIT_LABELS.maxTradePct, "The most of the vault's balance one copied buy may spend, like a fixed ratio on an exchange.", {
+      <div className="grid gap-6 @lg:grid-cols-2">
+        {text("maxTradePct", LIMIT_LABELS.maxTradePct, LIMIT_HINTS.maxTradePct, {
           unit: "%",
           inputMode: "decimal",
         })}
-        {text("maxTradeUsd", LIMIT_LABELS.maxTradeUsd, "A dollar ceiling on any single copied buy, like an amount per order.", {
+        {text("maxTradeUsd", LIMIT_LABELS.maxTradeUsd, LIMIT_HINTS.maxTradeUsd, {
           prefix: "$",
           inputMode: "decimal",
         })}
-        {text("maxDailyUsd", LIMIT_LABELS.maxDailyUsd, "What all copied buys may add up to in any rolling 24 hours.", {
+        {text("maxDailyUsd", LIMIT_LABELS.maxDailyUsd, LIMIT_HINTS.maxDailyUsd, {
           prefix: "$",
           inputMode: "decimal",
         })}
-        {text("maxDailyTrades", LIMIT_LABELS.maxDailyTrades, `How many buys the vault may copy in any rolling 24 hours, from 1 to ${MAX_DAILY_TRADES}.`, {
+        {text("maxDailyTrades", LIMIT_LABELS.maxDailyTrades, LIMIT_HINTS.maxDailyTrades, {
           unit: "buys",
           inputMode: "numeric",
         })}
         {text(
           "bandPct",
           LIMIT_LABELS.bandPct,
-          `How far below the Reflector price a copied trade may fill, pool fee included: the most one trade can lose to a pushed price. At most ${MAX_BAND_PCT}%.${IS_TESTNET ? " The Testnet pool charges 1%." : ""}`,
+          LIMIT_HINTS.bandPct,
           { unit: "%", inputMode: "decimal" },
         )}
         {text(

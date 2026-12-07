@@ -1,10 +1,11 @@
-import { PauseIcon, PlayIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
+import { ChevronDownIcon, PauseIcon, PlayIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Figure, Section } from "@/components/sigmax/Section";
 import { TxStatus } from "@/components/sigmax/TxSteps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { COPY_TERMS } from "@/lib/copy";
 import { chain, symbolFor } from "@/lib/deployment";
 import { formatRelative, toDate } from "@/lib/format";
@@ -70,10 +71,9 @@ export function CopyingCard({
   return (
     <Section id="copying" title="Copying">
       <p className="text-sm text-muted-foreground">{statusHint[status]}</p>
-      <dl className="grid grid-cols-2 gap-4">
-        <Figure label="Trading">{view.paused ? "Paused by the owner" : "On"}</Figure>
+      <dl>
         {policy && d ? (
-          <Figure label={d.expired ? COPY_TERMS.ended : COPY_TERMS.ends} className="col-span-2">
+          <Figure label={d.expired ? COPY_TERMS.ended : COPY_TERMS.ends}>
             <EndDate at={policy.expiresAt} testId="copying-ends" />
           </Figure>
         ) : (
@@ -158,13 +158,19 @@ function GettingBack({ view, status }: { view: VaultView; status: VaultStatusKin
       </Alert>
     );
   }
+  // Folded, but mounted (found by in-page search): the explanation is there when asked for.
   return (
-    <div className="flex flex-col gap-1 border-t pt-4" data-testid="getting-back">
-      <h3 className="text-sm font-semibold">Getting back to {funding}</h3>
-      <p className="text-xs text-muted-foreground">
-        When the leader closes, your vault sells its {otherNames} back into {funding}. {COPY_TERMS.sellBack}, even when your buy limits are used up. A close is
-        not copied while copying is paused or over; you can always use Exit now under Open trades: withdraw the {otherNames} and sell it from your wallet.
-      </p>
-    </div>
+    <Collapsible className="border-t pt-3" data-testid="getting-back">
+      <CollapsibleTrigger className="group flex w-full items-center justify-between gap-3 rounded-md text-left text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        Getting back to {funding}
+        <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsibleContent hiddenUntilFound>
+        <p className="pt-2 text-xs text-muted-foreground">
+          When the leader closes, your vault sells its {otherNames} back into {funding}. {COPY_TERMS.sellBack}, even when your buy limits are used up. A close is
+          not copied while copying is paused or over; you can always use Exit now under Open trades: withdraw the {otherNames} and sell it from your wallet.
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

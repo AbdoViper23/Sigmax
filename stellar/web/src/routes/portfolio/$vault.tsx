@@ -18,6 +18,7 @@ import { ActivityCard } from "@/components/vault/ActivityCard";
 import { BalancesCard } from "@/components/vault/BalancesCard";
 import { CopyingCard } from "@/components/vault/CopyingCard";
 import { FundsCard } from "@/components/vault/FundsCard";
+import { FundsSheet } from "@/components/vault/FundsSheet";
 import { HistoryCard } from "@/components/vault/HistoryCard";
 import { LimitsCard } from "@/components/vault/LimitsCard";
 import { OpenTradesCard } from "@/components/vault/OpenTradesCard";
@@ -26,6 +27,7 @@ import { ReadOnlySummary } from "@/components/vault/ReadOnlySummary";
 import { isContractAddress } from "@/lib/address";
 import { chain } from "@/lib/deployment";
 import { formatRelative, shortAddress, toDate } from "@/lib/format";
+import { useMediaQuery, WIDE } from "@/lib/media";
 import { titled } from "@/lib/meta";
 import { delegationState } from "@/lib/policy";
 import { formatDateTimeZone, managesVault, pk, statusLabel, statusTone, vaultStatus, vaultViewer, type Viewer } from "@/lib/portfolio";
@@ -140,13 +142,18 @@ function VaultBody({ view }: { view: VaultView }) {
   const isOwner = viewer === "owner";
   const ownerReason = viewer === "owner-wrong-network" ? "Switch your wallet to this network to manage the vault." : null;
   const verified = check.isPending ? undefined : check.data?.ok === true;
+  const wide = useMediaQuery(WIDE);
+  const funds = { view, me, isOwner, verified, ownerReason, tx };
 
   return (
     <div className="flex flex-col gap-6">
       <Notices view={view} viewer={viewer} me={me} pending={pending} verified={verified} checkReason={check.data && !check.data.ok ? check.data.reason : undefined} tx={tx} />
-      {/* DOM order is the phone order: Balances, Open trades, History, then the controls (round 3,
-          decision 6). From 1024 px the aside moves to the right-hand column. */}
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_auto_auto_auto_1fr]">
+      {/* Below 1024 px the Funds card opens from Deposit and Withdraw (the phone dock); from 1024 px it
+          heads the rail. One Funds card either way. */}
+      {manage && !wide && <FundsSheet {...funds} />}
+      {/* DOM order is the phone order: Balances, Open trades, History, the controls, then the folded
+          Signals not copied and Ownership. From 1024 px the aside is the right-hand column. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_auto_auto_1fr]">
         <div className="lg:col-start-1 lg:row-start-1">
           <BalancesCard view={view} owner={manage} />
         </div>
@@ -156,25 +163,24 @@ function VaultBody({ view }: { view: VaultView }) {
         <div className="lg:col-start-1">
           <HistoryCard vault={view.vault} />
         </div>
-        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-7 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
+        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-6 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
           {manage ? (
             <>
-              <FundsCard view={view} me={me} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
+              {wide && <FundsCard {...funds} />}
               <CopyingCard view={view} status={status} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
             </>
           ) : (
             <ReadOnlySummary view={view} status={status} pending={pending} />
           )}
+          <LimitsCard view={view} manage={manage} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
         </aside>
         <div className="empty:hidden lg:col-start-1">
           <ActivityCard vault={view.vault} session={session} />
         </div>
-        <div className="lg:col-start-1">
-          <LimitsCard view={view} manage={manage} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
-        </div>
         {manage && (
           <div className="lg:col-start-1">
-            <OwnershipCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} pending={pending} tx={tx} />
+            {/* Mounted once the pending-owner read settles, so a pending handover opens it. */}
+            <OwnershipCard key={pendingQ.isPending ? "reading" : "read"} view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} pending={pending} tx={tx} />
           </div>
         )}
       </div>
