@@ -339,8 +339,8 @@ async function emptyProfile(h: Harness, page: Page, both: (name: string) => Prom
     .locator('[data-testid="leader-new"]')
     .waitFor({ timeout: 60_000 })
     .catch(() => h.fail("follow new leader profile", 'no "New leader" state for an account without signals'));
-  const intro = await page.locator('[data-testid="leader-intro"]').innerText().catch(() => "");
-  if (!/links this exact address from their own X or Telegram/.test(intro) || !intro.includes(fresh)) h.fail("follow new leader profile", "no visitor intro with the full address");
+  if (!(await page.locator('[data-testid="leader-intro"]').count())) h.fail("follow new leader profile", "no visitor intro");
+  await checkAddressHint(h, page, "follow new leader profile", fresh);
   await both("leader-new");
 }
 
@@ -378,16 +378,14 @@ async function clickCentre(page: Page, el: ReturnType<Page["locator"]>) {
 /**
  * The profile's must-haves, tab by tab: the visitor intro; Finished trades (the default tab) with
  * no open trade, the two notes and signal links that land on the Signals tab; Signals with honest
- * 0-copy rows and "Latest N of M"; What you trust; Costs. Ends back on Finished trades.
+ * 0-copy rows, the count once (on the tab); What you trust; Costs. Ends back on Finished trades.
  */
 async function checkProfile(h: Harness, page: Page, where: string) {
   if (!(await page.locator('[data-testid="leader-intro"]').count())) {
     // Hidden only when the connected wallet already copies this leader.
     console.log(`  ${where}: intro hidden (this wallet already copies the leader)`);
-  } else {
-    const intro = await page.locator('[data-testid="leader-intro"]').innerText();
-    if (!/links this exact address from their own X or Telegram/.test(intro)) h.fail(where, "the intro does not tell visitors to check the address");
   }
+  await checkAddressHint(h, page, where, new URL(page.url()).pathname.split("/")[2]!);
   // Decision 6: finished trades come first, as the default tab (left out of the URL).
   const order = await page.locator('[role="tablist"] [data-testid^="tab-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
   if (order.join(",") !== "tab-trades,tab-signals,tab-trust,tab-costs") h.fail(where, `the tabs read ${order.join(", ")}`);
@@ -397,15 +395,17 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   // Finished trades only: no open trade on the public profile, and the note says why a viewer could still find them.
   await page.locator('[data-testid="finished-trades"], [data-testid="trade-list"] h2').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
   const heading = (await page.locator('[data-testid="finished-trades-heading"]').innerText().catch(() => "")).trim();
-  if (heading && !/^(Latest \d[\d,]* finished trades|\d[\d,]* finished trades?|Finished trades)$/.test(heading)) h.fail(where, `finished trades heading reads "${heading}"`);
+  // The tab's badge owns the count: the heading says none.
+  if (heading && heading !== "Finished trades") h.fail(where, `finished trades heading reads "${heading}"`);
   const note = await page.locator('[data-testid="open-trades-note"]').innerText().catch(() => "");
   if (!/Open trades are not listed here\. Every copied swap is public on Stellar/.test(note)) h.fail(where, "the profile does not say open trades are left out");
   if (await page.locator('[data-testid="vault-position"][data-state="open"], [data-testid="leader-position"][data-state="open"]').count()) h.fail(where, "an open trade is shown on the public profile");
   if (await page.locator('[data-testid="trade-row"], [data-testid="trade-item"]').count()) h.fail(where, "the copied-trades list is still on the profile");
-  const finishedTile = await page.locator('[data-testid="finished-count"]').innerText().catch(() => "");
-  const rows = await page.locator('[data-testid="finished-row"]').count();
-  if (finishedTile && /^(\d|Latest)/.test(heading) && !heading.includes(finishedTile.replace("+", ""))) h.fail(where, `the Finished trades count (${finishedTile}) and the heading ("${heading}") disagree`);
-  if (/^\d/.test(heading) && rows === 0 && (await page.locator('[data-testid="finished-item"]').count()) === 0) h.fail(where, "a finished trades count with no rows");
+  const finishedTile = (await page.locator('[data-testid="finished-count"]').innerText().catch(() => "")).trim();
+  const finishedN = /^\d[\d,]*\+?$/.test(finishedTile) ? Number(finishedTile.replace(/[,+]/g, "")) : null;
+  if (finishedN === null) h.fail(where, `the Finished trades tab has no count ("${finishedTile}")`);
+  const rows = (await page.locator('[data-testid="finished-row"]').count()) + (await page.locator('[data-testid="finished-item"]').count());
+  if (finishedN !== null && finishedN > 0 && rows === 0) h.fail(where, `the Finished trades tab counts ${finishedTile} with no rows`);
   if (/average return:|ranked #\d|win rate/i.test(await page.locator("main").innerText())) h.fail(where, "the profile shows an average return, a ranking or a win rate");
   // The pool-fee note beside results stays visible.
   const resultsNote = await page.locator('[data-testid="results-note"]:visible').innerText().catch(() => "");
@@ -415,7 +415,8 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   if (finishedShown) {
     if ((page.viewportSize()?.width ?? 0) >= 1280 && (await page.locator('[data-testid="finished-row"]:visible').count()) === 0) h.fail(where, "the finished trades table does not show at 1280 px");
     if ((await page.locator('[data-testid="finished-signals"]:visible').count()) === 0) h.fail(where, "finished trades do not name their signals");
-    if ((await page.locator('[data-testid="result-chart"]').count()) === 0 && finishedTile && Number(finishedTile.replace("+", "")) >= 2) h.fail(where, "no running-total chart beside two or more finished trades");
+    if (finishedN === null) h.fail(where, "finished trades are listed with no count to check the chart against");
+    else if (finishedN >= 2 && (await page.locator('[data-testid="result-chart"]').count()) === 0) h.fail(where, "no running-total chart beside two or more finished trades");
     const link = page.locator('[data-testid="finished-signals"]:visible [data-testid="signal-jump-link"]').first();
     if (await link.count()) {
       const seq = (await link.innerText()).trim();
@@ -434,13 +435,14 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   // Decision 4: no public success rate anywhere on the profile.
   if (/went through|success rate|\d+%/i.test(list)) h.fail(where, "the signal list still shows a success rate");
   const signalsHeading = (await page.locator('[data-testid="signals-heading"]').innerText()).trim();
-  if (!/^(Latest \d[\d,]* of \d[\d,]* signals|\d[\d,]* signals?)$/.test(signalsHeading)) h.fail(where, `signals heading reads "${signalsHeading}"`);
+  // The tab's badge owns the count: the heading says whether the list is all of them.
+  if (!/^(Latest signals|All signals)$/.test(signalsHeading)) h.fail(where, `signals heading reads "${signalsHeading}"`);
   const more = (await page.locator('[data-testid="signals-more"]:visible').innerText().catch(() => "")).trim();
   if (signalsHeading.startsWith("Latest") && /Show all/.test(more)) h.fail(where, `"${more}" on a partial signal list ("${signalsHeading}")`);
-  // "Latest N of M": M is the same count as the Signals tab's.
-  const ofTotal = /of (\d[\d,]*) signals/.exec(signalsHeading)?.[1]?.replace(/,/g, "");
-  const count = (await page.locator('[data-testid="signals-count"]').innerText()).replace(/,/g, "").trim();
-  if (ofTotal && ofTotal !== count) h.fail(where, `"${signalsHeading}" while the Signals tab says ${count}`);
+  const count = Number((await page.locator('[data-testid="signals-count"]').innerText()).replace(/,/g, "").trim());
+  const listedRows = await page.locator('[data-testid="signal-row"]').count();
+  if (!Number.isInteger(count)) h.fail(where, "the Signals tab has no count");
+  else if (signalsHeading === "All signals" ? listedRows !== count : listedRows >= count) h.fail(where, `"${signalsHeading}" lists ${listedRows} while the Signals tab says ${count}`);
   const zero = page.locator('[data-testid="signal-row"][data-copies="0"]');
   if ((await zero.count()) > 0) {
     if (!(await page.locator('[data-testid="zero-copies-note"]').count())) h.fail(where, "0-copy signals without the footnote");
@@ -460,6 +462,20 @@ async function checkProfile(h: Harness, page: Page, where: string) {
   if (!/Sigmax takes no fee today/.test(await page.locator('[data-testid="fees"]').innerText().catch(() => ""))) h.fail(where, "the costs tab does not state the fees");
 
   await openTab(page, "trades");
+}
+
+/** The address check sits in a hint beside the header's address: it names X or Telegram and shows the full address. */
+async function checkAddressHint(h: Harness, page: Page, where: string, address: string) {
+  const hint = page.locator('[data-testid="leader-address"] [data-testid="hint"]');
+  if (!(await hint.count())) return h.fail(where, "no address-check hint beside the header's address");
+  await hint.click();
+  const content = page.locator('[data-slot="popover-content"]');
+  await content.waitFor({ timeout: 5_000 }).catch(() => undefined);
+  const text = await content.innerText().catch(() => "");
+  const full = ((await content.locator('[data-testid="leader-full-address"]').textContent().catch(() => "")) ?? "").replace(/\s+/g, "");
+  if (!/links this exact address from their own X or Telegram/.test(text)) h.fail(where, "the address hint does not tell visitors to check the address");
+  if (full !== address) h.fail(where, `the address hint shows "${full}", not the full address`);
+  await page.keyboard.press("Escape");
 }
 
 /** On a phone: Copy this leader in the dock (once), the stats above the tabs, at most 3 signal rows before "Show all". */

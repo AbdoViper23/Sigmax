@@ -88,8 +88,8 @@ export class Harness {
    * The 390 px check: the page must not scroll sideways, and no visible content may stick out of
    * the viewport (content clipped by an `overflow: hidden` ancestor does not scroll, so the first
    * test alone misses it). Decorative layers (`aria-hidden`) are ignored, and so is content inside
-   * a strip that scrolls sideways on its own (`overflow-x: auto` or `scroll`, such as a tab list)
-   * while the strip itself fits the viewport.
+   * a strip marked `data-scroll-strip` (one that scrolls sideways on its own by design, such as the
+   * profile's tab list) while the strip itself fits the viewport.
    */
   async checkNoSideScroll(page: Page, where: string) {
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -98,10 +98,9 @@ export class Harness {
       const out = [];
       for (const el of document.querySelectorAll("main h1, main h2, main h3, main p, main a, main button, main li, main dd, main figure, main [data-slot]")) {
         if (el.closest("[aria-hidden=true]")) continue;
-        let scroller = el.parentElement;
-        while (scroller && !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) scroller = scroller.parentElement;
-        if (scroller && scroller !== document.documentElement && scroller !== document.body) {
-          const s = scroller.getBoundingClientRect();
+        const strip = el.closest("[data-scroll-strip]");
+        if (strip) {
+          const s = strip.getBoundingClientRect();
           if (s.left >= -1 && s.right <= window.innerWidth + 1) continue;
         }
         const r = el.getBoundingClientRect();

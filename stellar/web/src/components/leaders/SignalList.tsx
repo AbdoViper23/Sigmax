@@ -50,7 +50,16 @@ export function SignalJumpLink({ address, seq, children, className }: { address:
  * The heading says "Latest 20 of 26 signals" when `total` (the relay's `signalsTotal`, else the
  * leader's signal count) is more than the list holds, and "all" only when it is not.
  */
-export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?: number }) {
+export function SignalList({
+  signals,
+  total,
+  heading,
+}: {
+  signals: LeaderSignal[];
+  total?: number;
+  /** Replaces the counted heading ("Latest 20 of 26 signals"), for a page that shows the count elsewhere. */
+  heading?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   const listRef = useRef<HTMLOListElement>(null);
   const max = signalScale(signals);
@@ -107,7 +116,7 @@ export function SignalList({ signals, total }: { signals: LeaderSignal[]; total?
     <section aria-labelledby="signals-title" data-testid="signal-list" className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-col gap-1">
         <h2 id="signals-title" className="text-xl font-semibold tracking-tight" data-testid="signals-heading">
-          {signalsHeading(signals.length, total)}
+          {heading ?? signalsHeading(signals.length, total)}
         </h2>
         <p className="max-w-[65ch] text-sm text-muted-foreground" data-testid="signals-lead">
           Each bar shows how many follower vaults copied that signal on-chain.

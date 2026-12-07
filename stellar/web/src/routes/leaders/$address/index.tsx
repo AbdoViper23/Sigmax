@@ -77,7 +77,10 @@ function Profile({ address }: { address: string }) {
           </>
         }
       >
-        <Address value={address} chars={8} className="mt-2 text-sm text-muted-foreground" />
+        <div className="mt-2 flex flex-wrap items-center gap-1" data-testid="leader-address">
+          <Address value={address} chars={8} className="text-sm text-muted-foreground" />
+          <AddressCheck address={address} />
+        </div>
         <VerifiedDomain address={address} className="mt-1.5" />
       </PageHeader>
 
@@ -99,9 +102,8 @@ function Profile({ address }: { address: string }) {
 }
 
 /**
- * For a visitor who arrived from a shared link: what Sigmax is, in two lines, and how to know
- * this address really is the person who shared it (decision 3: no self-declared names). Hidden
- * once the connected wallet already has a vault copying this leader.
+ * For a visitor who arrived from a shared link: what Sigmax is, in one sentence. Hidden once the
+ * connected wallet already has a vault copying this leader.
  */
 function Intro({ address }: { address: string }) {
   const { address: owner } = useWallet();
@@ -109,18 +111,28 @@ function Intro({ address }: { address: string }) {
   const following = owned.data?.some((v) => v.leader === address) ?? false;
   if (following || (owner && owned.isPending)) return null;
   return (
-    <aside aria-label="About Sigmax" className="mb-8 flex flex-col gap-2 rounded-xl border bg-muted/40 p-4 text-sm md:px-5" data-testid="leader-intro">
+    <aside aria-label="About Sigmax" className="mb-8 rounded-xl border bg-muted/40 p-4 text-sm md:px-5" data-testid="leader-intro">
       <p className="max-w-[75ch]">
-        <span className="font-medium">New to Sigmax?</span> It copies this trader&apos;s sealed signals into a vault only you control. You set the limits,
-        and you can pause or withdraw at any time.{" "}
+        <span className="font-medium">New to Sigmax?</span> It copies this trader&apos;s sealed signals into a vault only you control.{" "}
         <Link to="/" hash="path-title" className="font-medium whitespace-nowrap text-foreground underline underline-offset-4">
           How it works
         </Link>
       </p>
-      <p className="max-w-[75ch] text-muted-foreground">Check that the leader links this exact address from their own X or Telegram:</p>
+    </aside>
+  );
+}
+
+/**
+ * How to know this address really is the person who shared it (decision 3: no self-declared
+ * names): the full address in groups of 4, to compare by eye with the one the leader posts.
+ */
+function AddressCheck({ address }: { address: string }) {
+  return (
+    <Hint label="checking this address">
+      <p>Check that the leader links this exact address from their own X or Telegram:</p>
       <div className="flex min-w-0 items-start gap-1">
         {/* Groups of 4 to compare by eye; copying the text gives the address without spaces. */}
-        <code className="min-w-0 rounded bg-background px-1.5 py-1 font-mono text-xs leading-relaxed text-foreground" translate="no" data-testid="leader-full-address">
+        <code className="min-w-0 rounded bg-muted px-1.5 py-1 font-mono text-xs leading-relaxed text-foreground" translate="no" data-testid="leader-full-address">
           {address.match(/.{1,4}/g)!.map((g, i) => (
             <Fragment key={i}>
               {i > 0 && <wbr />}
@@ -130,7 +142,7 @@ function Intro({ address }: { address: string }) {
         </code>
         <CopyButton value={address} label="Copy the full address" />
       </div>
-    </aside>
+    </Hint>
   );
 }
 
@@ -189,7 +201,7 @@ function Record({ leader }: { leader: LeaderDetail }) {
       <StatRow leader={leader} />
       <Tabs value={tab} onValueChange={onTab} className="gap-6">
         {/* On phones the four tabs scroll sideways inside this strip, never the page. */}
-        <div className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:-mx-1 md:px-1">
+        <div data-scroll-strip className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:-mx-1 md:px-1">
           <TabsList variant="line" aria-label="This leader's record" className="h-11 w-max min-w-full justify-start gap-2 p-0 pb-1 sm:h-11">
             <TabsTrigger value="trades" className="flex-none px-1" data-testid="tab-trades">
               Finished trades
@@ -229,8 +241,17 @@ function Record({ leader }: { leader: LeaderDetail }) {
           />
         </TabsContent>
         <TabsContent value="signals" className="flex flex-col gap-6">
-          <SignalStrip signals={leader.recentSignals} />
-          {leader.recentSignals.length > 0 && <SignalList signals={leader.recentSignals} total={leader.signalsTotal ?? leader.signals} />}
+          {leader.recentSignals.length > 0 && (
+            <>
+              <SignalStrip signals={leader.recentSignals} />
+              {/* The tab's badge owns the count. */}
+              <SignalList
+                signals={leader.recentSignals}
+                total={leader.signalsTotal ?? leader.signals}
+                heading={leader.recentSignals.length < (leader.signalsTotal ?? leader.signals) ? "Latest signals" : "All signals"}
+              />
+            </>
+          )}
         </TabsContent>
         <TabsContent value="trust">
           <TrustPoints titled={false} className="max-w-3xl" />
@@ -300,6 +321,7 @@ function FinishedTrades({ closed, renderSignal }: { closed: ReturnType<typeof us
             <FinishedTradesTable
               positions={data.positions}
               perspective="leader"
+              heading="Finished trades"
               initial={{ wide: 10, narrow: 3 }}
               renderSignal={renderSignal}
               hint={

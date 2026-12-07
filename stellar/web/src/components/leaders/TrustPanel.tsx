@@ -15,7 +15,7 @@ export function TrustPoints({ titled = true, className }: { titled?: boolean; cl
   return (
     <section
       aria-labelledby={titled ? "trust-title" : undefined}
-      aria-label={titled ? undefined : "What you are trusting"}
+      aria-label={titled ? undefined : "What you trust"}
       className={cn(cardClass, className)}
       data-testid="trust-panel"
     >
