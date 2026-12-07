@@ -47,6 +47,7 @@ import {
 import { Address, Asset, Keypair, nativeToScVal, Operation, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { fmt, fundWithFriendbot, loadDeployment, sleep, submitClassic } from "./lib.js";
+import { leaderSession, type LeaderSession } from "./lib/leader-session.js";
 
 const DIR = process.env.SIGMAX_LOADTEST_DIR ?? join(homedir(), ".sigmax-loadtest");
 const STATE_PATH = join(DIR, "state.json");
@@ -511,11 +512,12 @@ state: ${STATE_PATH}`);
 
 // -- run: report model ----------------------------------------------------------------------
 
-/** One vault result as the agent's `GET /signals/:commitment` returns it. */
+/** One vault result as the agent's `GET /signals/:commitment` returns it to the job's leader (its session token). */
 export interface JobResult {
   vault: string;
   status: "submitted" | "skipped" | "failed";
-  reason?: string;
+  /** A fixed reason code (`agent/src/outcomes.ts`), null for a submitted swap. */
+  reason?: string | null;
   attempts?: number;
   tx?: string;
   tokenIn?: string;
@@ -535,9 +537,9 @@ export interface JobFanOut {
   /** False when `/plan` failed and the relay authorized every vault in turn. */
   planned: boolean;
   planError?: string;
-  /** Per `/plan` request, the budget per pool in base units of the input token. */
+  /** Per `/plan` request, the budget per pool in base units of the input token; empty while no vault copied. */
   budgets: Record<string, string>[];
-  /** Vaults `/plan` skipped, by reason. */
+  /** Vaults `/plan` skipped, by reason code. */
   planSkips: Record<string, number>;
   maxInFlight: number;
 }
@@ -545,6 +547,7 @@ export interface JobFanOut {
 export interface Job {
   commitment: string;
   status: string;
+  leader?: string;
   error?: string;
   results: JobResult[];
   fanOut?: JobFanOut;
@@ -721,7 +724,7 @@ export function buildSignalReport(input: {
       index,
       vault: address,
       status: r.status,
-      reason: r.reason,
+      reason: r.reason ?? undefined,
       attempts: r.attempts,
       tokenIn: tick(r.tokenIn),
       tokenOut: tick(r.tokenOut),
@@ -842,7 +845,7 @@ function fanOutSummary(f?: JobFanOut): string {
   if (!f.planned) return `/plan failed (${f.planError ?? "?"}); vaults authorized in factory order, ${inFlight}`;
   const budgets = f.budgets
     .map((b) => Object.entries(b).map(([pool, amount]) => `${fmt(BigInt(amount))} on ${short(pool, 8)}`).join(", ") || "none")
-    .join(" | ");
+    .join(" | ") || "none";
   const skips = Object.entries(f.planSkips).map(([k, v]) => `${v}× ${k}`).join("; ") || "none";
   return `budget ${budgets}; skipped by the plan: ${skips}; shuffled order, ${inFlight}`;
 }
@@ -930,13 +933,13 @@ async function agent<T>(path: string, body?: unknown): Promise<T> {
 
 const FINISHED = new Set(["done", "partial", "failed"]);
 
-async function waitForJob(commitment: string, timeoutMs: number, label: string): Promise<{ job?: Job; timedOut: boolean }> {
+async function waitForJob(session: LeaderSession, commitment: string, timeoutMs: number, label: string): Promise<{ job?: Job; timedOut: boolean }> {
   const deadline = Date.now() + timeoutMs;
   let job: Job | undefined;
   let lastPrint = 0;
   while (Date.now() < deadline) {
     try {
-      job = await agent<Job>(`/signals/${commitment}`);
+      job = await session.readJob<Job>(commitment);
     } catch (e) {
       console.log(`  ${label}: ${messageOf(e)}`);
     }
@@ -1025,6 +1028,9 @@ async function run(args: string[]): Promise<void> {
   );
 
   const leader = keypairOf(state.leader);
+  // The relay serves a job's per-vault results (vault, order, attempts, channel) only to the job's leader.
+  const session = leaderSession(AGENT, leader);
+  await session.token();
   const startedAt = new Date();
   const report: RunReport = {
     label,
@@ -1099,14 +1105,14 @@ async function run(args: string[]): Promise<void> {
         state.lastEntry = { commitment, at: new Date().toISOString(), label };
         saveState(state);
       }
-      ({ job, timedOut } = await waitForJob(commitment, timeoutMs, sigKind));
+      ({ job, timedOut } = await waitForJob(session, commitment, timeoutMs, sigKind));
       if (!timedOut && job && (job.status === "partial" || job.status === "failed")) {
         // At most one re-post: the relay then runs only the vaults that have not traded the signal.
         console.log(`  ${sigKind}: ${job.status} (${job.error ?? "some vaults failed"}); re-posting once`);
         reposted = true;
         try {
           await retrying(`${sigKind} re-post`, post, 4);
-          ({ job, timedOut } = await waitForJob(commitment, timeoutMs, sigKind));
+          ({ job, timedOut } = await waitForJob(session, commitment, timeoutMs, sigKind));
         } catch (e) {
           note("re-post", e);
         }

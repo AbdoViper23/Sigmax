@@ -33,15 +33,18 @@ import {
 import { Address, Keypair, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { fmt, fundWithFriendbot, loadDeployment, newFundedAccount, sleep } from "./lib.js";
+import { leaderSession, type LeaderSession } from "./lib/leader-session.js";
 
 const AGENT = process.env.AGENT_URL ?? "http://127.0.0.1:8788";
 const USDC_SOURCE_POOL = process.env.USDC_SOURCE_POOL ?? "CAYBMZYJCOMMOHOGOGBK7ANIKF3JPZAL4D7SWAPVPHC4WBMOUT5DJN5B";
 const EXPLORER = "https://stellar.expert/explorer/testnet/tx/";
 
+/** A job as the relay serves it to its leader's session: full per-vault results. */
 interface Job {
   status: string;
+  leader?: string;
   error?: string;
-  results: { vault: string; status: string; reason?: string; tx?: string; amountIn?: string; minOut?: string }[];
+  results: { vault: string; status: string; reason?: string | null; tx?: string; amountIn?: string; minOut?: string }[];
 }
 
 async function agent<T>(path: string, body?: unknown): Promise<T> {
@@ -55,9 +58,9 @@ async function agent<T>(path: string, body?: unknown): Promise<T> {
   return json;
 }
 
-async function waitForJob(commitment: string): Promise<Job> {
+async function waitForJob(session: LeaderSession, commitment: string): Promise<Job> {
   for (let i = 0; i < 120; i++) {
-    const job = await agent<Job>(`/signals/${commitment}`);
+    const job = await session.readJob<Job>(commitment);
     if (job.status === "done" || job.status === "partial" || job.status === "failed") return job;
     await sleep(3_000);
   }
@@ -83,6 +86,8 @@ async function main() {
   const leader = Keypair.random();
   await fundWithFriendbot(leader.publicKey());
   console.log(`leader: ${leader.publicKey()}`);
+  // The relay serves a job's per-vault results (vault, amounts, tx) only to the job's leader.
+  const session = leaderSession(AGENT, leader);
 
   // Follower: account, test USDC, vault, deposit.
   const follower = await newFundedAccount(chain, "follower");
@@ -143,13 +148,13 @@ async function main() {
     await agent("/signals", { commitment: sealed.commitmentHex, ciphertext: sealed.ciphertextHex });
     const committed = await chain.commitSignal(leader.publicKey(), keypairSigner(leader), sealed);
     console.log(`\n${label}: committed ${sealed.commitmentHex.slice(0, 16)}…  (${EXPLORER}${committed.hash})`);
-    let job = await waitForJob(sealed.commitmentHex);
+    let job = await waitForJob(session, sealed.commitmentHex);
     for (let retry = 1; job.status !== "done" && retry <= 2; retry++) {
       // Re-posting a failed or partial commitment makes the agent run it again, only for vaults
       // that have not traded it (Testnet RPC drops happen).
       console.log(`  ${label} ${job.status} (${job.error ?? "some vaults did not trade"}); asking the agent to retry`);
       await agent("/signals", { commitment: sealed.commitmentHex, ciphertext: sealed.ciphertextHex });
-      job = await waitForJob(sealed.commitmentHex);
+      job = await waitForJob(session, sealed.commitmentHex);
     }
     if (job.status === "failed") throw new Error(`${label} failed: ${job.error}`);
     for (const r of job.results) {
