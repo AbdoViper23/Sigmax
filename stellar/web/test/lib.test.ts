@@ -4,6 +4,7 @@ import { stellarIdenticon } from "@/lib/identicon";
 import { formatAmount, formatBps, formatPercent, formatRelative, formatUsd, parseAmount, plainAmount, shortAddress, toDate, tryParseAmount } from "@/lib/format";
 import { buildPolicy, defaultPolicyForm, delegationState, policyErrors } from "@/lib/policy";
 import { deploymentAssets } from "@/lib/deployment";
+import { networkTabFor } from "@/lib/network";
 
 const LEADER = "GBHR6NSBSR36O5ZT3QEE42YY5I26KIV24KEQJAIU75OYAO6BAKRSN5QO";
 const VAULT = "CA4LEW3SHJZSPGP2PINMNHJEWGICXNOJPDOH5ZGJVSIRTLQPHIQT4E72";
@@ -75,5 +76,15 @@ describe("policy", () => {
     expect(delegationState(BigInt(now - 1), now).expired).toBe(true);
     expect(delegationState(BigInt(now + 3 * 86_400), now)).toMatchObject({ expired: false, endsSoon: true });
     expect(delegationState(BigInt(now + 30 * 86_400), now).endsSoon).toBe(false);
+  });
+});
+
+describe("network tabs", () => {
+  it("opens the tab that holds a section, and Enclave for anything else", () => {
+    expect(networkTabFor("governance")).toBe("contracts");
+    expect(networkTabFor("indexer")).toBe("market");
+    expect(networkTabFor("risks")).toBe("risks");
+    expect(networkTabFor("")).toBe("enclave");
+    expect(networkTabFor("nope")).toBe("enclave");
   });
 });

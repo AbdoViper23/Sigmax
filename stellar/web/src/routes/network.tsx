@@ -1,4 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { LiveChecks } from "@/components/network/LiveChecks";
 import {
@@ -11,69 +12,89 @@ import {
   VerifySection,
 } from "@/components/network/Sections";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { titled } from "@/lib/meta";
+import { NETWORK_TABS, networkTabFor, type NetworkTab } from "@/lib/network";
 
 export const Route = createFileRoute("/network")({
   head: titled("Network"),
   component: NetworkPage,
 });
 
-const TOC = [
-  { id: "enclave", label: "Enclave" },
-  { id: "contracts", label: "Contracts" },
-  { id: "governance", label: "Governance" },
-  { id: "market", label: "Pool and oracle" },
-  { id: "indexer", label: "Relay index" },
-  { id: "verify", label: "Verify it yourself" },
-  { id: "risks", label: "What can go wrong" },
-] as const;
+const PANELS: Record<NetworkTab, ReactNode> = {
+  enclave: <EnclaveSection />,
+  contracts: (
+    <>
+      <ContractsSection />
+      <GovernanceSection />
+    </>
+  ),
+  market: (
+    <>
+      <MarketSection />
+      <IndexerSection />
+    </>
+  ),
+  verify: <VerifySection />,
+  risks: <RisksSection />,
+};
+
+const isNetworkTab = (v: unknown): v is NetworkTab => NETWORK_TABS.some((t) => t.id === v);
 
 function NetworkPage() {
+  const location = useLocation();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const hash = location.hash.replace(/^#/, "");
+  const tab = networkTabFor(hash);
+  // A tab chosen here: its strip is already on screen with the panel below, so nothing scrolls.
+  const chosen = useRef(false);
+  const visit = location.state.__TSR_key ?? location.state.key;
+
+  // A hash from a link (a live check, another page, a shared URL): once its tab has rendered, bring
+  // the section into view.
+  useEffect(() => {
+    if (chosen.current) {
+      chosen.current = false;
+      return;
+    }
+    if (!hash) return;
+    const el = document.getElementById(hash);
+    if (!el) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  }, [hash, visit]);
+
+  const onTab = (next: unknown) => {
+    if (!isNetworkTab(next)) return;
+    chosen.current = true;
+    void navigate({ hash: next, replace: true, resetScroll: false, hashScrollIntoView: false });
+  };
+
   return (
     <Page>
       <PageHeader
         title="Network"
         description="Everything that keeps your funds safe runs in contracts on Stellar. Check it yourself: the enclave's key, the contracts' code, who can change them, and the price every trade is held to."
       />
-      {/* Phones and tablets: the sections as a wrapping row of links (the sidebar starts at lg). */}
-      <nav aria-label="On this page" className="-mt-2 mb-8 lg:hidden" data-testid="network-toc-mobile">
-        <ul className="flex flex-wrap gap-2 text-sm">
-          {TOC.map((t) => (
-            <li key={t.id}>
-              <a
-                href={`#${t.id}`}
-                className="inline-flex min-h-9 items-center rounded-full border bg-card px-3 text-muted-foreground hover:bg-muted/60 hover:text-foreground max-sm:min-h-11"
-              >
-                {t.label}
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <div className="flex flex-col gap-12">
+      <div className="flex flex-col gap-10">
         <LiveChecks />
-        <div className="grid grid-cols-1 gap-10 lg:grid-cols-[11rem_minmax(0,1fr)]">
-          <nav aria-label="On this page" className="hidden lg:block">
-            <ul className="sticky top-20 flex flex-col gap-1 border-l text-sm">
-              {TOC.map((t) => (
-                <li key={t.id}>
-                  <a href={`#${t.id}`} className="-ml-px block border-l border-transparent py-1 pl-3 text-muted-foreground hover:border-foreground hover:text-foreground">
-                    {t.label}
-                  </a>
-                </li>
+        <Tabs value={tab} onValueChange={onTab} className="gap-8">
+          {/* On phones the tabs scroll sideways inside this strip, never the page. */}
+          <div data-scroll-strip className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:-mx-1 md:px-1">
+            <TabsList variant="line" aria-label="The evidence" className="h-11 w-max min-w-full justify-start gap-2 p-0 pb-1 sm:h-11">
+              {NETWORK_TABS.map((t) => (
+                <TabsTrigger key={t.id} value={t.id} className="flex-none px-1" data-testid={`tab-${t.id}`}>
+                  {t.label}
+                </TabsTrigger>
               ))}
-            </ul>
-          </nav>
-          <div className="flex min-w-0 flex-col gap-14">
-            <EnclaveSection />
-            <ContractsSection />
-            <GovernanceSection />
-            <MarketSection />
-            <IndexerSection />
-            <VerifySection />
-            <RisksSection />
+            </TabsList>
           </div>
-        </div>
+          {NETWORK_TABS.map((t) => (
+            <TabsContent key={t.id} value={t.id} className="flex min-w-0 flex-col gap-14 text-base">
+              {PANELS[t.id]}
+            </TabsContent>
+          ))}
+        </Tabs>
       </div>
     </Page>
   );

@@ -28,7 +28,8 @@
  * 2. Live Testnet, with the demo leader (`E2E_WALLET_SECRET`): publish an entry (XLM/USDC, 10%),
  *    sign the commit through the bridge, wait for the relay's job to reach a final state with every
  *    vault's outcome shown, then publish a full close from a second browser that never sent
- *    anything, copy the share link, and open /network. One screenshot per step at 1280 and 390 px.
+ *    anything, copy the share link, and open /network and its Contracts tab. One screenshot per step
+ *    at 1280 and 390 px.
  *
  *   E2E_JOURNEYS=leader RELAY_URL=<the relay the app uses> E2E_WALLET_SECRET=<demo leader> pnpm e2e:web
  *
@@ -48,7 +49,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { BrowserContext, Page, Request } from "playwright-core";
 
 import { fundWithFriendbot, loadDeployment } from "../../lib.js";
-import { expandSection, installWalletBridge, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
+import { expandSection, installWalletBridge, openTab, ticketSubmitProblem, type Harness, type Journey, type Width } from "../harness.js";
 
 /** The relay the app reads (its index is asked directly for the leaders' signal counts). */
 const RELAY = (process.env.RELAY_URL ?? "http://127.0.0.1:8788").replace(/\/$/, "");
@@ -983,6 +984,12 @@ async function liveStudio(h: Harness) {
     .catch(() => h.fail(where, "some live checks never answered"));
   await h.checkTitle(page, where, "Network – Sigmax");
   await both(h, page, where, "leader-network");
+  // The sections sit in tabs: open Contracts before reading its governance section.
+  where = "leader network contracts";
+  await openTab(page, "contracts").catch(() => h.fail(where, "the Contracts tab did not open"));
+  await page.locator('[data-testid="network-governance"]').waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the Contracts tab shows no governance section"));
+  await page.waitForURL((u) => u.pathname === "/network" && u.hash === "#contracts", { timeout: 5_000 }).catch(() => h.fail(where, `choosing Contracts left the URL at ${page.url()}`));
+  await both(h, page, where, "leader-network-contracts");
 
   await ctx.close();
 }

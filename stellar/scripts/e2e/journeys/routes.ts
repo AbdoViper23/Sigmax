@@ -11,7 +11,9 @@
  * nothing marked loading, and the page's own data, such as the vault's balances table) and fails if
  * it never does. Also: keyboard focus never hides under the sticky header (Tab and Shift+Tab on the
  * landing, a profile and a vault), `/network` and the vault page reflow at 320 px, and a vault's
- * skipped and failed signals are listed with their reasons (the relay's outcomes stubbed).
+ * skipped and failed signals are listed with their reasons (the relay's outcomes stubbed). The
+ * network page's tabs follow the URL hash: deep links, live-check links and the vault's Verified
+ * badge open the right tab with their section in view.
  */
 
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
@@ -191,6 +193,7 @@ export const routesJourney: Journey = {
     await profileTabs(h);
     await focusNotObscured(h);
     await reflow320(h);
+    await networkTabs(h);
     await guestVaultPrivacy(h);
     await wrongNetwork(h);
     await studioLayout(h);
@@ -812,6 +815,96 @@ async function reflow320(h: Harness) {
   }
   await h.shot(page, "guest-320-vault");
   await ctx.close();
+}
+
+/** The tab selected on the network page, or null when none is. */
+const selectedNetworkTab = (page: Page) =>
+  page.evaluate(() => document.querySelector('[data-testid^="tab-"][aria-selected="true"]')?.getAttribute("data-testid")?.slice(4) ?? null);
+
+/**
+ * `#${id}` on the network page: its tab is selected and its section's heading is on screen, below
+ * the sticky header and above the phone tabs. Polls, so a scroll still under way can finish.
+ */
+async function expectNetworkSection(h: Harness, page: Page, where: string, id: string, tab: string) {
+  await page
+    .waitForFunction(
+      ([t, i]) => {
+        if (document.querySelector(`[data-testid="tab-${t}"]`)?.getAttribute("aria-selected") !== "true") return false;
+        const title = document.getElementById(`${i}-title`)?.getBoundingClientRect();
+        const top = document.querySelector("body header")?.getBoundingClientRect().bottom ?? 0;
+        const bottom = document.querySelector('[data-testid="bottom-tabs"]')?.getBoundingClientRect().top ?? window.innerHeight;
+        return !!title && title.top >= top - 1 && title.bottom <= bottom + 1;
+      },
+      [tab, id] as const,
+      { timeout: 10_000 },
+    )
+    .catch(async () => {
+      const box = await page.locator(`[id="${id}-title"]`).boundingBox().catch(() => null);
+      h.fail(where, `#${id}: selected tab is ${(await selectedNetworkTab(page)) ?? "none"} (expected ${tab}), its heading ${box ? `at ${Math.round(box.y)} px` : "is not rendered"}`);
+    });
+}
+
+/**
+ * The network page's tabs follow the URL hash: `/network#contracts` and `#governance` open Contracts
+ * with the section in view (again once the page's data has loaded); a live check's link opens the
+ * tab of its evidence; choosing a tab replaces the hash, keeps the tab strip on screen and adds no
+ * history entry; the vault's Verified badge lands on Contracts.
+ */
+async function networkTabs(h: Harness) {
+  for (const width of WIDTHS) {
+    const ctx = await h.context(width, { wallet: false });
+    let where = `guest ${width}px network tabs`;
+    const page = await h.page(ctx, () => where);
+    for (const id of ["contracts", "governance"]) {
+      where = `guest ${width}px /network#${id}`;
+      await page.goto(`${h.baseUrl}/network#${id}`, { waitUntil: "domcontentloaded" });
+      await expectNetworkSection(h, page, where, id, "contracts");
+      await settled(page).catch(() => undefined);
+      await expectNetworkSection(h, page, `${where} (loaded)`, id, "contracts");
+      if (id === "governance") await h.shot(page, `guest-${width}-network-governance`, { fullPage: false });
+    }
+
+    where = `guest ${width}px network live checks`;
+    await page.goto(`${h.baseUrl}/network`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="network-checks"]').waitFor({ timeout: DATA_TIMEOUT });
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid^="check-"][data-state="loading"]').length === 0, undefined, { timeout: DATA_TIMEOUT });
+    await page
+      .waitForFunction(() => document.querySelector('[data-testid="tab-enclave"]')?.getAttribute("aria-selected") === "true", undefined, { timeout: 5_000 })
+      .catch(async () => h.fail(where, `/network opens on ${(await selectedNetworkTab(page)) ?? "no tab"}, expected enclave`));
+    for (const [check, id, tab] of [
+      ["proposals", "governance", "contracts"],
+      ["index", "indexer", "market"],
+      ["key", "enclave", "enclave"],
+    ] as const) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.locator(`[data-testid="check-${check}"] a`).click();
+      await page.waitForURL((u) => u.hash === `#${id}`, { timeout: 5_000 }).catch(() => h.fail(where, `check-${check} did not link to #${id}`));
+      await expectNetworkSection(h, page, `${where} check-${check}`, id, tab);
+    }
+
+    where = `guest ${width}px network tab click`;
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const entries = await page.evaluate(() => history.length);
+    await openTab(page, "risks");
+    await page.waitForURL((u) => u.hash === "#risks", { timeout: 5_000 }).catch(() => h.fail(where, `choosing Risks left the URL at ${page.url()}`));
+    if ((await page.evaluate(() => history.length)) !== entries) h.fail(where, "choosing a tab added a history entry");
+    await page.locator('[data-testid="network-risks"]').waitFor({ timeout: 5_000 }).catch(() => h.fail(where, "the Risks tab shows no risks section"));
+    await page.waitForTimeout(300);
+    const strip = await page.locator("[data-scroll-strip]").boundingBox();
+    const headerBottom = await page.evaluate(() => document.querySelector("body header")?.getBoundingClientRect().bottom ?? 0);
+    if (!strip || strip.y < headerBottom - 1) h.fail(where, "choosing a tab scrolled the tab strip under the header");
+    if (width === 390) await h.checkNoSideScroll(page, where);
+
+    where = `guest ${width}px vault Verified badge`;
+    await page.goto(`${h.baseUrl}/portfolio/${SAMPLE_VAULT}`, { waitUntil: "domcontentloaded" });
+    const badge = page.locator('[data-testid="verified-badge"]');
+    if (await badge.waitFor({ timeout: DATA_TIMEOUT }).then(() => true, () => false)) {
+      await badge.click();
+      await page.waitForURL((u) => u.pathname === "/network" && u.hash === "#contracts", { timeout: 10_000 }).catch(() => h.fail(where, `the badge led to ${page.url()}`));
+      await expectNetworkSection(h, page, where, "contracts", "contracts");
+    } else h.fail(where, "the sample vault shows no Verified badge");
+    await ctx.close();
+  }
 }
 
 /**

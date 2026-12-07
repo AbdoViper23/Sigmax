@@ -90,6 +90,22 @@ export function useGovernance() {
 
 const hexOf = (b: Uint8Array | null) => (b ? Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("") : null);
 
+/** The network page's tabs, each holding one or more sections (their ids are the URL hashes). */
+export const NETWORK_TABS = [
+  { id: "enclave", label: "Enclave", sections: ["enclave"] },
+  { id: "contracts", label: "Contracts", sections: ["contracts", "governance"] },
+  { id: "market", label: "Pool and index", sections: ["market", "indexer"] },
+  { id: "verify", label: "Verify", sections: ["verify"] },
+  { id: "risks", label: "Risks", sections: ["risks"] },
+] as const;
+
+export type NetworkTab = (typeof NETWORK_TABS)[number]["id"];
+
+/** The tab that holds a section id (a URL hash without "#"); "enclave" for anything else. */
+export function networkTabFor(hash: string): NetworkTab {
+  return NETWORK_TABS.find((t) => (t.sections as readonly string[]).includes(hash))?.id ?? "enclave";
+}
+
 /** One pending proposal, in words. */
 export interface Proposal {
   contract: string;
