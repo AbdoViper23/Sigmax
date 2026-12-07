@@ -1,9 +1,28 @@
 import type { Policy, VaultState } from "@sigmax/stellar-client";
-import { describe, expect, it } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { deployment, deploymentAssets } from "@/lib/deployment";
 import { DAY_SECS } from "@/lib/policy";
-import { entriesLast24h, newOwnerError, relayUnavailable, tradePrice, tradesLast24h, valueUsd, vaultStatus } from "@/lib/portfolio";
+import { formatToken } from "@/lib/format";
+import {
+  awaitSummaryChange,
+  entriesLast24h,
+  fetchVaultSummary,
+  formatDateTimeZone,
+  managesVault,
+  netDepositedLines,
+  newOwnerError,
+  parseVaultSummary,
+  pk,
+  relayUnavailable,
+  renewal,
+  totalNetDepositedUsd,
+  tradesLast24h,
+  valueUsd,
+  vaultStatus,
+  vaultViewer,
+} from "@/lib/portfolio";
 import { RelayError } from "@/lib/relay";
 import type { VaultView } from "@/lib/vault";
 
@@ -68,15 +87,6 @@ describe("valuation", () => {
     expect(partial.unpriced).toEqual(["XLM"]);
     expect(partial.byToken[XLM]).toBeNull();
   });
-
-  it("quotes a fill in USDC per XLM, as a bound when the fill is unknown", () => {
-    const buy = tradePrice({ tokenIn: USDC, tokenOut: XLM, amountIn: String(12n * U), amountOut: String(100n * U), minOut: "1" });
-    expect(buy).toMatchObject({ quote: "USDC", base: "XLM", bound: "exact" });
-    expect(buy!.value).toBeCloseTo(0.12);
-    const sell = tradePrice({ tokenIn: XLM, tokenOut: USDC, amountIn: String(100n * U), amountOut: null, minOut: String(11n * U) });
-    expect(sell).toMatchObject({ quote: "USDC", base: "XLM", bound: "at least" });
-    expect(sell!.value).toBeCloseTo(0.11);
-  });
 });
 
 describe("validation never clamps", () => {
@@ -96,5 +106,115 @@ describe("relay fallback", () => {
     expect(relayUnavailable(new RelayError("indexing", 503))).toBe(true);
     expect(relayUnavailable(new RelayError("bad", 400))).toBe(false);
     expect(relayUnavailable(new Error("x"))).toBe(false);
+  });
+});
+
+describe("net deposited", () => {
+  const summary = {
+    vault: VAULT,
+    deposits: [{ token: USDC, amount: String(25n * U), from: OWNER, tx: "aa", ledger: 10, at: "2026-12-01T00:00:00Z" }],
+    withdrawals: [{ token: USDC, amount: String(5n * U), to: OWNER, tx: "bb", ledger: 11, at: "2026-12-02T00:00:00Z" }],
+    netDeposited: { [USDC]: String(20n * U), [XLM]: "0" },
+    netDepositedUsd: String(20n * U),
+    historyComplete: true,
+    since: "2026-11-30T00:00:00Z",
+  };
+
+  it("reads the relay's shape and refuses anything else", () => {
+    expect(parseVaultSummary(summary)).toMatchObject({ vault: VAULT, netDepositedUsd: String(20n * U), historyComplete: true, since: "2026-11-30T00:00:00Z" });
+    expect(parseVaultSummary({ ...summary, since: undefined })?.since).toBeNull();
+    expect(parseVaultSummary({ ...summary, netDepositedUsd: null })?.netDepositedUsd).toBeNull();
+    expect(parseVaultSummary({ ...summary, netDeposited: { [USDC]: "1.5" } })).toBeNull();
+    expect(parseVaultSummary({ ...summary, historyComplete: "yes" })).toBeNull();
+    expect(parseVaultSummary({ error: "not found" })).toBeNull();
+    expect(parseVaultSummary(null)).toBeNull();
+  });
+
+  it("lists non-zero assets, funding asset first, negatives kept", () => {
+    const s = parseVaultSummary({ ...summary, netDeposited: { [XLM]: String(-3n * U), [USDC]: String(20n * U) } })!;
+    const lines = netDepositedLines(s, deploymentAssets(), USDC);
+    expect(lines.map((l) => [l.symbol, l.amount])).toEqual([
+      ["USDC", 20n * U],
+      ["XLM", -3n * U],
+    ]);
+    expect(formatToken(lines[1]!.amount)).toBe("-3.00");
+    expect(netDepositedLines(parseVaultSummary(summary)!, deploymentAssets(), USDC)).toHaveLength(1);
+  });
+
+  it("sums the portfolio only when every vault reports a figure", () => {
+    expect(totalNetDepositedUsd([{ vault: VAULT, leader: null, netDepositedUsd: String(20n * U) }, { vault: VAULT, leader: null, netDepositedUsd: "5" }])).toBe(20n * U + 5n);
+    expect(totalNetDepositedUsd([{ vault: VAULT, leader: null, netDepositedUsd: String(20n * U) }, { vault: VAULT, leader: null }])).toBeNull();
+    expect(totalNetDepositedUsd([{ vault: VAULT, leader: null, netDepositedUsd: null }])).toBeNull();
+    expect(totalNetDepositedUsd([])).toBeNull();
+  });
+
+  describe("fetch", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const answer = (status: number, body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
+
+    it("hides the line on an older relay (404) and returns the summary otherwise", async () => {
+      answer(404, { error: "not found" });
+      await expect(fetchVaultSummary(VAULT)).resolves.toBeNull();
+      answer(200, summary);
+      await expect(fetchVaultSummary(VAULT)).resolves.toMatchObject({ vault: VAULT });
+    });
+
+    it("asks again until the relay's net moves, flagging the figure as updating meanwhile", async () => {
+      const qc = new QueryClient();
+      const nets = [String(20n * U), String(20n * U), String(25n * U)];
+      let calls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(JSON.stringify({ ...summary, netDeposited: { [USDC]: nets[Math.min(calls++, nets.length - 1)] } }), { status: 200 })),
+      );
+      const seen: unknown[] = [];
+      const run = awaitSummaryChange(qc, VAULT, USDC, String(20n * U), { tries: 5, everyMs: 1 });
+      seen.push(qc.getQueryData(pk.summaryPending(VAULT)));
+      await expect(run).resolves.toBe(true);
+      expect(calls).toBe(3);
+      expect(seen).toEqual([true]);
+      expect(qc.getQueryData(pk.summaryPending(VAULT))).toBe(false);
+      expect((qc.getQueryData(pk.summary(VAULT)) as { netDeposited: Record<string, string> }).netDeposited[USDC]).toBe(String(25n * U));
+    });
+
+    it("gives up after a bounded number of tries, and at once on a relay without summaries", async () => {
+      const qc = new QueryClient();
+      answer(200, summary);
+      await expect(awaitSummaryChange(qc, VAULT, USDC, String(20n * U), { tries: 3, everyMs: 1 })).resolves.toBe(false);
+      expect(qc.getQueryData(pk.summaryPending(VAULT))).toBe(false);
+      const f = vi.fn(async () => new Response("{}", { status: 404 }));
+      vi.stubGlobal("fetch", f);
+      await expect(awaitSummaryChange(qc, VAULT, USDC, undefined, { tries: 5, everyMs: 1 })).resolves.toBe(false);
+      expect(f).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports indexing and outages as relay errors", async () => {
+      answer(503, { error: "indexing" });
+      await expect(fetchVaultSummary(VAULT)).rejects.toMatchObject({ status: 503 });
+      vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+      await expect(fetchVaultSummary(VAULT)).rejects.toBeInstanceOf(RelayError);
+    });
+  });
+});
+
+describe("copying period", () => {
+  it("renews to a fixed new end, computed once", () => {
+    expect(renewal(BigInt(NOW + DAY_SECS), 30, NOW)).toEqual({ from: BigInt(NOW + DAY_SECS), to: BigInt(NOW + 30 * DAY_SECS) });
+  });
+
+  it("names the time zone in absolute dates", () => {
+    expect(formatDateTimeZone(new Date(NOW * 1000))).toMatch(/2027, \d{1,2}:\d\d [AP]M [A-Z]{2,5}([+-]\d{1,2}(:\d\d)?)?$/);
+  });
+});
+
+describe("who is looking", () => {
+  it("tells the owner, the proposed owner, another account and a guest apart", () => {
+    expect(vaultViewer(OWNER, null, true, LEADER)).toBe("guest");
+    expect(vaultViewer(OWNER, OWNER, true, null)).toBe("owner");
+    expect(vaultViewer(OWNER, OWNER, false, null)).toBe("owner-wrong-network");
+    expect(vaultViewer(OWNER, LEADER, true, LEADER)).toBe("pending-owner");
+    expect(vaultViewer(OWNER, LEADER, true, null)).toBe("other");
+    expect(managesVault("owner-wrong-network")).toBe(true);
+    expect(managesVault("pending-owner")).toBe(false);
   });
 });

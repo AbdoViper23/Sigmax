@@ -4,9 +4,12 @@
  *
  * Setup (Node, through the client, not the UI): find a vault the wallet owns on-chain, or create one
  * that follows the e2e leader and deposit 20 USDC; then clear leftovers of an earlier run (pause,
- * pending owner). Then, in the UI: portfolio -> vault -> deposit 5 USDC -> pause -> resume -> edit
- * limits (max per trade) -> renew -> withdraw 5 USDC -> propose a new owner -> cancel the proposal.
- * Each write is asserted on-chain through the client, and each step is screenshot at 1280 and 390.
+ * pending owner). Then, in the UI: portfolio -> vault -> deposit 5 USDC (net deposited follows) ->
+ * pause -> resume -> edit limits (max per trade) -> renew (old and new end shown, new end = chain) ->
+ * withdraw 5 USDC -> propose a new owner (confirmation dialog: full address and scam warning;
+ * cancelled once with nothing sent, then confirmed) -> cancel the proposal. Then the same vault as a
+ * guest: one callout and a read-only summary, no controls. Each write is asserted on-chain through
+ * the client, and each step is screenshot at 1280 and 390.
  */
 
 import {
@@ -55,8 +58,10 @@ export const portfolioJourney: Journey = {
     if (scValToNative(await chain.read(vault, "paused"))) await chain.invoke(me, signer, vault, "unpause");
     if (await chain.pendingOwner(vault)) await chain.cancelOwner(me, signer, vault);
     const policy0 = await chain.vaultPolicy(vault);
-    if (policy0.expiresAt <= BigInt(Math.floor(Date.now() / 1000) + 8 * DAY)) {
-      // Expired or ending: give it 20 days so "Renew" (30 days) is a strict extension and enabled.
+    const nowS = Math.floor(Date.now() / 1000);
+    if (policy0.expiresAt <= BigInt(nowS + 8 * DAY) || policy0.expiresAt >= BigInt(nowS + 29 * DAY)) {
+      // Expired, ending, or renewed by an earlier run: give it 20 days so "Renew" (30 days) is a
+      // strict extension and enabled.
       await chain.setPolicy(me, signer, vault, { ...policy0, expiresAt: BigInt(Math.floor(Date.now() / 1000) + 20 * DAY) });
     }
 
@@ -65,8 +70,9 @@ export const portfolioJourney: Journey = {
     const page = await h.page(ctx, () => where);
     const step = async (name: string) => {
       where = `portfolio 1280px ${name}`;
-      // Screenshots and contrast checks show the page at rest, not a hovered button.
+      // Screenshots and contrast checks show the page at rest, from its top, not a hovered button.
       await page.mouse.move(0, 0);
+      await page.evaluate(() => window.scrollTo(0, 0));
       await h.checkA11y(page, where);
       await h.shot(page, `portfolio-1280-${name}`);
       await page.setViewportSize({ width: 390, height: 844 });
@@ -96,6 +102,7 @@ export const portfolioJourney: Journey = {
         await page.reload({ waitUntil: "domcontentloaded" });
         if (!(await listed())) {
           // The relay has not indexed it yet: read every vault's owner on-chain instead.
+          await page.locator('[data-testid="missing-vault-toggle"]').click();
           await page.locator('[data-testid="scan-vaults"]').click();
           await row.waitFor({ timeout: 120_000 });
         }
@@ -110,7 +117,18 @@ export const portfolioJourney: Journey = {
       where = "portfolio 1280px vault";
       await page.locator("main h1", { hasText: "Vault" }).waitFor();
       await h.checkTitle(page, where, `Vault ${short(vault)} – Sigmax`);
-      await page.locator('[data-testid="verified-note"]').waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "the vault did not show as verified"));
+      await page.locator('[data-testid="verified-badge"]').waitFor({ timeout: 60_000 }).catch(() => h.fail(where, "the vault did not show as verified"));
+      expect((await page.locator('[data-testid="results-note"]').count()) === 1, "the results sentence is missing");
+      expect((await page.locator('[data-testid="getting-back"]').count()) === 1, "the getting-back explanation is missing");
+      const endsAt = await page.locator('[data-testid="copying-ends"]').getAttribute("datetime");
+      const p0 = await chain.vaultPolicy(vault);
+      expect(endsAt === new Date(Number(p0.expiresAt) * 1000).toISOString(), `the copying card shows ${endsAt}, the chain ${p0.expiresAt}`);
+      expect(/[A-Z]{2,5}([+-]\d{1,2}(:\d\d)?)?$/.test((await page.locator('[data-testid="copying-ends"]').innerText()).trim()), "the end date names no time zone");
+      // Net deposited: shown when the relay serves /vaults/:vault/summary (wait for it to settle).
+      const net = page.locator('[data-testid="net-deposited"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="net-deposited"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
+      const hasNet = (await net.count()) > 0;
+      console.log(`  net deposited: ${hasNet ? (await net.innerText()).replace(/\s+/g, " ") : "not served by this relay"}`);
       await page.locator('[data-testid="activity"], #activity').first().waitFor();
       await page.waitForFunction(() => !document.querySelector('#activity [role="status"] [data-slot="skeleton"]'), undefined, { timeout: 30_000 }).catch(() => undefined);
       await step("vault");
@@ -118,12 +136,18 @@ export const portfolioJourney: Journey = {
       // 3. Deposit 5 USDC.
       where = "portfolio 1280px deposit";
       const before = await chain.tokenBalance(usdc, vault);
+      const netFigure = page.locator('[data-testid="net-figure"]');
+      const netUsdc = hasNet ? await netFigure.textContent() : null;
       await page.locator('[data-testid="deposit-form"] input[name="deposit-amount"]').fill("5");
       await page.locator('[data-testid="deposit-submit"]').click();
       await waitTx(page, "deposit");
       const afterDeposit = await chain.tokenBalance(usdc, vault);
       expect(afterDeposit === before + 5n * UNIT, `vault USDC ${afterDeposit}, expected ${before + 5n * UNIT}`);
       await page.locator('[data-testid="balance-USDC"]', { hasText: fmt(afterDeposit) }).waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the page did not show the new balance"));
+      if (hasNet) {
+        // The relay trails the chain: the figure moves within a few polls.
+        await waitNet(page, "changed", netUsdc).catch(() => h.fail(where, "net deposited did not change after the deposit"));
+      }
       await step("deposited");
 
       // 4. Pause, 5. resume.
@@ -163,6 +187,15 @@ export const portfolioJourney: Journey = {
       await waitTx(page, "renew");
       const p8 = await chain.vaultPolicy(vault);
       expect(p8.expiresAt > p7.expiresAt, `expiresAt did not move later (${p7.expiresAt} -> ${p8.expiresAt})`);
+      const iso = (s: bigint) => new Date(Number(s) * 1000).toISOString();
+      const receipt = page.locator('[data-testid="renew-receipt"]');
+      await receipt.waitFor().catch(() => h.fail(where, "no old and new end dates after renewing"));
+      expect((await page.locator('[data-testid="renew-new-end"]').getAttribute("datetime")) === iso(p8.expiresAt), "the receipt's new end is not the chain's");
+      expect((await receipt.locator("time").first().getAttribute("datetime")) === iso(p7.expiresAt), "the receipt's old end is not the chain's");
+      await page
+        .locator(`[data-testid="copying-ends"][datetime="${iso(p8.expiresAt)}"]`)
+        .waitFor({ timeout: 30_000 })
+        .catch(() => h.fail(where, "the copying card does not show the new end"));
       await step("renewed");
 
       // 8. Withdraw 5 USDC.
@@ -173,12 +206,39 @@ export const portfolioJourney: Journey = {
       await waitTx(page, "withdraw");
       const afterWithdraw = await chain.tokenBalance(usdc, vault);
       expect(afterWithdraw === afterDeposit - 5n * UNIT, `vault USDC ${afterWithdraw}, expected ${afterDeposit - 5n * UNIT}`);
+      if (hasNet) {
+        // Back to where it was before the deposit, and never shown stale beside the new balance.
+        await waitNet(page, "same", netUsdc).catch(() => h.fail(where, "net deposited did not return after the withdrawal"));
+      }
       await step("withdrawn");
 
-      // 9. Propose a new owner, 10. cancel the proposal.
+      // 9. Propose a new owner behind the confirmation dialog, 10. cancel the proposal.
       where = "portfolio 1280px propose";
+      await page.locator('[data-testid="transfer-toggle"]').click();
       await page.locator('[data-testid="propose-form"] input[name="new-owner"]').fill(other);
       await page.locator('[data-testid="propose-submit"]').click();
+      const dialog = page.locator('[data-testid="propose-dialog"]');
+      await dialog.waitFor({ timeout: 10_000 });
+      expect(((await page.locator('[data-testid="propose-dialog-address"]').textContent()) ?? "").trim() === other, "the dialog does not repeat the full address");
+      expect((await dialog.getByText("Sigmax will never ask you to change owner").count()) > 0, "the dialog has no scam warning");
+      expect((await page.locator('[data-testid="tx-status"][data-action="propose"]').count()) === 0, "a proposal started before confirming");
+      await step("propose-dialog");
+      // Backing out sends nothing.
+      await page.locator('[data-testid="propose-dialog-cancel"]').click();
+      await dialog.waitFor({ state: "hidden" });
+      await sleep(1_500);
+      expect((await page.locator('[data-testid="tx-status"][data-action="propose"]').count()) === 0, "cancelling the dialog started a transaction");
+      expect((await chain.pendingOwner(vault)) === null, "cancelling the dialog proposed an owner on-chain");
+      // Keyboard: Enter in the field opens the dialog, Escape closes it, nothing is sent.
+      await page.locator('[data-testid="propose-form"] input[name="new-owner"]').press("Enter");
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect((await chain.pendingOwner(vault)) === null, "escaping the dialog proposed an owner on-chain");
+      // Confirm for real.
+      await page.locator('[data-testid="propose-submit"]').click();
+      await dialog.waitFor();
+      await page.locator('[data-testid="propose-confirm"]').click();
       await waitTx(page, "propose");
       expect((await chain.pendingOwner(vault)) === other, "the proposed owner on-chain is not the one entered");
       await page.locator('[data-testid="cancel-handover"]').waitFor({ timeout: 30_000 });
@@ -191,6 +251,34 @@ export const portfolioJourney: Journey = {
       expect((scValToNative(await chain.read(vault, "owner")) as string) === me, "the owner changed");
       await page.locator('[data-testid="pending-owner"]', { hasText: "None" }).waitFor({ timeout: 30_000 }).catch(() => h.fail(where, "the page still shows a pending owner"));
       await step("cancelled");
+
+      // 11. The same vault as a guest: one callout, a read-only summary, no controls.
+      const guestCtx = await h.context(1280, { wallet: false });
+      try {
+        let gwhere = "portfolio 1280px guest vault";
+        const guest = await h.page(guestCtx, () => gwhere);
+        await guest.goto(`${h.baseUrl}/portfolio/${vault}`, { waitUntil: "domcontentloaded" });
+        await guest.locator('[data-testid="read-only-summary"]').waitFor({ timeout: 60_000 });
+        await guest.locator('[data-testid="verified-badge"]').waitFor({ timeout: 60_000 }).catch(() => h.fail(gwhere, "the vault did not show as verified"));
+        const gexpect = (ok: boolean, what: string) => ok || h.fail(gwhere, what);
+        gexpect((await guest.locator('[data-testid="guest-callout"]').count()) === 1, "no guest callout");
+        gexpect((await guest.locator('main [data-slot="alert"]').count()) === 1, `expected one callout, saw ${await guest.locator('main [data-slot="alert"]').count()}`);
+        for (const id of ["deposit-form", "withdraw-form", "pause-toggle", "renew", "edit-limits", "propose-form", "transfer-toggle", "delegation-ending"]) {
+          gexpect((await guest.locator(`[data-testid="${id}"]`).count()) === 0, `a guest sees ${id}`);
+        }
+        gexpect((await guest.getByText("Connect the owner's wallet").count()) <= 1, "the owner note repeats");
+        await guest.mouse.move(0, 0);
+        await h.checkA11y(guest, gwhere);
+        await h.shot(guest, "portfolio-1280-guest-vault");
+        await guest.setViewportSize({ width: 390, height: 844 });
+        await guest.waitForTimeout(300);
+        gwhere = "portfolio 390px guest vault";
+        await h.checkNoSideScroll(guest, gwhere);
+        await h.checkA11y(guest, gwhere);
+        await h.shot(guest, "portfolio-390-guest-vault");
+      } finally {
+        await guestCtx.close();
+      }
     } finally {
       // Leave the vault as found: not paused, no pending owner.
       if (scValToNative(await chain.read(vault, "paused"))) await chain.invoke(me, signer, vault, "unpause").catch(() => undefined);
@@ -199,6 +287,22 @@ export const portfolioJourney: Journey = {
     }
   },
 };
+
+/**
+ * Wait until net deposited has settled (not "Updating…") and its figure has `changed` from, or is
+ * the `same` as, `before`; the relay trails the chain by a few ledgers.
+ */
+async function waitNet(page: Page, want: "changed" | "same", before: string | null) {
+  await page.waitForFunction(
+    ({ want, b }) => {
+      const box = document.querySelector('[data-testid="net-deposited"]');
+      const now = document.querySelector('[data-testid="net-figure"]')?.textContent ?? "";
+      return !!box && !box.hasAttribute("data-updating") && (want === "changed" ? now !== b : now === b);
+    },
+    { want, b: before ?? "" },
+    { timeout: 90_000 },
+  );
+}
 
 /** Wait for the page's transaction stepper to settle for `action`; throw the page's message if it failed. */
 async function waitTx(page: Page, action: string) {

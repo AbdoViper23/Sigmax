@@ -1,12 +1,14 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { CircleAlertIcon, EyeIcon, KeyRoundIcon, SearchXIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Address } from "@/components/sigmax/Address";
 import { AddressAvatar } from "@/components/sigmax/AddressAvatar";
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { Page, PageHeader } from "@/components/sigmax/PageHeader";
+import { Section } from "@/components/sigmax/Section";
 import { EmptyState, ErrorState, LoadingState } from "@/components/sigmax/states";
 import { StatusBadge } from "@/components/sigmax/StatusBadge";
+import { TxStatus } from "@/components/sigmax/TxSteps";
 import { WalletButton } from "@/components/sigmax/WalletButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,15 +19,15 @@ import { CopyingCard } from "@/components/vault/CopyingCard";
 import { FundsCard } from "@/components/vault/FundsCard";
 import { LimitsCard } from "@/components/vault/LimitsCard";
 import { OwnershipCard } from "@/components/vault/OwnershipCard";
-import { TxStatus } from "@/components/sigmax/TxSteps";
+import { ReadOnlySummary } from "@/components/vault/ReadOnlySummary";
 import { isContractAddress } from "@/lib/address";
 import { chain } from "@/lib/deployment";
 import { formatRelative, shortAddress, toDate } from "@/lib/format";
 import { titled } from "@/lib/meta";
 import { delegationState } from "@/lib/policy";
-import { pk, statusLabel, statusTone, vaultStatus } from "@/lib/portfolio";
-import { useTx, type TxController } from "@/lib/tx";
+import { formatDateTimeZone, managesVault, pk, statusLabel, statusTone, vaultStatus, vaultViewer, type Viewer } from "@/lib/portfolio";
 import { qk, usePendingOwner, useVault, useVaultCheck } from "@/lib/queries";
+import { useTx, type TxController } from "@/lib/tx";
 import type { VaultView } from "@/lib/vault";
 import { useWallet } from "@/lib/wallet/context";
 
@@ -61,12 +63,11 @@ function VaultDetail({ vault }: { vault: string }) {
   const q = useVault(vault);
   return (
     <Page>
-      <PageHeader
-        media={<AddressAvatar address={vault} size={56} className="mt-1" />}
-        title={<span translate="no">Vault {shortAddress(vault)}</span>}
-        actions={q.data ? <HeaderBadges view={q.data} /> : undefined}
-      >
-        <Address value={vault} chars={8} className="mt-2 text-sm text-muted-foreground" />
+      <PageHeader media={<AddressAvatar address={vault} size={56} className="mt-1" />} title={<span translate="no">Vault {shortAddress(vault)}</span>}>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Address value={vault} chars={8} className="text-sm text-muted-foreground" />
+          {q.data && <HeaderBadges view={q.data} />}
+        </div>
         {q.data?.state && (
           <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
             Follows <Address value={q.data.state.policy.leader} avatar leaderLink className="text-foreground" />
@@ -74,9 +75,15 @@ function VaultDetail({ vault }: { vault: string }) {
         )}
       </PageHeader>
       {q.isPending ? (
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-          <Skeleton className="h-64 rounded-xl" />
-          <Skeleton className="h-64 rounded-xl" />
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]" aria-busy="true">
+          <Section title="Balances">
+            <Skeleton className="h-10 w-40" />
+            <Skeleton className="h-24 w-full" />
+          </Section>
+          <Section title="Copying">
+            <Skeleton className="h-5 w-32" />
+            <Skeleton className="h-16 w-full" />
+          </Section>
           <LoadingState label="Reading the vault from the chain…" className="sr-only" />
         </div>
       ) : q.isError ? (
@@ -88,7 +95,7 @@ function VaultDetail({ vault }: { vault: string }) {
   );
 }
 
-/** Status and verification, beside the title. */
+/** Status and verification, beside the address. "Verified" links to how anyone can check it. */
 function HeaderBadges({ view }: { view: VaultView }) {
   const check = useVaultCheck(view);
   const status = vaultStatus(view, check.data);
@@ -96,10 +103,19 @@ function HeaderBadges({ view }: { view: VaultView }) {
     <div className="flex flex-wrap items-center gap-2" data-testid="vault-badges">
       <StatusBadge tone={statusTone[status]}>{statusLabel[status]}</StatusBadge>
       {check.data?.ok && (
-        <StatusBadge tone="success">
-          <ShieldCheckIcon aria-hidden="true" />
-          Verified
-        </StatusBadge>
+        <Link
+          to="/network"
+          hash="contracts"
+          className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          title="This vault runs Sigmax's published vault code and is bound to its registries and the Reflector oracle. See how to check it."
+          data-testid="verified-badge"
+        >
+          <StatusBadge tone="success">
+            <ShieldCheckIcon aria-hidden="true" />
+            Verified
+            <span className="sr-only">: runs Sigmax&apos;s published vault code. How to check it</span>
+          </StatusBadge>
+        </Link>
       )}
     </div>
   );
@@ -114,44 +130,53 @@ function VaultBody({ view }: { view: VaultView }) {
   const tx = useTx();
 
   const status = vaultStatus(view, check.data);
-  const isOwner = !!me && me === view.owner && wallet.networkOk;
-  const ownerReason = !me
-    ? "Connect the owner's wallet to manage this vault."
-    : !wallet.networkOk
-      ? "Switch your wallet to this network to manage the vault."
-      : me !== view.owner
-        ? `Only the owner, ${shortAddress(view.owner)}, can do this.`
-        : null;
+  const viewer = vaultViewer(view.owner, me, wallet.networkOk, pending);
+  const manage = managesVault(viewer);
+  const isOwner = viewer === "owner";
+  const ownerReason = viewer === "owner-wrong-network" ? "Switch your wallet to this network to manage the vault." : null;
   const verified = check.isPending ? undefined : check.data?.ok === true;
 
   return (
     <div className="flex flex-col gap-6">
-      <Notices view={view} me={me} pending={pending} verified={verified} checkReason={check.data && !check.data.ok ? check.data.reason : undefined} tx={tx} />
+      <Notices view={view} viewer={viewer} me={me} pending={pending} verified={verified} checkReason={check.data && !check.data.ok ? check.data.reason : undefined} tx={tx} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_auto_auto_1fr]">
         <div className="lg:col-start-1 lg:row-start-1">
           <BalancesCard view={view} />
         </div>
-        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-4 lg:row-start-1 lg:self-start" aria-label="Vault controls">
-          <FundsCard view={view} me={me} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
-          <CopyingCard view={view} status={status} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
+        <aside className="flex flex-col gap-6 lg:col-start-2 lg:row-span-4 lg:row-start-1 lg:self-start" aria-label={manage ? "Vault controls" : "Vault summary"}>
+          {manage ? (
+            <>
+              <FundsCard view={view} me={me} isOwner={isOwner} verified={verified} ownerReason={ownerReason} tx={tx} />
+              <CopyingCard view={view} status={status} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
+            </>
+          ) : (
+            <ReadOnlySummary view={view} status={status} pending={pending} />
+          )}
         </aside>
         <div className="lg:col-start-1">
-          <ActivityCard vault={view.vault} />
+          <ActivityCard vault={view.vault} leader={view.state?.policy.leader ?? null} />
         </div>
         <div className="lg:col-start-1">
-          <LimitsCard view={view} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
+          <LimitsCard view={view} manage={manage} isOwner={isOwner} ownerReason={ownerReason} tx={tx} />
         </div>
-        <div className="lg:col-start-1">
-          <OwnershipCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} pending={pending} tx={tx} />
-        </div>
+        {manage && (
+          <div className="lg:col-start-1">
+            <OwnershipCard view={view} me={me} isOwner={isOwner} ownerReason={ownerReason} pending={pending} tx={tx} />
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-/** What needs the visitor's attention before anything else, most serious first. */
+/**
+ * What needs the visitor's attention before anything else, most serious first. A visitor gets one
+ * callout (guest, another account, or the proposed owner's Accept); the copying-period alerts are
+ * for the owner, who can act on them.
+ */
 function Notices({
   view,
+  viewer,
   me,
   pending,
   verified,
@@ -159,6 +184,7 @@ function Notices({
   tx,
 }: {
   view: VaultView;
+  viewer: Viewer;
   me: string | null;
   pending: string | null | undefined;
   verified: boolean | undefined;
@@ -167,11 +193,11 @@ function Notices({
 }) {
   const policy = view.state?.policy;
   const d = policy ? delegationState(policy.expiresAt) : null;
-  const isPendingOwner = !!me && !!pending && pending === me;
+  const manage = managesVault(viewer);
 
   return (
     <>
-      {isPendingOwner && <AcceptOwnership view={view} me={me} tx={tx} />}
+      {viewer === "pending-owner" && me && pending && <AcceptOwnership view={view} me={me} tx={tx} />}
       {view.state && verified === false && (
         <Alert variant="destructive" data-testid="verify-failed">
           <CircleAlertIcon aria-hidden="true" />
@@ -181,46 +207,40 @@ function Notices({
           </AlertDescription>
         </Alert>
       )}
-      {!view.state && (
+      {!view.state && manage && (
         <Alert variant="warning" role="none">
           <TriangleAlertIcon aria-hidden="true" />
           <AlertTitle>Limited view</AlertTitle>
           <AlertDescription>
-            This app could not read the vault&apos;s policy. It may be a vault of an older contract version. Its balances below are read directly; the owner
-            can still withdraw and pause.
+            This app could not read the vault&apos;s policy. It may be a vault of an older contract version. Its balances below are read directly; you can
+            still withdraw and pause.
           </AlertDescription>
         </Alert>
       )}
-      {d?.expired && (
+      {manage && d?.expired && (
         <Alert variant="destructive" role="none" data-testid="delegation-expired">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>The copying period has ended</AlertTitle>
           <AlertDescription>The enclave can no longer trade this vault. Renew it under Copying, or set a new length under Limits, to start copying again.</AlertDescription>
         </Alert>
       )}
-      {d?.endsSoon && (
+      {manage && d?.endsSoon && (
         <Alert variant="warning" role="none" data-testid="delegation-ending">
           <TriangleAlertIcon aria-hidden="true" />
           <AlertTitle>The copying period ends {formatRelative(toDate(policy!.expiresAt))}</AlertTitle>
-          <AlertDescription>Copying stops then. Renew it under Copying to keep copying.</AlertDescription>
+          <AlertDescription>Copying stops on {formatDateTimeZone(toDate(policy!.expiresAt))}. Renew it under Copying to keep copying.</AlertDescription>
         </Alert>
       )}
-      {verified === true && (
-        <p className="flex items-center gap-1.5 text-sm text-muted-foreground" data-testid="verified-note">
-          <ShieldCheckIcon aria-hidden="true" className="size-4 text-success" />
-          Verified: this vault runs Sigmax&apos;s published vault code and is bound to its registries and the Reflector oracle.
-        </p>
-      )}
-      {!me ? (
-        <Alert variant="info" role="none">
+      {viewer === "guest" ? (
+        <Alert variant="info" role="none" data-testid="guest-callout">
           <EyeIcon aria-hidden="true" />
           <AlertTitle>You are viewing this vault as a guest</AlertTitle>
           <AlertDescription className="flex flex-col items-start gap-2">
-            <p>Everything here is public on-chain. Connect the owner&apos;s wallet to deposit, withdraw, pause or change the limits.</p>
+            <p>Everything here is public on-chain. Only its owner can deposit, withdraw, pause or change the limits: connect the owner&apos;s wallet to manage it.</p>
             <WalletButton />
           </AlertDescription>
         </Alert>
-      ) : me !== view.owner && !isPendingOwner ? (
+      ) : viewer === "other" ? (
         <Alert variant="info" role="none" data-testid="not-owner">
           <EyeIcon aria-hidden="true" />
           <AlertTitle>This vault belongs to another account</AlertTitle>
@@ -241,7 +261,7 @@ function AcceptOwnership({ view, me, tx }: { view: VaultView; me: string; tx: Tx
       label: "Accept ownership",
       doneText: "You own this vault now. It is listed in your portfolio.",
       send: (signer, source) => chain.acceptOwner(source, signer, view.vault),
-      invalidate: [qk.vault(view.vault), qk.ownedVaults(me), qk.ownedVaults(view.owner), pk.scan(me)],
+      invalidate: [qk.vault(view.vault), qk.ownedVaults(me), qk.ownedVaults(view.owner), pk.scan(me), qk.pendingOwner(view.vault)],
     });
   return (
     <Alert variant="info" role="none" data-testid="accept-ownership">

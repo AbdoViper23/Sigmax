@@ -1,4 +1,5 @@
 import { Address as ScAddress, nativeToScVal } from "@stellar/stellar-sdk";
+import { useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 
 import { Amount } from "@/components/sigmax/Amount";
@@ -9,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { chain } from "@/lib/deployment";
 import { amountError, formatToken, parseAmount, plainAmount } from "@/lib/format";
-import { viewAssets, type FundsAction } from "@/lib/portfolio";
+import { awaitSummaryChange, pk, viewAssets, type FundsAction, type VaultSummary } from "@/lib/portfolio";
 import { qk, useTokenBalance } from "@/lib/queries";
 import type { TxController } from "@/lib/tx";
 import type { VaultView } from "@/lib/vault";
@@ -46,7 +47,7 @@ export function FundsCard({
   const [token, setToken] = useState(view.state?.policy.fundingAsset ?? assets[0]!.token);
 
   return (
-    <Section id="funds" title="Funds" description="Move money between your wallet and this vault. Only the owner can do either.">
+    <Section id="funds" title="Funds" description="Move money between your wallet and this vault.">
       <Tabs value={tab} onValueChange={(v) => setTab(v as FundsAction)}>
         <TabsList className="w-full">
           <TabsTrigger value="deposit">Deposit</TabsTrigger>
@@ -86,6 +87,7 @@ function FundsForm({
   tx: TxController;
 }) {
   const id = useId();
+  const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [tried, setTried] = useState(false);
@@ -109,6 +111,7 @@ function FundsForm({
       return;
     }
     const amount = parseAmount(text);
+    const netBefore = queryClient.getQueryData<VaultSummary | null>(pk.summary(view.vault))?.netDeposited[asset.token];
     const shown = `${formatToken(amount, "detail")} ${asset.symbol}`;
     void tx.start({
       action,
@@ -122,6 +125,8 @@ function FundsForm({
       onConfirmed: () => {
         setText("");
         setTried(false);
+        // Net deposited comes from the relay's index, which trails the chain by a few ledgers.
+        void awaitSummaryChange(queryClient, view.vault, asset.token, netBefore);
       },
     });
   };

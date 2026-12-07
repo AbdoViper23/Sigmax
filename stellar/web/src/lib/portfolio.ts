@@ -5,17 +5,17 @@
  */
 
 import type { AssetConfig, TradeMark, VaultCheck } from "@sigmax/stellar-client";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import type { Tone } from "@/components/sigmax/StatusBadge";
 
 import { isAccountAddress } from "./address";
 import { COPY_TERMS } from "./copy";
-import { chain, deploymentAssets, symbolFor } from "./deployment";
+import { chain, deploymentAssets, RELAY_URL, symbolFor } from "./deployment";
 import { DAY_SECS, delegationState, nowSecs } from "./policy";
 import { qk, useOwnedVaults } from "./queries";
-import { RelayError, relay } from "./relay";
+import { RelayError, relay, type OwnedVault } from "./relay";
 import { checkVault, loadVault, scanOwnedVaults, type VaultView } from "./vault";
 
 const SECOND = 1000;
@@ -24,7 +24,22 @@ const SECOND = 1000;
 export const pk = {
   scan: (owner: string) => ["chain", "vaults", "owner", owner, "scan"] as const,
   prices: () => ["chain", "oracle", "prices"] as const,
+  /** Under the relay's vault prefix, so `qk.vaultActivity`-style invalidations of a vault reach it. */
+  summary: (vault: string) => ["relay", "vaults", vault, "summary"] as const,
+  /** Local only: a deposit or withdrawal of this vault is confirmed but not yet in the relay's summary. */
+  summaryPending: (vault: string) => ["local", "vaults", vault, "summary-pending"] as const,
 };
+
+// -- dates --------------------------------------------------------------------------------------
+
+const zoned = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+const dateOnly = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
+
+/** "Jan 6, 2027, 12:53 AM UTC": absolute, in the reader's time zone, which it names. */
+export const formatDateTimeZone = (d: Date): string => zoned.format(d);
+
+/** "Jan 6, 2027", in the reader's time zone. */
+export const formatDateOnly = (d: Date): string => dateOnly.format(d);
 
 // -- status -------------------------------------------------------------------------------------
 
@@ -141,7 +156,18 @@ export interface MyVault {
   vault: string;
   /** The leader the relay saw in the policy; null when unknown (chain scan, unreadable policy). */
   leader: string | null;
+  /**
+   * Deposits minus withdrawals at the relay's USD valuation, 7-decimal integer string. Undefined
+   * when the relay does not report it (an older relay, or a vault found by the chain scan); null
+   * when the relay could not value it.
+   */
+  netDepositedUsd?: string | null;
+  /** False when deposits or withdrawals may predate the relay's history (undefined: not reported). */
+  historyComplete?: boolean;
 }
+
+/** `GET /vaults?owner=` items, with the fields newer relays add. */
+type OwnedVaultItem = OwnedVault & { netDepositedUsd?: string | null; historyComplete?: boolean };
 
 /** A relay answer that means "ask the chain instead": no answer, still indexing, or a server error. */
 export const relayUnavailable = (e: unknown) => e instanceof RelayError && (e.status === 0 || e.status >= 500);
@@ -163,7 +189,7 @@ export function useMyVaults(owner: string | null) {
   });
 
   const merged = new Map<string, MyVault>();
-  for (const v of relayQ.data ?? []) merged.set(v.vault, { vault: v.vault, leader: v.leader });
+  for (const v of (relayQ.data ?? []) as OwnedVaultItem[]) merged.set(v.vault, { vault: v.vault, leader: v.leader, netDepositedUsd: v.netDepositedUsd, historyComplete: v.historyComplete });
   for (const v of scanQ.data ?? []) if (!merged.has(v)) merged.set(v, { vault: v, leader: null });
 
   const relayReady = relayQ.isSuccess;
@@ -234,29 +260,164 @@ export function newOwnerError(text: string, owner: string, pending: string | nul
   return null;
 }
 
-// -- copied trades ------------------------------------------------------------------------------
+// -- net deposited ------------------------------------------------------------------------------
+
+/** One deposit or withdrawal call the relay indexed. `amount` is base units; `at` is ISO-8601. */
+export interface VaultFlow {
+  token: string;
+  amount: string;
+  /** Deposits: the account that paid in. */
+  from?: string;
+  /** Withdrawals: the account paid out to. */
+  to?: string;
+  tx: string;
+  ledger: number;
+  at: string;
+}
 
 /**
- * The price a copied trade filled at, quoted in the funding-side asset (USDC per XLM in this
- * deployment): the stable asset when one side is USDC, otherwise the output per input. When the
- * relay does not know the fill (`amountOut` null) the vault's floor `minOut` stands in, and the price
- * is a bound: at most that much paid per unit bought, at least that much received per unit sold.
+ * `GET /vaults/:vault/summary`: the vault's own deposit and withdraw calls (plain token transfers
+ * into the vault are not counted) and what they net to, per token (base units) and in USD
+ * (7 decimals, at the latest Reflector prices, like the vault's total value; null when a token is
+ * unpriced). `historyComplete` false: the relay's history starts after the vault was created, so
+ * only calls `since` that time are counted.
  */
-export function tradePrice(t: { tokenIn: string; tokenOut: string; amountIn: string; amountOut: string | null; minOut: string }, quoteSymbol = "USDC"): {
-  value: number;
-  quote: string;
-  base: string;
-  bound: "exact" | "at most" | "at least";
-} | null {
-  const out = BigInt(t.amountOut ?? t.minOut);
-  const inn = BigInt(t.amountIn);
-  if (out <= 0n || inn <= 0n) return null;
-  const exact = t.amountOut !== null;
-  const symIn = symbolFor(t.tokenIn);
-  const symOut = symbolFor(t.tokenOut);
-  if (symIn === quoteSymbol) {
-    // Bought `out` units of the other asset for `inn` of the quote asset.
-    return { value: Number(inn) / Number(out), quote: symIn, base: symOut, bound: exact ? "exact" : "at most" };
-  }
-  return { value: Number(out) / Number(inn), quote: symOut, base: symIn, bound: exact ? "exact" : "at least" };
+export interface VaultSummary {
+  vault: string;
+  deposits: VaultFlow[];
+  withdrawals: VaultFlow[];
+  netDeposited: Record<string, string>;
+  netDepositedUsd: string | null;
+  historyComplete: boolean;
+  /** Close time (ISO-8601) of the first ledger whose deposits and withdrawals are indexed; null when unknown. */
+  since: string | null;
 }
+
+const isIntString = (v: unknown): v is string => typeof v === "string" && /^-?\d+$/.test(v);
+
+/** The summary when `json` has its shape, otherwise null (an answer this app cannot read is not shown). */
+export function parseVaultSummary(json: unknown): VaultSummary | null {
+  if (!json || typeof json !== "object") return null;
+  const o = json as Record<string, unknown>;
+  if (typeof o.vault !== "string" || !Array.isArray(o.deposits) || !Array.isArray(o.withdrawals) || typeof o.historyComplete !== "boolean") return null;
+  if (!o.netDeposited || typeof o.netDeposited !== "object" || !Object.values(o.netDeposited).every(isIntString)) return null;
+  if (o.netDepositedUsd !== null && !isIntString(o.netDepositedUsd)) return null;
+  return {
+    vault: o.vault,
+    deposits: o.deposits as VaultFlow[],
+    withdrawals: o.withdrawals as VaultFlow[],
+    netDeposited: o.netDeposited as Record<string, string>,
+    netDepositedUsd: o.netDepositedUsd as string | null,
+    historyComplete: o.historyComplete,
+    since: typeof o.since === "string" ? o.since : null,
+  };
+}
+
+/**
+ * Fetch a vault's summary. Resolves null when the relay has no such route or does not index the
+ * vault (404), or answers in a shape this app cannot read: the page then leaves the line out.
+ * Throws `RelayError` otherwise (status 0: no answer; 503: still indexing).
+ */
+export async function fetchVaultSummary(vault: string, opts?: { signal?: AbortSignal }): Promise<VaultSummary | null> {
+  let res: Response;
+  try {
+    res = await fetch(`${RELAY_URL}/vaults/${encodeURIComponent(vault)}/summary`, { signal: opts?.signal });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    throw new RelayError("The Sigmax relay did not answer.", 0);
+  }
+  if (res.status === 404) return null;
+  const json: unknown = await res.json().catch(() => null);
+  if (!res.ok) throw new RelayError((json as { error?: string } | null)?.error ?? `The relay answered HTTP ${res.status}.`, res.status);
+  return parseVaultSummary(json);
+}
+
+/** A vault's net deposits from the relay. `data` null: not available here, hide the line. */
+export const useVaultSummary = (vault: string) =>
+  useQuery({
+    queryKey: pk.summary(vault),
+    queryFn: ({ signal }) => fetchVaultSummary(vault, { signal }),
+    staleTime: 30 * SECOND,
+    // Only "still indexing" is worth asking again soon.
+    retry: (count, e) => e instanceof RelayError && e.status === 503 && count < 3,
+    retryDelay: 5 * SECOND,
+  });
+
+/** True while a confirmed deposit or withdrawal is not yet in the relay's summary (see `awaitSummaryChange`). */
+export const useSummaryPending = (vault: string) =>
+  useQuery({ queryKey: pk.summaryPending(vault), queryFn: () => false, initialData: false, staleTime: Infinity }).data;
+
+/**
+ * After a confirmed deposit or withdrawal of `token`, ask the relay again until its net for that
+ * token moves away from `before` (the relay trails the chain by a few ledgers), at most `tries`
+ * times. Meanwhile `useSummaryPending` is true, so the page does not set a stale figure beside the
+ * new balance. Stops early when this relay serves no summary.
+ */
+export async function awaitSummaryChange(
+  qc: QueryClient,
+  vault: string,
+  token: string,
+  before: string | undefined,
+  opts: { tries?: number; everyMs?: number } = {},
+): Promise<boolean> {
+  const { tries = 15, everyMs = 4 * SECOND } = opts;
+  qc.setQueryData(pk.summaryPending(vault), true);
+  try {
+    for (let i = 0; i < tries; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, everyMs));
+      const s = await qc
+        .fetchQuery({ queryKey: pk.summary(vault), queryFn: ({ signal }) => fetchVaultSummary(vault, { signal }), staleTime: 0 })
+        .catch(() => undefined);
+      if (s === null) return false;
+      if (s && (s.netDeposited[token] ?? "0") !== (before ?? "0")) return true;
+    }
+    return false;
+  } finally {
+    qc.setQueryData(pk.summaryPending(vault), false);
+  }
+}
+
+/** Net deposits per asset, funding asset first, zero entries dropped. Tokens outside `assets` keep their contract id as symbol. */
+export function netDepositedLines(summary: VaultSummary, assets: AssetConfig[], funding?: string): { token: string; symbol: string; amount: bigint }[] {
+  const lines = Object.entries(summary.netDeposited)
+    .map(([token, amount]) => ({ token, symbol: assets.find((a) => a.token === token)?.symbol ?? symbolFor(token), amount: BigInt(amount) }))
+    .filter((l) => l.amount !== 0n);
+  return lines.sort((a, b) => (a.token === funding ? -1 : b.token === funding ? 1 : a.symbol.localeCompare(b.symbol)));
+}
+
+/** The sum of every vault's net deposits in USD, or null unless every vault reports one. */
+export function totalNetDepositedUsd(vaults: MyVault[]): bigint | null {
+  if (vaults.length === 0) return null;
+  let total = 0n;
+  for (const v of vaults) {
+    if (typeof v.netDepositedUsd !== "string") return null;
+    total += BigInt(v.netDepositedUsd);
+  }
+  return total;
+}
+
+// -- copying period -----------------------------------------------------------------------------
+
+/** What a renewal changes: the end before and after, both Unix seconds. Computed once, before signing. */
+export function renewal(expiresAt: bigint, days: number, now = nowSecs()): { from: bigint; to: bigint } {
+  return { from: expiresAt, to: BigInt(now + days * DAY_SECS) };
+}
+
+// -- who is looking -----------------------------------------------------------------------------
+
+/**
+ * Who is looking at a vault page: its owner (on the right network or not), the account proposed as
+ * its next owner, another connected account, or a visitor without a wallet. Only the owner sees
+ * the controls; everyone else gets one read-only summary.
+ */
+export type Viewer = "owner" | "owner-wrong-network" | "pending-owner" | "other" | "guest";
+
+export function vaultViewer(owner: string, me: string | null, networkOk: boolean, pending: string | null | undefined): Viewer {
+  if (!me) return "guest";
+  if (me === owner) return networkOk ? "owner" : "owner-wrong-network";
+  if (pending && me === pending) return "pending-owner";
+  return "other";
+}
+
+/** The owner's layout, controls included (off while the wallet is on another network). */
+export const managesVault = (v: Viewer): boolean => v === "owner" || v === "owner-wrong-network";

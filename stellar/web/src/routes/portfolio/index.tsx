@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { RefreshCwIcon, VaultIcon } from "lucide-react";
+import { ChevronDownIcon, RefreshCwIcon, VaultIcon } from "lucide-react";
+import { useState } from "react";
 
 import { ButtonLink } from "@/components/sigmax/ButtonLink";
 import { ConnectWalletState } from "@/components/sigmax/ConnectWalletState";
@@ -11,9 +12,11 @@ import { VaultRow } from "@/components/portfolio/VaultRow";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { titled } from "@/lib/meta";
-import { useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
+import { totalNetDepositedUsd, useActivities, useMyVaults, useOraclePrices, useVaultChecks, useVaultViews, valueUsd, viewAssets } from "@/lib/portfolio";
+import { cn } from "@/lib/utils";
 import { useWallet } from "@/lib/wallet/context";
 
 export const Route = createFileRoute("/portfolio/")({
@@ -74,32 +77,6 @@ function MyVaults({ owner }: { owner: string }) {
   }
   if (mine.error) return <ErrorState title="Your vaults could not be found" error={mine.error} onRetry={mine.refetch} />;
 
-  const scanButton = (
-    <Button variant="ghost" size="sm" onClick={mine.scan} disabled={mine.scanning} data-testid="scan-vaults">
-      {mine.scanning ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />}
-      {mine.scanning ? "Checking every vault…" : "Check on-chain"}
-    </Button>
-  );
-
-  const footer = (
-    <Card className="mt-8">
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-semibold">Missing a vault?</h2>
-            <p className="text-sm text-muted-foreground">
-              {mine.source === "chain"
-                ? "This list was read from the chain, vault by vault."
-                : "This list comes from Sigmax's index, which can be a couple of minutes behind. Check on-chain reads every vault's owner directly."}
-            </p>
-          </div>
-          {scanButton}
-        </div>
-        <OpenVaultForm />
-      </CardContent>
-    </Card>
-  );
-
   const relayNotice = mine.relayDown && (
     <Alert variant="info" role="none" className="mb-6">
       <RefreshCwIcon aria-hidden="true" />
@@ -119,7 +96,7 @@ function MyVaults({ owner }: { owner: string }) {
           description="Each vault follows one leader within limits you set, and only you can withdraw from it. Find a leader to create your first vault."
           action={<ButtonLink to="/leaders">Find a leader</ButtonLink>}
         />
-        {footer}
+        <MissingVault mine={mine} />
       </>
     );
   }
@@ -136,18 +113,67 @@ function MyVaults({ owner }: { owner: string }) {
   return (
     <>
       {relayNotice}
-      <PortfolioSummary totalUsd={totalUsd} partial={partial} vaults={mine.vaults.length} copiedTrades={copiedTrades} tradesNote={tradesNote} />
+      <PortfolioSummary
+        totalUsd={totalUsd}
+        partial={partial}
+        vaults={mine.vaults.length}
+        copiedTrades={copiedTrades}
+        tradesNote={tradesNote}
+        netDepositedUsd={totalNetDepositedUsd(mine.vaults)}
+        netHistoryPartial={mine.vaults.some((v) => v.historyComplete === false)}
+      />
       <section aria-labelledby="my-vaults-title">
         <h2 id="my-vaults-title" className="mb-3 text-xl font-semibold tracking-tight">
           Your vaults
         </h2>
         <ul className="flex flex-col gap-4" data-testid="vault-list">
           {mine.vaults.map((v, i) => (
-            <VaultRow key={v.vault} vault={v.vault} leaderHint={v.leader} view={views[i]!} check={checks[i]!} activity={activities[i]!} prices={prices.data} />
+            <VaultRow
+              key={v.vault}
+              vault={v.vault}
+              leaderHint={v.leader}
+              netDepositedUsd={v.netDepositedUsd}
+              historyComplete={v.historyComplete}
+              view={views[i]!}
+              check={checks[i]!}
+              activity={activities[i]!}
+              prices={prices.data}
+            />
           ))}
         </ul>
       </section>
-      {footer}
+      <MissingVault mine={mine} />
     </>
+  );
+}
+
+/** A folded "Missing a vault?": check every vault's owner on-chain, or open one by address. */
+function MissingVault({ mine }: { mine: ReturnType<typeof useMyVaults> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="mt-8">
+      <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="-ml-2.5" data-testid="missing-vault-toggle" />}>
+        Missing a vault?
+        <ChevronDownIcon data-icon="inline-end" aria-hidden="true" className={cn("transition-transform", open && "rotate-180")} />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <Card className="mt-3">
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <p className="max-w-[65ch] text-sm text-muted-foreground">
+                {mine.source === "chain"
+                  ? "This list was read from the chain, vault by vault."
+                  : "This list comes from Sigmax's index, which can be a couple of minutes behind. Check on-chain reads every vault's owner directly."}
+              </p>
+              <Button variant="outline" size="sm" onClick={mine.scan} disabled={mine.scanning} data-testid="scan-vaults">
+                {mine.scanning ? <Spinner data-icon="inline-start" aria-hidden="true" /> : <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />}
+                {mine.scanning ? "Checking every vault…" : "Check on-chain"}
+              </Button>
+            </div>
+            <OpenVaultForm />
+          </CardContent>
+        </Card>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

@@ -27,7 +27,20 @@ const policyKey = (s: VaultState) => JSON.stringify(s.policy, (_, v: unknown) =>
  * them (`set_policy`). Saving replaces the whole policy at once; the assets, pool and age limits
  * carry over unchanged.
  */
-export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView; isOwner: boolean; ownerReason: string | null; tx: TxController }) {
+export function LimitsCard({
+  view,
+  manage,
+  isOwner,
+  ownerReason,
+  tx,
+}: {
+  view: VaultView;
+  /** The owner's layout: the editor is offered (off with a reason while `isOwner` is false). Visitors get the summary alone. */
+  manage: boolean;
+  isOwner: boolean;
+  ownerReason: string | null;
+  tx: TxController;
+}) {
   const state = view.state;
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<PolicyForm | null>(state ? formFromPolicy(state.policy) : null);
@@ -89,6 +102,7 @@ export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView
       title="Limits"
       description={`Every copied buy must fit these, or the vault refuses it. ${COPY_TERMS.sellBack}.`}
       action={
+        manage &&
         !editing && (
           <Button variant="outline" size="sm" onClick={() => setEditing(true)} disabled={!isOwner || tx.busy} data-testid="edit-limits">
             <PencilIcon data-icon="inline-start" aria-hidden="true" />
@@ -113,10 +127,10 @@ export function LimitsCard({ view, isOwner, ownerReason, tx }: { view: VaultView
       ) : (
         <>
           <LimitsSummary state={state} policy={policy} />
-          {!isOwner && ownerReason && <OwnerOnlyNote>{ownerReason}</OwnerOnlyNote>}
+          {manage && !isOwner && ownerReason && <OwnerOnlyNote>{ownerReason}</OwnerOnlyNote>}
         </>
       )}
-      <TxStatus tx={tx} actions={["limits"]} />
+      {manage && <TxStatus tx={tx} actions={["limits"]} />}
     </Section>
   );
 }

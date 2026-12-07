@@ -13,8 +13,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { COPY_TERMS } from "@/lib/copy";
 import { symbolFor } from "@/lib/deployment";
 import { formatDateTime, formatRelative, shortAddress, toDate } from "@/lib/format";
-import { statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices } from "@/lib/portfolio";
+import { formatDateOnly, formatDateTimeZone, statusLabel, statusTone, tradesLast24h, valueUsd, viewAssets, vaultStatus, type Prices } from "@/lib/portfolio";
 import type { CopiedTrade } from "@/lib/relay";
+import { cn } from "@/lib/utils";
 import type { VaultView } from "@/lib/vault";
 
 /**
@@ -24,6 +25,8 @@ import type { VaultView } from "@/lib/vault";
 export function VaultRow({
   vault,
   leaderHint,
+  netDepositedUsd,
+  historyComplete,
   view,
   check,
   activity,
@@ -32,6 +35,10 @@ export function VaultRow({
   vault: string;
   /** The leader the relay reported, shown while the vault itself loads. */
   leaderHint: string | null;
+  /** From the relay's list; undefined or null: not reported, the figure is left out. */
+  netDepositedUsd?: string | null;
+  /** False: the relay's history starts after the vault was created, so the figure is partial. */
+  historyComplete?: boolean;
   view: UseQueryResult<VaultView>;
   check: UseQueryResult<VaultCheck>;
   activity: UseQueryResult<CopiedTrade[]>;
@@ -42,6 +49,7 @@ export function VaultRow({
   const status = v ? vaultStatus(v, check.data) : null;
   const value = v && prices ? valueUsd(v.balances, viewAssets(v), prices) : null;
   const last = activity.data?.[0];
+  const hasNet = typeof netDepositedUsd === "string";
 
   return (
     <li>
@@ -109,7 +117,16 @@ export function VaultRow({
             <ErrorState title="This vault could not be read" error={view.error} onRetry={() => void view.refetch()} />
           </div>
         ) : (
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/30 px-4 py-3 text-sm sm:px-5 md:grid-cols-3">
+          <dl className={cn("grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/30 px-4 py-3 text-sm sm:px-5", hasNet ? "md:grid-cols-4" : "md:grid-cols-3")}>
+            {hasNet && (
+              <div className="flex flex-col gap-0.5" data-testid="row-net-deposited">
+                <dt className="text-xs text-muted-foreground">Net deposited</dt>
+                <dd className="font-medium">
+                  <Usd value={netDepositedUsd!} />
+                  {historyComplete === false && <span className="text-xs font-normal text-muted-foreground"> (since Sigmax&apos;s history starts)</span>}
+                </dd>
+              </div>
+            )}
             <div className="flex flex-col gap-0.5">
               <dt className="text-xs text-muted-foreground">Trades, last 24 h</dt>
               <dd className="font-medium tabular-nums">{activity.data ? tradesLast24h(activity.data) : activity.isError ? "—" : <Skeleton className="h-4 w-6" />}</dd>
@@ -138,13 +155,14 @@ export function VaultRow({
                 )}
               </dd>
             </div>
-            <div className="col-span-2 flex flex-col gap-0.5 md:col-span-1">
+            <div className={cn("flex flex-col gap-0.5", !hasNet && "col-span-2 md:col-span-1")}>
               <dt className="text-xs text-muted-foreground">{COPY_TERMS.period}</dt>
               <dd className="font-medium">
                 {v?.state ? (
-                  <time dateTime={toDate(v.state.policy.expiresAt).toISOString()} title={formatDateTime(toDate(v.state.policy.expiresAt))}>
+                  <time dateTime={toDate(v.state.policy.expiresAt).toISOString()} title={formatDateTimeZone(toDate(v.state.policy.expiresAt))}>
                     {Number(v.state.policy.expiresAt) * 1000 > Date.now() ? "Ends " : "Ended "}
-                    {formatRelative(toDate(v.state.policy.expiresAt))}
+                    {formatDateOnly(toDate(v.state.policy.expiresAt))}
+                    <span className="font-normal text-muted-foreground"> ({formatRelative(toDate(v.state.policy.expiresAt))})</span>
                   </time>
                 ) : v ? (
                   <span className="font-normal text-muted-foreground">Could not be read</span>
